@@ -33,6 +33,11 @@ var import_obsidian = require("obsidian");
 // src/changelog.ts
 var CHANGELOG = [
   {
+    version: "0.6.9",
+    date: "2026-12-02",
+    items: ["\u81EA\u52A8\u540C\u6B65\u95F4\u9694\u53EA\u7559\u5E38\u7528\u6863\u4F4D\uFF1A\u624B\u52A8\u30015 / 15 / 30 \u5206\u949F\u30011 / 2 / 6 \u5C0F\u65F6\uFF0CiPad \u4E0A\u4E0D\u518D\u5F39\u51FA\u5360\u534A\u5C4F\u7684\u957F\u5217\u8868"]
+  },
+  {
     version: "0.6.8",
     date: "2026-12-02",
     items: ["\u81EA\u52A8\u540C\u6B65\u95F4\u9694\u6539\u6210\u666E\u901A\u4E0B\u62C9\u5217\u8868\uFF0C\u70B9\u5F00\u9009\u5206\u949F\u6570\uFF0C\u4E0D\u518D\u5F39\u7A97"],
@@ -1637,10 +1642,9 @@ var SyncSettingTab = class extends import_obsidian.PluginSettingTab {
     );
     new import_obsidian.Setting(containerEl).setName("\u81EA\u52A8\u540C\u6B65\u95F4\u9694").setDesc("0 \u8868\u793A\u53EA\u5728\u542F\u52A8\u65F6\u548C\u624B\u52A8\u89E6\u53D1\uFF1BiOS \u4E0A\u7CFB\u7EDF\u4F1A\u6302\u8D77\u5B9A\u65F6\u5668\uFF0C\u5EFA\u8BAE\u9760\u624B\u52A8\u6216\u6253\u5F00 App \u65F6\u540C\u6B65").addDropdown((d) => {
       const cur2 = this.plugin.settings.autoSyncMinutes;
-      const opts = Array.from(/* @__PURE__ */ new Set([0, 1, 2, 3, 5, 10, 15, 20, 30, 45, 60, 90, 120, 180, 240, 360, cur2])).sort(
-        (a, b) => a - b
-      );
-      for (const n of opts) d.addOption(String(n), n === 0 ? "\u53EA\u5728\u542F\u52A8\u548C\u624B\u52A8" : `${n} \u5206\u949F`);
+      const opts = Array.from(/* @__PURE__ */ new Set([0, 5, 15, 30, 60, 120, 360, cur2])).sort((a, b) => a - b);
+      const label = (n) => n === 0 ? "\u53EA\u5728\u542F\u52A8\u548C\u624B\u52A8" : n < 60 ? `${n} \u5206\u949F` : `${n / 60} \u5C0F\u65F6`;
+      for (const n of opts) d.addOption(String(n), label(n));
       d.setValue(String(cur2)).onChange(async (v) => {
         const n = Number(v);
         if (!Number.isFinite(n) || n < 0) return;
