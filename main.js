@@ -33,6 +33,21 @@ var import_obsidian = require("obsidian");
 // src/changelog.ts
 var CHANGELOG = [
   {
+    version: "0.6.5",
+    date: "2026-12-02",
+    items: [
+      "\u201C\u63D2\u4EF6\u66F4\u65B0\u201D\u6539\u6210\u4E09\u6863\uFF1A\u81EA\u52A8\u5B89\u88C5 / \u53EA\u63D0\u793A / \u4E0D\u68C0\u67E5\u66F4\u65B0",
+      "\u66F4\u65B0\u65B9\u5F0F\u6539\u6210\u4E0B\u8F7D\u5B8C\u63D0\u793A\u91CD\u542F\uFF0C\u4E0D\u518D\u81EA\u52A8\u91CD\u8F7D\u63D2\u4EF6",
+      "\u542F\u52A8\u65F6\u81EA\u52A8\u6E05\u7406\u91CD\u590D\u5B89\u88C5\u7684\u540C\u540D\u63D2\u4EF6\u526F\u672C\uFF08\u53EA\u505C\u7528\uFF0C\u4E0D\u5220\u6587\u4EF6\uFF09"
+    ],
+    fixes: [
+      "\u6253\u5F00\u63D2\u4EF6\u8BBE\u7F6E\u5C31\u88AB\u91CD\u8F7D\u9876\u56DE\u4E0A\u4E00\u9875\uFF0C\u600E\u4E48\u70B9\u90FD\u8FDB\u4E0D\u53BB",
+      "\u4E00\u6B21\u66F4\u65B0\u8FDE\u5F39\u56DB\u4E94\u4E2A\u6D6E\u7A97",
+      "\u66F4\u65B0\u540E\u63D2\u4EF6\u5217\u8868\u91CC\u5192\u51FA\u4E00\u5806\u4E00\u6A21\u4E00\u6837\u7684 Cloud Merge Sync",
+      "\u66F4\u65B0\u5B8C\u4E86\u8FD8\u8BA4\u4E3A\u81EA\u5DF1\u6709\u65B0\u7248\u672C\uFF0C\u65E0\u9650\u5FAA\u73AF\u4E0B\u8F7D"
+    ]
+  },
+  {
     version: "0.6.4",
     date: "2026-12-02",
     items: [
@@ -141,6 +156,8 @@ var DEFAULTS = {
   syncOnFocus: true,
   autoRetry: true,
   autoUpdate: true,
+  updateMode: "auto",
+  installedVersion: "",
   excluded: ".obsidian, .trash, node_modules",
   lastRev: 0,
   lastSync: 0
@@ -207,6 +224,9 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
     __publicField(this, "failCount", 0);
     /* ------------------------ 自动热更新 ------------------------ */
     __publicField(this, "updateBusy", false);
+    __publicField(this, "lastCheckAt", 0);
+    /** 磁盘上 manifest.json 的版本。热更新后就地重载时，内存里的 manifest 还是旧的，只能自己读盘 */
+    __publicField(this, "diskVersion", "");
     __publicField(this, "persistChain", Promise.resolve());
   }
   async onload() {
@@ -215,6 +235,12 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
     this.settings = { ...DEFAULTS, ...(_b = data.settings) != null ? _b : {} };
     this.files = (_c = data.files) != null ? _c : {};
     this.conflicts = (_d = data.conflicts) != null ? _d : [];
+    void this.readDiskVersion();
+    globalThis.setTimeout(() => {
+      void this.disableDuplicateInstalls().then((n) => {
+        if (n > 0) new import_obsidian.Notice(`\u5DF2\u505C\u7528 ${n} \u4EFD\u91CD\u590D\u5B89\u88C5\u7684\u540C\u540D\u63D2\u4EF6\uFF0C\u91CD\u542F\u540E\u63D2\u4EF6\u5217\u8868\u5C31\u5E72\u51C0\u4E86`, 1e4);
+      });
+    }, 4e3);
     this.statusEl = this.addStatusBarItem();
     this.setStatus("\u4E91\u540C\u6B65 \xB7 \u5F85\u547D");
     this.addRibbonIcon("refresh-cw", "\u4E91\u540C\u6B65\uFF1A\u7ACB\u5373\u540C\u6B65", () => this.sync(true));
@@ -279,6 +305,14 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
       id: "cloud-merge-check-update",
       name: "\u68C0\u67E5\u63D2\u4EF6\u66F4\u65B0",
       callback: () => void this.checkUpdate(false)
+    });
+    this.addCommand({
+      id: "cloud-merge-dedupe",
+      name: "\u68C0\u67E5\u5E76\u505C\u7528\u91CD\u590D\u5B89\u88C5\u7684\u63D2\u4EF6\u526F\u672C",
+      callback: async () => {
+        const n = await this.disableDuplicateInstalls();
+        new import_obsidian.Notice(n ? `\u5DF2\u505C\u7528 ${n} \u4EFD\u91CD\u590D\u526F\u672C\uFF0C\u91CD\u542F Obsidian \u540E\u751F\u6548` : "\u6CA1\u6709\u53D1\u73B0\u91CD\u590D\u5B89\u88C5");
+      }
     });
     this.addSettingTab(new SyncSettingTab(this.app, this));
     if (typeof window !== "undefined") {
@@ -531,10 +565,72 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
     }
     if (this.settings.syncOnFocus && !this.syncing) void this.sync(false);
   }
+  /** 当前真正生效的版本（磁盘比内存新就用磁盘的） */
+  currentVersion() {
+    return this.diskVersion && isNewerVersion(this.diskVersion, this.manifest.version) ? this.diskVersion : this.manifest.version;
+  }
+  /** 插件自己所在的目录。manifest.dir 可能是空的，这时按 configDir 推一个，绝不写到别处 */
+  pluginDir() {
+    const cfg = this.app.vault.configDir || ".obsidian";
+    const id = this.manifest.id;
+    const own = (this.manifest.dir || "").replace(/\/+$/, "");
+    if (own && own.endsWith(`/plugins/${id}`)) return own;
+    return `${cfg}/plugins/${id}`;
+  }
+  /** 热更新会改写 manifest.json，但 Obsidian 不会刷新内存里的 manifest，这里补一刀 */
+  async readDiskVersion() {
+    var _a;
+    try {
+      const raw = await this.app.vault.adapter.read(`${this.pluginDir()}/manifest.json`);
+      const v = (_a = JSON.parse(raw)) == null ? void 0 : _a.version;
+      if (typeof v === "string" && v) this.diskVersion = v;
+    } catch (e) {
+    }
+    return this.currentVersion();
+  }
+  /**
+   * 反复自动重载会在插件目录里留下同名副本，Obsidian 会把它们当成多个插件列出来。
+   * 把多余副本的 manifest.json 改名停用（可逆，文件不动），返回处理了几个。
+   */
+  async disableDuplicateInstalls() {
+    var _a, _b;
+    const own = (this.manifest.dir || "").replace(/\/+$/, "");
+    if (!own) return 0;
+    const adapter = this.app.vault.adapter;
+    const base = own.replace(new RegExp(`/plugins/${this.manifest.id}$`), "/plugins");
+    let folders = [];
+    try {
+      folders = (_a = (await adapter.list(base)).folders) != null ? _a : [];
+    } catch (e) {
+      return 0;
+    }
+    let n = 0;
+    for (const f of folders) {
+      const dir = f.replace(/\/+$/, "");
+      if (dir === own) continue;
+      try {
+        const raw = await adapter.read(`${dir}/manifest.json`);
+        if (((_b = JSON.parse(raw)) == null ? void 0 : _b.id) !== this.manifest.id) continue;
+        await adapter.rename(`${dir}/manifest.json`, `${dir}/manifest.json.disabled`);
+        n++;
+      } catch (e) {
+      }
+    }
+    return n;
+  }
+  /** auto=自动装、notify=只提示、off=不检查；老配置里的 autoUpdate 布尔值照样认 */
+  updateMode() {
+    if (this.settings.updateMode === "auto" || this.settings.updateMode === "notify" || this.settings.updateMode === "off") {
+      return this.settings.updateMode;
+    }
+    return this.settings.autoUpdate === false ? "off" : "auto";
+  }
   /** 从自己的服务器拿新版本，不依赖 GitHub（国内直连经常不通） */
   async checkUpdate(silent) {
-    var _a, _b, _c;
-    if (!this.settings.autoUpdate || this.updateBusy || !this.settings.serverUrl) return;
+    var _a, _b, _c, _d;
+    if (this.updateMode() === "off" || this.updateBusy || !this.settings.serverUrl) return;
+    if (silent && Date.now() - this.lastCheckAt < 6e4) return;
+    this.lastCheckAt = Date.now();
     if (this.syncing) {
       globalThis.setTimeout(() => void this.checkUpdate(silent), 6e4);
       return;
@@ -547,36 +643,38 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
         this.latestRemote = { version: remote, checkedAt: Date.now() };
         this.remoteNotes = Array.isArray(info == null ? void 0 : info.notes) ? info.notes.map((x) => String(x)) : [];
       }
-      if (!remote || !isNewerVersion(remote, this.manifest.version)) {
-        if (!silent) new import_obsidian.Notice(`\u5DF2\u662F\u6700\u65B0\u7248\u672C ${this.manifest.version}`);
+      const cur = await this.readDiskVersion();
+      const done = (_b = this.settings.installedVersion) != null ? _b : "";
+      const baseline = isNewerVersion(done, cur) ? done : cur;
+      if (!remote || !isNewerVersion(remote, baseline)) {
+        if (!silent) new import_obsidian.Notice(`\u5DF2\u662F\u6700\u65B0\u7248\u672C ${cur}`);
         return;
       }
-      const brief = this.remoteNotes[0] ? `\uFF1A${this.remoteNotes[0]}` : "";
-      new import_obsidian.Notice(`\u53D1\u73B0 ${remote}${brief}\uFF0C\u6B63\u5728\u4E0B\u8F7D\u2026`, 5e3);
+      if (this.updateMode() === "notify") {
+        new import_obsidian.Notice(`\u53D1\u73B0\u65B0\u7248\u672C ${remote}\uFF0C\u53EF\u5728\u8BBE\u7F6E\u91CC\u624B\u52A8\u66F4\u65B0`, 8e3);
+        return;
+      }
+      const n = new import_obsidian.Notice(`\u6B63\u5728\u66F4\u65B0\u5230 ${remote}\u2026`, 0);
       const buf = await this.getBin("/v1/plugin/main.js", 18e4);
-      const dir = this.manifest.dir || `.obsidian/plugins/${this.manifest.id}`;
+      const dir = this.pluginDir();
       const adapter = this.app.vault.adapter;
       await adapter.writeBinary(`${dir}/main.js`, buf);
       await adapter.write(
         `${dir}/manifest.json`,
-        JSON.stringify((_b = info.manifest) != null ? _b : { ...this.manifest, version: remote }, null, "	")
+        JSON.stringify((_c = info.manifest) != null ? _c : { ...this.manifest, version: remote }, null, "	")
       );
       try {
         const css = await this.getText("/v1/plugin/styles.css");
         if (css.trim()) await adapter.write(`${dir}/styles.css`, css);
       } catch (e) {
       }
-      new import_obsidian.Notice(`\u63D2\u4EF6\u6709\u65B0\u7248\u672C ${remote}\uFF0C\u6B63\u5728\u91CD\u8F7D\u2026`, 6e3);
-      await sleep(1500);
-      const pm = this.app.plugins;
-      if ((pm == null ? void 0 : pm.disablePlugin) && (pm == null ? void 0 : pm.enablePlugin)) {
-        await pm.disablePlugin(this.manifest.id);
-        await pm.enablePlugin(this.manifest.id);
-      } else {
-        new import_obsidian.Notice("\u66F4\u65B0\u5DF2\u4E0B\u8F7D\uFF0C\u91CD\u542F Obsidian \u540E\u751F\u6548", 1e4);
-      }
+      this.settings.installedVersion = remote;
+      this.diskVersion = remote;
+      await this.persist();
+      n.hide();
+      new import_obsidian.Notice(`\u63D2\u4EF6\u5DF2\u66F4\u65B0\u5230 ${remote}\uFF0C\u91CD\u542F Obsidian \u540E\u751F\u6548`, 1e4);
     } catch (e) {
-      if (!silent) new import_obsidian.Notice("\u68C0\u67E5\u66F4\u65B0\u5931\u8D25\uFF1A" + ((_c = e == null ? void 0 : e.message) != null ? _c : e), 6e3);
+      if (!silent) new import_obsidian.Notice("\u68C0\u67E5\u66F4\u65B0\u5931\u8D25\uFF1A" + ((_d = e == null ? void 0 : e.message) != null ? _d : e), 6e3);
     } finally {
       this.updateBusy = false;
     }
@@ -1467,9 +1565,10 @@ var SyncSettingTab = class extends import_obsidian.PluginSettingTab {
         await this.plugin.persist();
       })
     );
-    new import_obsidian.Setting(containerEl).setName("\u63D2\u4EF6\u81EA\u52A8\u66F4\u65B0").setDesc("\u4ECE\u672C\u670D\u52A1\u5668\u53D6\u65B0\u7248 main.js \u5E76\u81EA\u52A8\u91CD\u8F7D\uFF0C\u4E0D\u7ECF\u8FC7 GitHub").addToggle(
-      (t) => t.setValue(this.plugin.settings.autoUpdate).onChange(async (v) => {
-        this.plugin.settings.autoUpdate = v;
+    new import_obsidian.Setting(containerEl).setName("\u63D2\u4EF6\u66F4\u65B0").setDesc("\u4ECE\u672C\u670D\u52A1\u5668\u53D6\u65B0\u7248 main.js\uFF0C\u4E0D\u7ECF\u8FC7 GitHub\u3002\u81EA\u52A8\u5B89\u88C5\u4F1A\u5728\u540E\u53F0\u4E0B\u8F7D\u5E76\u91CD\u8F7D\u63D2\u4EF6").addDropdown(
+      (d) => d.addOption("auto", "\u81EA\u52A8\u5B89\u88C5").addOption("notify", "\u53EA\u63D0\u793A\uFF0C\u4E0D\u81EA\u52A8\u88C5").addOption("off", "\u4E0D\u68C0\u67E5\u66F4\u65B0").setValue(this.plugin.updateMode()).onChange(async (v) => {
+        this.plugin.settings.updateMode = v;
+        this.plugin.settings.autoUpdate = v !== "off";
         await this.plugin.persist();
       })
     );
@@ -1528,7 +1627,7 @@ var SyncSettingTab = class extends import_obsidian.PluginSettingTab {
       })
     );
     new import_obsidian.Setting(containerEl).setName("\u624B\u52A8\u540C\u6B65").setDesc("\u7ACB\u5373\u6267\u884C\u4E00\u6B21\uFF1A\u5148\u63A8\u672C\u5730\u6539\u52A8\uFF0C\u518D\u62C9\u670D\u52A1\u7AEF\u6539\u52A8").addButton((b) => b.setButtonText("\u7ACB\u5373\u540C\u6B65").setCta().onClick(() => this.plugin.sync(true)));
-    const cur = this.plugin.manifest.version;
+    const cur = this.plugin.currentVersion();
     const rem = this.plugin.latestRemote;
     new import_obsidian.Setting(containerEl).setName(`\u7248\u672C v${cur}`).setDesc(
       rem.version ? `\u670D\u52A1\u5668\u6700\u65B0 v${rem.version}` + (rem.checkedAt ? `\uFF08${new Date(rem.checkedAt).toLocaleTimeString()} \u68C0\u67E5\uFF09` : "") + (isNewerVersion(rem.version, cur) ? "\uFF0C\u6709\u65B0\u7248\u672C\u53EF\u4EE5\u66F4\u65B0" : "\uFF0C\u5DF2\u662F\u6700\u65B0") : "\u8FD8\u6CA1\u68C0\u67E5\u8FC7\u670D\u52A1\u5668\u7248\u672C"
@@ -1554,7 +1653,7 @@ var ChangelogModal = class extends import_obsidian.Modal {
     const el = this.contentEl;
     el.empty();
     el.addClass("cms-log");
-    const cur = this.plugin.manifest.version;
+    const cur = this.plugin.currentVersion();
     const rem = this.plugin.latestRemote;
     const head = el.createDiv({ cls: "cms-log-head" });
     head.createDiv({ cls: "cms-log-title", text: "\u66F4\u65B0\u65E5\u5FD7" });
