@@ -1761,10 +1761,10 @@ class SyncSettingTab extends PluginSettingTab {
 			.setDesc("0 表示只在启动时和手动触发；iOS 上系统会挂起定时器，建议靠手动或打开 App 时同步")
 			.addDropdown((d) => {
 				const cur = this.plugin.settings.autoSyncMinutes;
-				const opts = Array.from(new Set([0, 1, 2, 3, 5, 10, 15, 20, 30, 45, 60, 90, 120, 180, 240, 360, cur])).sort(
-					(a, b) => a - b
-				);
-				for (const n of opts) d.addOption(String(n), n === 0 ? "只在启动和手动" : `${n} 分钟`);
+				// 只留常用档位：iPad 上原生下拉的每一项都占一行，档位越多弹层越高
+				const opts = Array.from(new Set([0, 5, 15, 30, 60, 120, 360, cur])).sort((a, b) => a - b);
+				const label = (n: number) => (n === 0 ? "只在启动和手动" : n < 60 ? `${n} 分钟` : `${n / 60} 小时`);
+				for (const n of opts) d.addOption(String(n), label(n));
 				d.setValue(String(cur)).onChange(async (v) => {
 					const n = Number(v);
 					if (!Number.isFinite(n) || n < 0) return;
