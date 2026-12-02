@@ -7,6 +7,16 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
 	{
+		version: "0.6.3",
+		date: "2026-12-02",
+		items: [
+			"首次同步改成“先小后大”：小于 256KB 的笔记先拉，几十 MB 的 PDF/图片放后面补，能更早开始记笔记",
+			"小文件 4 路并发下载，大文件仍然串行，避免抢带宽",
+			"状态栏和同步浮窗显示“同步中 · 已完成 X / 未完成 Y · 已传/总量”",
+			"落盘改成串行队列，多路并发时 data.json 不会互相覆盖",
+		],
+	},
+	{
 		version: "0.6.2",
 		date: "2026-12-02",
 		items: [
