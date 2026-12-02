@@ -95,36 +95,6 @@ body.is-mobile .cms-modal .modal-content.cms-log {
 	gap: 4px 8px;
 }
 
-/* 扁平 ×，和标题同一行，没有底色 */
-.cms-log-close {
-	flex: 0 0 auto;
-	display: flex;
-	align-items: center;
-	justify-content: center;
-	width: 30px;
-	height: 30px;
-	margin: -3px 0 0;
-	padding: 0;
-	border: none !important;
-	border-radius: 8px;
-	background: transparent !important;
-	box-shadow: none !important;
-	color: var(--text-faint);
-	cursor: pointer;
-}
-
-.cms-log-close svg { display: block; width: 16px; height: 16px; }
-
-.cms-log-close:hover {
-	background: var(--background-modifier-hover) !important;
-	color: var(--text-normal);
-}
-
-.cms-log-close:active { background: var(--background-modifier-active-hover, var(--background-modifier-hover)) !important; }
-
-/* 官方那个圆形关闭按钮在这个弹窗里是多余的：它不一定挂在 .modal 里，body 标记兜底 */
-body.cms-log-open .modal-close-button,
-.cms-modal.cms-modal-log .modal-close-button { display: none !important; }
 
 .cms-log-chip {
 	padding: 2px 9px;
@@ -337,36 +307,3 @@ body.is-mobile .cms-modal.cms-modal-log .modal-content.cms-log { max-height: cal
 
 .cms-dup-delall:hover { background: var(--interactive-accent-hover, var(--interactive-accent)); }
 
-/* ---------- 同步间隔选择 ---------- */
-
-.cms-modal-interval { max-width: min(420px, 92vw) !important; }
-
-.cms-interval-desc {
-	margin: 0 0 10px;
-	color: var(--text-muted);
-	font-size: 0.9em;
-	line-height: 1.55;
-}
-
-.cms-interval-list {
-	max-height: min(56vh, 460px);
-	overflow-y: auto;
-	-webkit-overflow-scrolling: touch;
-	overscroll-behavior: contain;
-	border: 1px solid var(--background-modifier-border);
-	border-radius: 10px;
-}
-
-.cms-interval-row {
-	display: flex;
-	align-items: center;
-	justify-content: space-between;
-	padding: 12px 14px;
-	border-bottom: 1px solid var(--background-modifier-border);
-	cursor: pointer;
-}
-
-.cms-interval-row:last-child { border-bottom: none; }
-.cms-interval-row:hover { background: var(--background-modifier-hover); }
-.cms-interval-row.is-active { color: var(--interactive-accent); font-weight: 600; }
-.cms-interval-check { color: var(--interactive-accent); font-weight: 700; }
