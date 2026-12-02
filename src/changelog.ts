@@ -9,6 +9,21 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
 	{
+		version: "0.6.5",
+		date: "2026-12-02",
+		items: [
+			"“插件更新”改成三档：自动安装 / 只提示 / 不检查更新",
+			"更新方式改成下载完提示重启，不再自动重载插件",
+			"启动时自动清理重复安装的同名插件副本（只停用，不删文件）",
+		],
+		fixes: [
+			"打开插件设置就被重载顶回上一页，怎么点都进不去",
+			"一次更新连弹四五个浮窗",
+			"更新后插件列表里冒出一堆一模一样的 Cloud Merge Sync",
+			"更新完了还认为自己有新版本，无限循环下载",
+		],
+	},
+	{
 		version: "0.6.4",
 		date: "2026-12-02",
 		items: [
