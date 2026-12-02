@@ -356,6 +356,44 @@ export default class CloudMergeSync extends Plugin {
 
 	stats = { push: 0, pull: 0, del: 0, conflict: 0, moved: 0 };
 
+	/** 当前同步进度：阶段、已完成/总数、已完成字节/总字节 */
+	progress = { phase: "" as "" | "push" | "pull", done: 0, total: 0, bytesDone: 0, bytesTotal: 0 };
+	private lastPaint = 0;
+	private progressNotice: any = null;
+
+	private fmtBytes(n: number): string {
+		if (n >= 1048576) return (n / 1048576).toFixed(1) + "MB";
+		if (n >= 1024) return Math.round(n / 1024) + "KB";
+		return Math.max(0, Math.round(n)) + "B";
+	}
+
+	/** 「同步中 · 下载 已完成 1234 / 未完成 614 · 7.2MB/94.6MB」 */
+	progressText(): string {
+		const p = this.progress;
+		if (!p.phase) return "";
+		const label = p.phase === "push" ? "上传" : "下载";
+		const left = Math.max(0, p.total - p.done);
+		return (
+			`同步中 · ${label} 已完成 ${p.done} / 未完成 ${left}` +
+			` · ${this.fmtBytes(p.bytesDone)}/${this.fmtBytes(p.bytesTotal)}`
+		);
+	}
+
+	/** 状态栏和手动同步的浮窗一起刷新，200ms 节流，避免刷屏拖慢同步 */
+	private paint(force = false): void {
+		if (!this.progress.phase) return;
+		const now = Date.now();
+		if (!force && now - this.lastPaint < 200) return;
+		this.lastPaint = now;
+		const text = this.progressText();
+		this.setStatus("云同步 · " + text);
+		try {
+			this.progressNotice?.noticeEl?.setText?.(text);
+		} catch {
+			/* 浮窗在手机上可能拿不到 DOM，忽略 */
+		}
+	}
+
 	private setStatus(text: string): void {
 		try {
 			this.statusEl?.setText(text);
@@ -375,8 +413,10 @@ export default class CloudMergeSync extends Plugin {
 		this.clearRetry();
 		const token = ++this.runToken;
 		this.stats = { push: 0, pull: 0, del: 0, conflict: 0, moved: 0 };
+		this.progress = { phase: "", done: 0, total: 0, bytesDone: 0, bytesTotal: 0 };
 		this.setStatus("云同步 · 同步中…");
 		const notice = manual ? new Notice("云同步中…", 0) : null;
+		this.progressNotice = manual ? notice : null;
 		try {
 			// 首次同步必须先拉一遍建立基线，否则每个文件都会因为 base 为空被当成并发新建，
 			// 服务端会给你刷出一堆冲突副本
@@ -396,6 +436,7 @@ export default class CloudMergeSync extends Plugin {
 				(s.conflict ? `｜冲突 ${s.conflict}` : "") +
 				(s.moved ? `｜重命名 ${s.moved}` : "");
 			this.recordLog(true, msg);
+			this.progress = { phase: "", done: 0, total: 0, bytesDone: 0, bytesTotal: 0 };
 			this.setStatus(
 				s.conflict ? `云同步 · 冲突 ${s.conflict}` : `云同步 · ${new Date().toLocaleTimeString().slice(0, 5)}`
 			);
@@ -414,6 +455,7 @@ export default class CloudMergeSync extends Plugin {
 				/* 落盘失败不掩盖原始错误 */
 			}
 			this.recordLog(false, msg);
+			this.progress = { phase: "", done: 0, total: 0, bytesDone: 0, bytesTotal: 0 };
 			this.setStatus("云同步 · 失败");
 			const wait = this.nextRetryDelay(msg);
 			if (wait > 0) {
@@ -423,6 +465,7 @@ export default class CloudMergeSync extends Plugin {
 			}
 		} finally {
 			if (token === this.runToken) this.syncing = false;
+			this.progressNotice = null;
 			notice?.hide();
 		}
 	}
@@ -670,14 +713,31 @@ export default class CloudMergeSync extends Plugin {
 		const token = this.runToken;
 		const all: TFile[] = this.app.vault.getFiles();
 		const seen = new Set<string>();
-		let done = 0;
 
+		// 先算出这一轮真正要传的东西：进度按它算，跳过的不掺水
+		const todo: TFile[] = [];
 		for (const f of all) {
-			if (token !== this.runToken) throw new Error(SUPERSEDED);
 			if (this.isExcluded(f.path)) continue;
 			seen.add(f.path);
 			const rec = this.files[f.path];
 			if (rec && Math.abs(f.stat.mtime - rec.mtime) < 1) continue; // 时间没动，跳过
+			todo.push(f);
+		}
+		const deletes = Object.keys(this.files).filter((p) => !seen.has(p) && !this.isExcluded(p));
+
+		this.progress = {
+			phase: "push",
+			done: 0,
+			total: todo.length + deletes.length,
+			bytesDone: 0,
+			bytesTotal: todo.reduce((a, f) => a + (f.stat?.size ?? 0), 0),
+		};
+		this.paint(true);
+
+		for (const f of todo) {
+			if (token !== this.runToken) throw new Error(SUPERSEDED);
+			const rec = this.files[f.path];
+			const size = f.stat?.size ?? 0;
 
 			const buf = await this.app.vault.readBinary(f);
 			const res =
@@ -693,13 +753,16 @@ export default class CloudMergeSync extends Plugin {
 					  });
 
 			await this.applyPushResult(f, res);
+			this.progress.done++;
+			this.progress.bytesDone += size;
+			this.paint();
 			// 每 50 个落一次盘：中途关窗口/崩溃，下次不用从头再传
-			if (++done % 50 === 0) await this.persist();
+			if (this.progress.done % 50 === 0) await this.persist();
 		}
 
 		// 本地删掉的
-		for (const p of Object.keys(this.files)) {
-			if (seen.has(p) || this.isExcluded(p)) continue;
+		for (const p of deletes) {
+			if (token !== this.runToken) throw new Error(SUPERSEDED);
 			const rec = this.files[p];
 			const res = await this.post("/v1/delete", {
 				vault: this.settings.vaultId,
@@ -710,56 +773,104 @@ export default class CloudMergeSync extends Plugin {
 			if (res.status === "conflict") {
 				// 别处改过，拒绝删除；下一轮拉取会把文件恢复回来
 				new Notice(`「${p}」在别处被修改过，本次不删除`, 8000);
+				this.progress.done++;
+				this.paint();
 				continue;
 			}
 			delete this.files[p];
 			this.stats.del++;
+			this.progress.done++;
+			this.paint();
 		}
 	}
 
 	/* ---------- 下载：服务端为准 ---------- */
 
+	/** 首次同步"先小后大"的分界线：小于这个的先拉，用户能马上开始看笔记 */
+	private static readonly SMALL_FILE = 256 * 1024;
+
 	private async pullChanges(): Promise<void> {
 		const token = this.runToken;
 		const q = `/v1/manifest?vault=${encodeURIComponent(this.settings.vaultId)}&since=${this.settings.lastRev}`;
 		const man = await this.getJson(q);
-		let pulled = 0;
+		const entries = (man.entries as any[]).filter((e) => !this.isExcluded(e.path));
+		const live = entries.filter((e) => !e.deleted);
 
-		for (const e of man.entries as any[]) {
-			if (token !== this.runToken) throw new Error(SUPERSEDED);
-			if (this.isExcluded(e.path)) continue; // 排除的不拉，也不因为服务端删除而删本地
+		this.progress = {
+			phase: "pull",
+			done: 0,
+			total: entries.length,
+			bytesDone: 0,
+			bytesTotal: live.reduce((a, e) => a + (e.size ?? 0), 0),
+		};
+		this.paint(true);
 
-			if (e.deleted) {
-				const af = this.app.vault.getAbstractFileByPath(e.path);
-				if (af) {
-					await this.app.vault.trash(af, true);
-					this.stats.del++;
-				}
-				delete this.files[e.path];
-				continue;
-			}
-
-			const rec = this.files[e.path];
-			// 本地文件被别人删了（比如排除期间手动删的）也要补回来，所以还要看文件在不在
-			if (rec && rec.hash === e.hash && this.app.vault.getAbstractFileByPath(e.path)) continue;
-
-			const af = this.app.vault.getAbstractFileByPath(e.path);
-			if (af && rec) {
-				const cur = await this.mtimeOf(e.path);
-				if (Math.abs(cur - rec.mtime) > 1) continue; // 拉取期间本地又改了，下轮再推
-			}
-
-			const buf = await this.getBin(
-				`/v1/blob?vault=${encodeURIComponent(this.settings.vaultId)}&hash=${e.hash}`
-			);
-			await this.writeBinary(e.path, buf);
-			this.files[e.path] = { hash: e.hash, mtime: await this.mtimeOf(e.path) };
-			this.stats.pull++;
-			// 每 50 个落一次盘，断了下次接着下
-			if (++pulled % 50 === 0) await this.persist();
+		if (this.settings.lastRev === 0) {
+			// 首次同步：先把一两千个小 Markdown 拉下来（几 MB、几十秒），
+			// 几十 MB 的 PDF / 图片放第二阶段慢慢补，不挡着用户看笔记
+			const small = entries.filter((e) => !e.deleted && (e.size ?? 0) <= CloudMergeSync.SMALL_FILE);
+			const rest = entries.filter((e) => e.deleted || (e.size ?? 0) > CloudMergeSync.SMALL_FILE);
+			await this.pullBatch(small, 4);
+			await this.pullBatch(rest, 1);
+		} else {
+			await this.pullBatch(entries, 1);
 		}
 
 		this.settings.lastRev = man.rev;
+	}
+
+	/** 小批量并发拉取；大文件列表传 1，保持串行 */
+	private async pullBatch(list: any[], concurrency: number): Promise<void> {
+		const token = this.runToken;
+		let idx = 0;
+		let sincePersist = 0;
+
+		const worker = async (): Promise<void> => {
+			for (;;) {
+				if (token !== this.runToken) throw new Error(SUPERSEDED);
+				const i = idx++;
+				if (i >= list.length) return;
+				const e = list[i];
+				await this.pullOne(e);
+				this.progress.done++;
+				this.progress.bytesDone += e.size ?? 0;
+				this.paint();
+				if (++sincePersist % 50 === 0) await this.persist();
+			}
+		};
+
+		const n = Math.max(1, Math.min(concurrency, list.length));
+		if (!list.length) return;
+		await Promise.all(Array.from({ length: n }, () => worker()));
+	}
+
+	private async pullOne(e: any): Promise<void> {
+		if (e.deleted) {
+			const af = this.app.vault.getAbstractFileByPath(e.path);
+			if (af) {
+				await this.app.vault.trash(af, true);
+				this.stats.del++;
+			}
+			delete this.files[e.path];
+			return;
+		}
+
+		const rec = this.files[e.path];
+		// 本地文件被别人删了（比如排除期间手动删的）也要补回来，所以还要看文件在不在
+		if (rec && rec.hash === e.hash && this.app.vault.getAbstractFileByPath(e.path)) return;
+
+		const af = this.app.vault.getAbstractFileByPath(e.path);
+		if (af && rec) {
+			const cur = await this.mtimeOf(e.path);
+			if (Math.abs(cur - rec.mtime) > 1) return; // 拉取期间本地又改了，下轮再推
+		}
+
+		const buf = await this.getBin(
+			`/v1/blob?vault=${encodeURIComponent(this.settings.vaultId)}&hash=${e.hash}`
+		);
+		await this.writeBinary(e.path, buf);
+		this.files[e.path] = { hash: e.hash, mtime: await this.mtimeOf(e.path) };
+		this.stats.pull++;
 	}
 
 	private async ensureFolder(path: string): Promise<void> {
@@ -788,8 +899,14 @@ export default class CloudMergeSync extends Plugin {
 		}
 	}
 
+	private persistChain: Promise<void> = Promise.resolve();
+
 	async persist(): Promise<void> {
-		await this.saveData({ settings: this.settings, files: this.files, conflicts: this.conflicts });
+		// 小文件 4 路并发时会有多个落盘请求，串起来写，避免 data.json 互相覆盖
+		const snapshot = { settings: this.settings, files: this.files, conflicts: this.conflicts };
+		const prev = this.persistChain.catch(() => undefined);
+		this.persistChain = prev.then(() => this.saveData(snapshot) as Promise<void>);
+		return this.persistChain;
 	}
 
 	/* ------------------------ 版本历史 ------------------------ */
