@@ -51,6 +51,11 @@ function b64ToAb(b64) {
   for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
   return bytes.buffer;
 }
+var BIG_THRESHOLD = 4 * 1024 * 1024;
+var CHUNK_SIZE = 1024 * 1024;
+function sleep(ms) {
+  return new Promise((r) => setTimeout(r, ms));
+}
 var CloudMergeSync = class extends import_obsidian.Plugin {
   constructor() {
     super(...arguments);
@@ -238,6 +243,72 @@ var CloudMergeSync = class extends import_obsidian.Plugin {
     return st ? st.mtime : Date.now();
   }
   /* ---------- 上传：只送改动，服务端负责合并 ---------- */
+  /* ---------- 大文件分块上传 ---------- */
+  async uploadChunked(f, rec, buf) {
+    var _a, _b;
+    const size = buf.byteLength;
+    const init = await this.post("/v1/upload/init", {
+      vault: this.settings.vaultId,
+      path: f.path,
+      device: this.settings.deviceName,
+      base: rec ? rec.hash : "",
+      size,
+      mtime: Math.round(f.stat.mtime)
+    });
+    const id = init.upload_id;
+    let offset = init.offset || 0;
+    if (init.resumed && offset > 0) {
+      this.setStatus(`\u4E91\u540C\u6B65 \xB7 \u7EED\u4F20 ${f.name} ${Math.floor(offset / size * 100)}%`);
+    }
+    while (offset < size) {
+      const end = Math.min(offset + CHUNK_SIZE, size);
+      const slice = buf.slice(offset, end);
+      let attempt = 0;
+      for (; ; ) {
+        const res = await (0, import_obsidian.requestUrl)({
+          url: this.url(
+            `/v1/upload/chunk?vault=${encodeURIComponent(this.settings.vaultId)}&id=${id}&offset=${offset}`
+          ),
+          method: "POST",
+          headers: this.headers(),
+          contentType: "application/octet-stream",
+          body: slice,
+          throw: false
+        });
+        if (res.status === 409) {
+          offset = Number((_b = (_a = res.json) == null ? void 0 : _a.offset) != null ? _b : offset);
+          break;
+        }
+        if (res.status < 400) {
+          offset = Number(res.json.offset);
+          break;
+        }
+        if (++attempt >= 3) {
+          throw new Error(`\u5206\u5757\u4E0A\u4F20\u5931\u8D25\uFF08HTTP ${res.status}\uFF09\uFF0C\u5DF2\u4F20 ${offset}/${size}\uFF0C\u4E0B\u6B21\u540C\u6B65\u4F1A\u7EED\u4F20`);
+        }
+        await sleep(1e3 * attempt);
+      }
+      this.setStatus(`\u4E91\u540C\u6B65 \xB7 ${f.name} ${Math.floor(offset / size * 100)}%`);
+    }
+    return await this.post("/v1/upload/finish", { vault: this.settings.vaultId, id });
+  }
+  async applyPushResult(f, res) {
+    var _a, _b;
+    this.stats.push++;
+    if (res.status === "moved" && res.moved_from) {
+      this.stats.moved++;
+    }
+    if (res.conflict_path) {
+      this.stats.conflict++;
+      new import_obsidian.Notice(`\u300C${f.path}\u300D\u4E24\u8FB9\u90FD\u6539\u4E86\uFF0C\u5DF2\u4FDD\u7559\u526F\u672C\uFF1A${res.conflict_path}`, 1e4);
+    }
+    let mtime = (_b = (_a = f.stat) == null ? void 0 : _a.mtime) != null ? _b : Date.now();
+    if (res.content_b64) {
+      await this.app.vault.modifyBinary(f, b64ToAb(res.content_b64));
+      mtime = await this.mtimeOf(f.path);
+    }
+    this.files[f.path] = { hash: res.hash, mtime };
+  }
   async pushChanges() {
     const all = this.app.vault.getFiles();
     const seen = /* @__PURE__ */ new Set();
@@ -247,7 +318,7 @@ var CloudMergeSync = class extends import_obsidian.Plugin {
       const rec = this.files[f.path];
       if (rec && Math.abs(f.stat.mtime - rec.mtime) < 1) continue;
       const buf = await this.app.vault.readBinary(f);
-      const res = await this.post("/v1/file", {
+      const res = buf.byteLength >= BIG_THRESHOLD ? await this.uploadChunked(f, rec, buf) : await this.post("/v1/file", {
         vault: this.settings.vaultId,
         path: f.path,
         device: this.settings.deviceName,
@@ -255,20 +326,7 @@ var CloudMergeSync = class extends import_obsidian.Plugin {
         content_b64: abToB64(buf),
         mtime: Math.round(f.stat.mtime)
       });
-      this.stats.push++;
-      if (res.status === "moved" && res.moved_from) {
-        this.stats.moved++;
-      }
-      if (res.conflict_path) {
-        this.stats.conflict++;
-        new import_obsidian.Notice(`\u300C${f.path}\u300D\u4E24\u8FB9\u90FD\u6539\u4E86\uFF0C\u5DF2\u4FDD\u7559\u526F\u672C\uFF1A${res.conflict_path}`, 1e4);
-      }
-      let mtime = f.stat.mtime;
-      if (res.content_b64) {
-        await this.app.vault.modifyBinary(f, b64ToAb(res.content_b64));
-        mtime = await this.mtimeOf(f.path);
-      }
-      this.files[f.path] = { hash: res.hash, mtime };
+      await this.applyPushResult(f, res);
     }
     for (const p of Object.keys(this.files)) {
       if (seen.has(p) || this.isExcluded(p)) continue;

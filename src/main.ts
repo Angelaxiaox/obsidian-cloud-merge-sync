@@ -55,6 +55,14 @@ function b64ToAb(b64: string): ArrayBuffer {
 	return bytes.buffer;
 }
 
+/* 超过这个大小就走分块上传，断了能续 */
+const BIG_THRESHOLD = 4 * 1024 * 1024;
+const CHUNK_SIZE = 1024 * 1024;
+
+function sleep(ms: number): Promise<void> {
+	return new Promise((r) => setTimeout(r, ms));
+}
+
 /* ---------------------------- 主体 ---------------------------- */
 
 interface SyncLogEntry {
@@ -290,6 +298,79 @@ export default class CloudMergeSync extends Plugin {
 
 	/* ---------- 上传：只送改动，服务端负责合并 ---------- */
 
+	/* ---------- 大文件分块上传 ---------- */
+
+	private async uploadChunked(f: TFile, rec: any, buf: ArrayBuffer): Promise<any> {
+		const size = buf.byteLength;
+		const init = await this.post("/v1/upload/init", {
+			vault: this.settings.vaultId,
+			path: f.path,
+			device: this.settings.deviceName,
+			base: rec ? rec.hash : "",
+			size,
+			mtime: Math.round(f.stat.mtime),
+		});
+		const id: string = init.upload_id;
+		let offset: number = init.offset || 0;
+		if (init.resumed && offset > 0) {
+			this.setStatus(`云同步 · 续传 ${f.name} ${Math.floor((offset / size) * 100)}%`);
+		}
+
+		while (offset < size) {
+			const end = Math.min(offset + CHUNK_SIZE, size);
+			const slice = buf.slice(offset, end);
+			let attempt = 0;
+			for (;;) {
+				const res = await requestUrl({
+					url: this.url(
+						`/v1/upload/chunk?vault=${encodeURIComponent(this.settings.vaultId)}` +
+							`&id=${id}&offset=${offset}`
+					),
+					method: "POST",
+					headers: this.headers(),
+					contentType: "application/octet-stream",
+					body: slice,
+					throw: false,
+				});
+				if (res.status === 409) {
+					// 服务端已收到的偏移和本地不一致（多半是上次断在半路），对齐后重传
+					offset = Number(res.json?.offset ?? offset);
+					break;
+				}
+				if (res.status < 400) {
+					offset = Number(res.json.offset);
+					break;
+				}
+				if (++attempt >= 3) {
+					throw new Error(`分块上传失败（HTTP ${res.status}），已传 ${offset}/${size}，下次同步会续传`);
+				}
+				await sleep(1000 * attempt);
+			}
+			this.setStatus(`云同步 · ${f.name} ${Math.floor((offset / size) * 100)}%`);
+		}
+
+		return await this.post("/v1/upload/finish", { vault: this.settings.vaultId, id });
+	}
+
+	private async applyPushResult(f: TFile, res: any): Promise<void> {
+		this.stats.push++;
+		if (res.status === "moved" && res.moved_from) {
+			this.stats.moved++;
+		}
+		if (res.conflict_path) {
+			this.stats.conflict++;
+			new Notice(`「${f.path}」两边都改了，已保留副本：${res.conflict_path}`, 10000);
+		}
+
+		let mtime = (f as any).stat?.mtime ?? Date.now();
+		if (res.content_b64) {
+			// 服务端合并结果比本地新：以服务端为准写回本地
+			await this.app.vault.modifyBinary(f, b64ToAb(res.content_b64));
+			mtime = await this.mtimeOf(f.path);
+		}
+		this.files[f.path] = { hash: res.hash, mtime };
+	}
+
 	private async pushChanges(): Promise<void> {
 		const all: TFile[] = this.app.vault.getFiles();
 		const seen = new Set<string>();
@@ -301,31 +382,19 @@ export default class CloudMergeSync extends Plugin {
 			if (rec && Math.abs(f.stat.mtime - rec.mtime) < 1) continue; // 时间没动，跳过
 
 			const buf = await this.app.vault.readBinary(f);
-			const res = await this.post("/v1/file", {
-				vault: this.settings.vaultId,
-				path: f.path,
-				device: this.settings.deviceName,
-				base: rec ? rec.hash : "",
-				content_b64: abToB64(buf),
-				mtime: Math.round(f.stat.mtime),
-			});
+			const res =
+				buf.byteLength >= BIG_THRESHOLD
+					? await this.uploadChunked(f, rec, buf)
+					: await this.post("/v1/file", {
+							vault: this.settings.vaultId,
+							path: f.path,
+							device: this.settings.deviceName,
+							base: rec ? rec.hash : "",
+							content_b64: abToB64(buf),
+							mtime: Math.round(f.stat.mtime),
+					  });
 
-			this.stats.push++;
-			if (res.status === "moved" && res.moved_from) {
-				this.stats.moved++;
-			}
-			if (res.conflict_path) {
-				this.stats.conflict++;
-				new Notice(`「${f.path}」两边都改了，已保留副本：${res.conflict_path}`, 10000);
-			}
-
-			let mtime = f.stat.mtime;
-			if (res.content_b64) {
-				// 服务端合并结果比本地新：以服务端为准写回本地
-				await this.app.vault.modifyBinary(f, b64ToAb(res.content_b64));
-				mtime = await this.mtimeOf(f.path);
-			}
-			this.files[f.path] = { hash: res.hash, mtime };
+			await this.applyPushResult(f, res);
 		}
 
 		// 本地删掉的

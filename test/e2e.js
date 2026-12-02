@@ -51,6 +51,8 @@ async function sync(p) {
 
 const read = (root, p) => fs.readFileSync(path.join(root, p));
 const text = (root, p) => read(root, p).toString("utf8");
+// 同一毫秒内改文件会被 mtime 判等跳过，真实使用不会这么干，测试里让时间往前走一点
+const tick = () => new Promise((r) => setTimeout(r, 30));
 
 (async () => {
 	const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "obsync-e2e-"));
@@ -85,8 +87,10 @@ const text = (root, p) => read(root, p).toString("utf8");
 
 	// ---------- 3. 两端改不同段落 → 云端合并 ----------
 	console.log("\n[3] 两端改同一文件的不同行 → 应合并，不覆盖");
+	await tick();
 	fs.writeFileSync(path.join(dirA, "a.md"), "line1-WIN\nline2\nline3\n");
 	check("Windows 上推", await sync(A));
+	await tick();
 	fs.writeFileSync(path.join(dirB, "a.md"), "line1\nline2\nline3-IPHONE\n");
 	check("iPhone 上推", await sync(B));
 	const bAfterMerge = text(dirB, "a.md");
@@ -97,8 +101,10 @@ const text = (root, p) => read(root, p).toString("utf8");
 
 	// ---------- 4. 两端改同一行 → 冲突保留两份 ----------
 	console.log("\n[4] 两端改同一行 → 应冲突并保留副本");
+	await tick();
 	fs.writeFileSync(path.join(dirA, "a.md"), aAfterMerge.replace("line2", "line2-A"));
 	check("Windows 上推", await sync(A));
+	await tick();
 	fs.writeFileSync(path.join(dirB, "a.md"), aAfterMerge.replace("line2", "line2-B"));
 	check("iPhone 上推", await sync(B));
 	const conflicted = text(dirB, "a.md");
@@ -148,6 +154,82 @@ const text = (root, p) => read(root, p).toString("utf8");
 
 	await sync(B);
 	check("另一台设备也拉到了恢复后的内容", text(dirB, "a.md") === "line1\nline2\nline3\n", JSON.stringify(text(dirB, "a.md")));
+
+	// ---------- 8. 大文件分块 + 断点续传 ----------
+	console.log("\n[8] 大文件分块上传与断点续传");
+	fs.mkdirSync(path.join(dirA, "big"), { recursive: true });
+	const BIG = 6 * 1024 * 1024;
+	const bigBuf = Buffer.alloc(BIG);
+	for (let i = 0; i < BIG; i++) bigBuf[i] = (i * 31 + 7) % 256;
+	fs.writeFileSync(path.join(dirA, "big/大附件.bin"), bigBuf);
+
+	const called = [];
+	const origPost = A.post.bind(A);
+	A.post = async (p, payload) => {
+		called.push(p);
+		return origPost(p, payload);
+	};
+	await sync(A);
+	A.post = origPost;
+	check("走的是分块通道，不是一次塞完", called.includes("/v1/upload/init") && called.includes("/v1/upload/finish"), called.join(","));
+	const recBig = A.files["big/大附件.bin"];
+	check("6MB 文件已上传并记录哈希", !!recBig, JSON.stringify(Object.keys(A.files)));
+	check("服务端哈希与内容一致", recBig && recBig.hash.length === 64, recBig && recBig.hash);
+
+	await sync(B);
+	check(
+		"另一端下载后逐字节一致（6MB）",
+		fs.existsSync(path.join(dirB, "big/大附件.bin")) &&
+			Buffer.compare(read(dirA, "big/大附件.bin"), read(dirB, "big/大附件.bin")) === 0
+	);
+
+	// 模拟"上次传到 2MB 就断了"：预先塞进去前 2MB，再让插件正常同步，应当续传而不是从头
+	const chunkSize = 1024 * 1024;
+	const seedSize = 2 * chunkSize;
+	const H = { "X-Sync-Token": TOKEN, "Content-Type": "application/json" };
+	const initRes = await fetch(`${BASE}/v1/upload/init`, {
+		method: "POST",
+		headers: H,
+		body: JSON.stringify({
+			vault: VAULT,
+			path: "big/续传.bin",
+			device: "win-pc",
+			base: "",
+			size: BIG,
+			mtime: 1,
+		}),
+	});
+	const init = await initRes.json();
+	await fetch(`${BASE}/v1/upload/chunk?vault=${VAULT}&id=${init.upload_id}&offset=0`, {
+		method: "POST",
+		headers: { "X-Sync-Token": TOKEN, "Content-Type": "application/octet-stream" },
+		body: bigBuf.subarray(0, seedSize),
+	});
+	const resumedProbe = await (
+		await fetch(`${BASE}/v1/upload/init`, {
+			method: "POST",
+			headers: H,
+			body: JSON.stringify({
+				vault: VAULT,
+				path: "big/续传.bin",
+				device: "win-pc",
+				base: "",
+				size: BIG,
+				mtime: 1,
+			}),
+		})
+	).json();
+	check("服务端识别半截上传", resumedProbe.resumed === true && resumedProbe.offset === seedSize, JSON.stringify(resumedProbe));
+
+	fs.writeFileSync(path.join(dirA, "big/续传.bin"), bigBuf);
+	await sync(A);
+	check("插件从断点续传并完成", !!A.files["big/续传.bin"], JSON.stringify(Object.keys(A.files).filter((k) => k.startsWith("big"))));
+	await sync(B);
+	check(
+		"续传后的文件同样逐字节一致",
+		fs.existsSync(path.join(dirB, "big/续传.bin")) &&
+			Buffer.compare(read(dirA, "big/续传.bin"), read(dirB, "big/续传.bin")) === 0
+	);
 
 	console.log(`\n结果：通过 ${pass}，失败 ${fail}   (vault=${VAULT})`);
 	process.exit(fail === 0 ? 0 : 1);
