@@ -9,6 +9,16 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
 	{
+		version: "0.6.7",
+		date: "2026-12-02",
+		items: [
+			"更新日志一次列出全部版本，不再只显示最近 3 个、也不再有“展开更早的版本”按钮",
+			"更新日志弹窗里不再放“自动更新”开关，统一放回设置页",
+			"自动同步间隔改成可滚动的数字列表，点一下就能选，不用再手输",
+		],
+		fixes: ["iPad 上出现两个关闭按钮：官方的圆形按钮没被隐藏干净，留下一个灰色圆块", "关闭按钮与标题对齐"],
+	},
+	{
 		version: "0.6.6",
 		date: "2026-12-02",
 		items: [
