@@ -1728,40 +1728,56 @@ class ChangelogModal extends Modal {
 
 	async onOpen() {
 		this.modalEl?.addClass?.("cms-modal");
+		this.modalEl?.addClass?.("cms-modal-log");
 		const el = this.contentEl;
 		el.empty();
-		el.createEl("h3", { text: "更新日志" });
+		el.addClass("cms-log");
 
 		const cur = this.plugin.manifest.version;
 		const rem = this.plugin.latestRemote;
-		const head = el.createDiv();
-		head.setText(
-			`当前版本 v${cur}` +
-				(rem.version ? `｜服务器最新 v${rem.version}` : "｜还没检查过服务器版本") +
-				(rem.checkedAt ? `（${new Date(rem.checkedAt).toLocaleString()} 检查）` : "")
-		);
-		head.style.opacity = "0.75";
-		head.style.margin = "2px 0 16px";
 
-		const list = el.createDiv();
-		list.style.maxHeight = "60vh";
-		list.style.overflowY = "auto";
-		list.style.paddingRight = "6px";
-		for (const e of this.plugin.changelogEntries()) {
-			const box = list.createDiv();
-			box.style.marginBottom = "16px";
-			box.style.paddingLeft = "12px";
-			box.style.borderLeft = "2px solid var(--background-modifier-border)";
-			const title = box.createEl("div");
-			title.style.fontWeight = "600";
-			title.setText(`${e.version}${e.date ? "  " + e.date : ""}${e.version === cur ? "　（当前版本）" : ""}`);
-			if (isNewerVersion(e.version, cur)) title.style.color = "var(--text-accent)";
-			const ul = box.createEl("ul");
-			ul.style.margin = "6px 0 0";
-			ul.style.paddingLeft = "20px";
-			for (const it of e.items) {
-				ul.createEl("li", { text: it });
+		const head = el.createDiv({ cls: "cms-log-head" });
+		head.createDiv({ cls: "cms-log-title", text: "更新日志" });
+		head.createDiv({ cls: "cms-log-ver", text: "v" + cur });
+
+		const meta = el.createDiv({ cls: "cms-log-meta" });
+		if (rem.version) {
+			const newer = isNewerVersion(rem.version, cur);
+			meta.createSpan({ cls: "cms-log-chip" + (newer ? " is-new" : ""), text: newer ? `可更新至 v${rem.version}` : "已是最新" });
+			if (rem.checkedAt) meta.createSpan({ cls: "cms-log-hint", text: new Date(rem.checkedAt).toLocaleString() + " 检查" });
+		} else {
+			meta.createSpan({ cls: "cms-log-chip", text: "未检查更新" });
+			meta.createSpan({ cls: "cms-log-hint", text: "可在设置页点“检查更新”" });
+		}
+
+		const list = el.createDiv({ cls: "cms-log-list" });
+		const draw = (e: ChangelogEntry) => {
+			const box = list.createEl("section", { cls: "cms-log-entry" });
+			if (e.version === cur) box.addClass("is-current");
+			const h = box.createDiv({ cls: "cms-log-entry-head" });
+			h.createSpan({ cls: "cms-log-tag", text: "v" + e.version });
+			if (e.date) h.createSpan({ cls: "cms-log-date", text: e.date });
+			if (e.version === cur) h.createSpan({ cls: "cms-log-badge", text: "当前" });
+			else if (isNewerVersion(e.version, cur)) h.createSpan({ cls: "cms-log-badge is-new", text: "新版" });
+			const ul = box.createEl("ul", { cls: "cms-log-items" });
+			for (const it of e.items) ul.createEl("li", { text: it });
+			if (e.fixes?.length) {
+				box.createDiv({ cls: "cms-log-sub", text: "修复" });
+				const fu = box.createEl("ul", { cls: "cms-log-items is-fix" });
+				for (const it of e.fixes) fu.createEl("li", { text: it });
 			}
+		};
+
+		const all = this.plugin.changelogEntries();
+		const head3 = all.slice(0, 3);
+		const older = all.slice(3);
+		for (const e of head3) draw(e);
+		if (older.length) {
+			const more = el.createEl("button", { cls: "cms-log-more", text: `展开更早的 ${older.length} 个版本` });
+			more.addEventListener("click", () => {
+				for (const e of older) draw(e);
+				more.remove();
+			});
 		}
 		el.scrollTop = 0;
 	}
