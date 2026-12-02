@@ -1759,16 +1759,18 @@ class SyncSettingTab extends PluginSettingTab {
 		new Setting(containerEl)
 			.setName("自动同步间隔")
 			.setDesc("0 表示只在启动时和手动触发；iOS 上系统会挂起定时器，建议靠手动或打开 App 时同步")
-			.addButton((b) => {
-				const label = () =>
-					this.plugin.settings.autoSyncMinutes > 0 ? `${this.plugin.settings.autoSyncMinutes} 分钟` : "只在启动和手动";
-				b.setButtonText(label()).onClick(() => {
-					new IntervalModal(this.plugin, this.plugin.settings.autoSyncMinutes, async (n) => {
-						this.plugin.settings.autoSyncMinutes = n;
-						await this.plugin.persist();
-						this.plugin.restartTimer();
-						b.setButtonText(label());
-					}).open();
+			.addDropdown((d) => {
+				const cur = this.plugin.settings.autoSyncMinutes;
+				const opts = Array.from(new Set([0, 1, 2, 3, 5, 10, 15, 20, 30, 45, 60, 90, 120, 180, 240, 360, cur])).sort(
+					(a, b) => a - b
+				);
+				for (const n of opts) d.addOption(String(n), n === 0 ? "只在启动和手动" : `${n} 分钟`);
+				d.setValue(String(cur)).onChange(async (v) => {
+					const n = Number(v);
+					if (!Number.isFinite(n) || n < 0) return;
+					this.plugin.settings.autoSyncMinutes = n;
+					await this.plugin.persist();
+					this.plugin.restartTimer();
 				});
 			});
 
@@ -1950,58 +1952,6 @@ class SyncSettingTab extends PluginSettingTab {
 	}
 }
 
-/* 版本与更新日志 */
-class IntervalModal extends Modal {
-	plugin: CloudMergeSync;
-	value: number;
-	pick: (n: number) => void;
-
-	constructor(plugin: CloudMergeSync, value: number, pick: (n: number) => void) {
-		super(plugin.app);
-		this.plugin = plugin;
-		this.value = value;
-		this.pick = pick;
-	}
-
-	onOpen() {
-		this.modalEl?.addClass?.("cms-modal");
-		this.modalEl?.addClass?.("cms-modal-interval");
-		const el = this.contentEl;
-		el.empty();
-		el.addClass("cms-interval");
-
-		el.createEl("h3", { text: "自动同步间隔" });
-		el.createEl("p", {
-			cls: "cms-interval-desc",
-			text: "选一个分钟数；0 表示不按时间跑，只在启动、切回前台和手动触发时同步。",
-		});
-
-		const list = el.createDiv({ cls: "cms-interval-list" });
-		const opts = Array.from(new Set([0, 1, 2, 3, 5, 10, 15, 20, 30, 45, 60, 90, 120, 180, 240, 360, this.value])).sort(
-			(a, b) => a - b
-		);
-		for (const n of opts) {
-			const row = list.createDiv({ cls: "cms-interval-row" + (n === this.value ? " is-active" : "") });
-			row.createSpan({ cls: "cms-interval-num", text: n === 0 ? "只在启动和手动" : `${n} 分钟` });
-			if (n === this.value) row.createSpan({ cls: "cms-interval-check", text: "✓" });
-			row.addEventListener("click", () => {
-				this.pick(n);
-				this.close();
-			});
-		}
-
-		// 让当前项一打开就在视野里
-		globalThis.setTimeout(() => {
-			const cur = Array.from(list.children as any as HTMLElement[]).find((c) => (c.className || "").includes("is-active"));
-			cur?.scrollIntoView?.({ block: "center" });
-		}, 0);
-	}
-
-	onClose() {
-		this.contentEl.empty();
-	}
-}
-
 class DuplicateModal extends Modal {
 	plugin: CloudMergeSync;
 	dups: DupInfo[];
@@ -2095,8 +2045,6 @@ class ChangelogModal extends Modal {
 	async onOpen() {
 		this.modalEl?.addClass?.("cms-modal");
 		this.modalEl?.addClass?.("cms-modal-log");
-		// 官方关闭按钮在 iPad 上不一定挂在 .modal 里，用 body 标记兜底隐藏
-		if (typeof document !== "undefined") document.body.addClass("cms-log-open");
 		const el = this.contentEl;
 		el.empty();
 		el.addClass("cms-log");
@@ -2121,13 +2069,7 @@ class ChangelogModal extends Modal {
 			meta.createSpan({ cls: "cms-log-hint", text: "可在设置页点“检查更新”" });
 		}
 
-		// 不用 Obsidian 自带的圆形关闭按钮：它在 iPad 上是个深色圆饼，压在标题行很突兀
-		const closeBtn = head.createEl("button", { cls: "cms-log-close" });
-		closeBtn.setAttribute?.("aria-label", "关闭");
-		closeBtn.innerHTML =
-			'<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>';
-		closeBtn.addEventListener("click", () => this.close());
-
+		// 关闭按钮交给 Obsidian 自己那个：自绘一个只会和它并排出现两个 ✕
 		const list = el.createDiv({ cls: "cms-log-list" });
 		const draw = (e: ChangelogEntry) => {
 			const box = list.createEl("section", { cls: "cms-log-entry" });
@@ -2153,7 +2095,6 @@ class ChangelogModal extends Modal {
 	}
 
 	onClose() {
-		if (typeof document !== "undefined") document.body.removeClass("cms-log-open");
 		this.contentEl.empty();
 	}
 }
