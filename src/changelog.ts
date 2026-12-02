@@ -7,6 +7,16 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
 	{
+		version: "0.6.2",
+		date: "2026-12-02",
+		items: [
+			"版本信息挪到设置页最底部，跟其他插件的习惯一致",
+			"“立即同步”改成标准设置条目，不再是孤零零一个通栏按钮",
+			"更新日志弹窗：标题固定在顶部，正文区域内部滚动，长列表不再整页跑飞",
+			"窄屏下标题自动避开右上角关闭按钮",
+		],
+	},
+	{
 		version: "0.6.1",
 		date: "2026-12-02",
 		items: [
