@@ -33,6 +33,12 @@ var import_obsidian = require("obsidian");
 // src/changelog.ts
 var CHANGELOG = [
   {
+    version: "0.6.8",
+    date: "2026-12-02",
+    items: ["\u81EA\u52A8\u540C\u6B65\u95F4\u9694\u6539\u6210\u666E\u901A\u4E0B\u62C9\u5217\u8868\uFF0C\u70B9\u5F00\u9009\u5206\u949F\u6570\uFF0C\u4E0D\u518D\u5F39\u7A97"],
+    fixes: ["iPhone \u4E0A\u66F4\u65B0\u65E5\u5FD7\u4ECD\u6709\u4E24\u4E2A\u5173\u95ED\u6309\u94AE\uFF1A\u4E0D\u518D\u81EA\u7ED8 \xD7\uFF0C\u7EDF\u4E00\u7528 Obsidian \u81EA\u5E26\u7684\u90A3\u4E00\u4E2A"]
+  },
+  {
     version: "0.6.7",
     date: "2026-12-02",
     items: [
@@ -1629,15 +1635,18 @@ var SyncSettingTab = class extends import_obsidian.PluginSettingTab {
         await this.plugin.persist();
       })
     );
-    new import_obsidian.Setting(containerEl).setName("\u81EA\u52A8\u540C\u6B65\u95F4\u9694").setDesc("0 \u8868\u793A\u53EA\u5728\u542F\u52A8\u65F6\u548C\u624B\u52A8\u89E6\u53D1\uFF1BiOS \u4E0A\u7CFB\u7EDF\u4F1A\u6302\u8D77\u5B9A\u65F6\u5668\uFF0C\u5EFA\u8BAE\u9760\u624B\u52A8\u6216\u6253\u5F00 App \u65F6\u540C\u6B65").addButton((b) => {
-      const label = () => this.plugin.settings.autoSyncMinutes > 0 ? `${this.plugin.settings.autoSyncMinutes} \u5206\u949F` : "\u53EA\u5728\u542F\u52A8\u548C\u624B\u52A8";
-      b.setButtonText(label()).onClick(() => {
-        new IntervalModal(this.plugin, this.plugin.settings.autoSyncMinutes, async (n) => {
-          this.plugin.settings.autoSyncMinutes = n;
-          await this.plugin.persist();
-          this.plugin.restartTimer();
-          b.setButtonText(label());
-        }).open();
+    new import_obsidian.Setting(containerEl).setName("\u81EA\u52A8\u540C\u6B65\u95F4\u9694").setDesc("0 \u8868\u793A\u53EA\u5728\u542F\u52A8\u65F6\u548C\u624B\u52A8\u89E6\u53D1\uFF1BiOS \u4E0A\u7CFB\u7EDF\u4F1A\u6302\u8D77\u5B9A\u65F6\u5668\uFF0C\u5EFA\u8BAE\u9760\u624B\u52A8\u6216\u6253\u5F00 App \u65F6\u540C\u6B65").addDropdown((d) => {
+      const cur2 = this.plugin.settings.autoSyncMinutes;
+      const opts = Array.from(/* @__PURE__ */ new Set([0, 1, 2, 3, 5, 10, 15, 20, 30, 45, 60, 90, 120, 180, 240, 360, cur2])).sort(
+        (a, b) => a - b
+      );
+      for (const n of opts) d.addOption(String(n), n === 0 ? "\u53EA\u5728\u542F\u52A8\u548C\u624B\u52A8" : `${n} \u5206\u949F`);
+      d.setValue(String(cur2)).onChange(async (v) => {
+        const n = Number(v);
+        if (!Number.isFinite(n) || n < 0) return;
+        this.plugin.settings.autoSyncMinutes = n;
+        await this.plugin.persist();
+        this.plugin.restartTimer();
       });
     });
     new import_obsidian.Setting(containerEl).setName("\u5207\u56DE\u7A97\u53E3\u5C31\u540C\u6B65").setDesc("\u6253\u5F00 Obsidian \u6216\u5207\u56DE\u524D\u53F0\u65F6\u7ACB\u523B\u540C\u6B65\u4E00\u6B21\uFF0C\u89C2\u611F\u63A5\u8FD1\u5B9E\u65F6").addToggle(
@@ -1764,51 +1773,6 @@ var SyncSettingTab = class extends import_obsidian.PluginSettingTab {
     ).addButton((b) => b.setButtonText("\u66F4\u65B0\u65E5\u5FD7").onClick(() => new ChangelogModal(this.plugin).open()));
   }
 };
-var IntervalModal = class extends import_obsidian.Modal {
-  constructor(plugin, value, pick) {
-    super(plugin.app);
-    __publicField(this, "plugin");
-    __publicField(this, "value");
-    __publicField(this, "pick");
-    this.plugin = plugin;
-    this.value = value;
-    this.pick = pick;
-  }
-  onOpen() {
-    var _a, _b, _c, _d;
-    (_b = (_a = this.modalEl) == null ? void 0 : _a.addClass) == null ? void 0 : _b.call(_a, "cms-modal");
-    (_d = (_c = this.modalEl) == null ? void 0 : _c.addClass) == null ? void 0 : _d.call(_c, "cms-modal-interval");
-    const el = this.contentEl;
-    el.empty();
-    el.addClass("cms-interval");
-    el.createEl("h3", { text: "\u81EA\u52A8\u540C\u6B65\u95F4\u9694" });
-    el.createEl("p", {
-      cls: "cms-interval-desc",
-      text: "\u9009\u4E00\u4E2A\u5206\u949F\u6570\uFF1B0 \u8868\u793A\u4E0D\u6309\u65F6\u95F4\u8DD1\uFF0C\u53EA\u5728\u542F\u52A8\u3001\u5207\u56DE\u524D\u53F0\u548C\u624B\u52A8\u89E6\u53D1\u65F6\u540C\u6B65\u3002"
-    });
-    const list = el.createDiv({ cls: "cms-interval-list" });
-    const opts = Array.from(/* @__PURE__ */ new Set([0, 1, 2, 3, 5, 10, 15, 20, 30, 45, 60, 90, 120, 180, 240, 360, this.value])).sort(
-      (a, b) => a - b
-    );
-    for (const n of opts) {
-      const row = list.createDiv({ cls: "cms-interval-row" + (n === this.value ? " is-active" : "") });
-      row.createSpan({ cls: "cms-interval-num", text: n === 0 ? "\u53EA\u5728\u542F\u52A8\u548C\u624B\u52A8" : `${n} \u5206\u949F` });
-      if (n === this.value) row.createSpan({ cls: "cms-interval-check", text: "\u2713" });
-      row.addEventListener("click", () => {
-        this.pick(n);
-        this.close();
-      });
-    }
-    globalThis.setTimeout(() => {
-      var _a2;
-      const cur = Array.from(list.children).find((c) => (c.className || "").includes("is-active"));
-      (_a2 = cur == null ? void 0 : cur.scrollIntoView) == null ? void 0 : _a2.call(cur, { block: "center" });
-    }, 0);
-  }
-  onClose() {
-    this.contentEl.empty();
-  }
-};
 var DuplicateModal = class extends import_obsidian.Modal {
   constructor(plugin, dups) {
     super(plugin.app);
@@ -1888,10 +1852,9 @@ var ChangelogModal = class extends import_obsidian.Modal {
     this.plugin = plugin;
   }
   async onOpen() {
-    var _a, _b, _c, _d, _e;
+    var _a, _b, _c, _d;
     (_b = (_a = this.modalEl) == null ? void 0 : _a.addClass) == null ? void 0 : _b.call(_a, "cms-modal");
     (_d = (_c = this.modalEl) == null ? void 0 : _c.addClass) == null ? void 0 : _d.call(_c, "cms-modal-log");
-    if (typeof document !== "undefined") document.body.addClass("cms-log-open");
     const el = this.contentEl;
     el.empty();
     el.addClass("cms-log");
@@ -1911,10 +1874,6 @@ var ChangelogModal = class extends import_obsidian.Modal {
       meta.createSpan({ cls: "cms-log-chip", text: "\u672A\u68C0\u67E5\u66F4\u65B0" });
       meta.createSpan({ cls: "cms-log-hint", text: "\u53EF\u5728\u8BBE\u7F6E\u9875\u70B9\u201C\u68C0\u67E5\u66F4\u65B0\u201D" });
     }
-    const closeBtn = head.createEl("button", { cls: "cms-log-close" });
-    (_e = closeBtn.setAttribute) == null ? void 0 : _e.call(closeBtn, "aria-label", "\u5173\u95ED");
-    closeBtn.innerHTML = '<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>';
-    closeBtn.addEventListener("click", () => this.close());
     const list = el.createDiv({ cls: "cms-log-list" });
     const draw = (e) => {
       var _a2;
@@ -1938,7 +1897,6 @@ var ChangelogModal = class extends import_obsidian.Modal {
     list.scrollTop = 0;
   }
   onClose() {
-    if (typeof document !== "undefined") document.body.removeClass("cms-log-open");
     this.contentEl.empty();
   }
 };
