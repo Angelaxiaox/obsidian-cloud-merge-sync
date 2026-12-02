@@ -160,7 +160,7 @@ body.is-mobile .cms-modal .modal-content {
 
 .cms-log-sub {
 	margin: 10px 0 0;
-	color: var(--text-faint);
+	color: var(--text-muted);
 	font-size: 0.72em;
 	font-weight: 650;
 	letter-spacing: 0.08em;
