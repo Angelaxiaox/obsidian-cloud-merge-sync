@@ -12,10 +12,16 @@ interface SyncSettings {
 	syncOnFocus: boolean;
 	autoRetry: boolean;
 	autoUpdate: boolean;
+	/** auto=自动装、notify=只提示、off=不检查 */
+	updateMode?: UpdateMode;
+	/** 已经落盘过的最新版本，防止热更新后 manifest 版本没刷新导致重复下载 */
+	installedVersion?: string;
 	excluded: string;
 	lastRev: number;
 	lastSync: number;
 }
+
+type UpdateMode = "auto" | "notify" | "off";
 
 const DEFAULTS: SyncSettings = {
 	serverUrl: "",
@@ -26,6 +32,8 @@ const DEFAULTS: SyncSettings = {
 	syncOnFocus: true,
 	autoRetry: true,
 	autoUpdate: true,
+	updateMode: "auto",
+	installedVersion: "",
 	excluded: ".obsidian, .trash, node_modules",
 	lastRev: 0,
 	lastSync: 0,
@@ -124,6 +132,14 @@ export default class CloudMergeSync extends Plugin {
 		this.settings = { ...DEFAULTS, ...(data.settings ?? {}) };
 		this.files = data.files ?? {};
 		this.conflicts = data.conflicts ?? [];
+		// 内存里的 manifest 可能是热更新前的旧版本，读一眼磁盘上的
+		void this.readDiskVersion();
+		// 之前反复重载可能留下同名副本，启动后悄悄清一次（只改名停用，不删文件）
+		globalThis.setTimeout(() => {
+			void this.disableDuplicateInstalls().then((n) => {
+				if (n > 0) new Notice(`已停用 ${n} 份重复安装的同名插件，重启后插件列表就干净了`, 10000);
+			});
+		}, 4000);
 
 		this.statusEl = this.addStatusBarItem();
 		this.setStatus("云同步 · 待命");
@@ -205,6 +221,15 @@ export default class CloudMergeSync extends Plugin {
 			id: "cloud-merge-check-update",
 			name: "检查插件更新",
 			callback: () => void this.checkUpdate(false),
+		});
+
+		this.addCommand({
+			id: "cloud-merge-dedupe",
+			name: "检查并停用重复安装的插件副本",
+			callback: async () => {
+				const n = await this.disableDuplicateInstalls();
+				new Notice(n ? `已停用 ${n} 份重复副本，重启 Obsidian 后生效` : "没有发现重复安装");
+			},
 		});
 
 		this.addSettingTab(new SyncSettingTab(this.app, this));
@@ -517,11 +542,84 @@ export default class CloudMergeSync extends Plugin {
 	/* ------------------------ 自动热更新 ------------------------ */
 
 	private updateBusy = false;
+	private lastCheckAt = 0;
+	/** 磁盘上 manifest.json 的版本。热更新后就地重载时，内存里的 manifest 还是旧的，只能自己读盘 */
+	private diskVersion = "";
+
+	/** 当前真正生效的版本（磁盘比内存新就用磁盘的） */
+	currentVersion(): string {
+		return this.diskVersion && isNewerVersion(this.diskVersion, this.manifest.version)
+			? this.diskVersion
+			: this.manifest.version;
+	}
+
+	/** 插件自己所在的目录。manifest.dir 可能是空的，这时按 configDir 推一个，绝不写到别处 */
+	pluginDir(): string {
+		const cfg = (this.app.vault as any).configDir || ".obsidian";
+		const id = this.manifest.id;
+		const own = (this.manifest.dir || "").replace(/\/+$/, "");
+		if (own && own.endsWith(`/plugins/${id}`)) return own;
+		return `${cfg}/plugins/${id}`;
+	}
+
+	/** 热更新会改写 manifest.json，但 Obsidian 不会刷新内存里的 manifest，这里补一刀 */
+	async readDiskVersion(): Promise<string> {
+		try {
+			const raw: string = await (this.app.vault.adapter as any).read(`${this.pluginDir()}/manifest.json`);
+			const v = JSON.parse(raw)?.version;
+			if (typeof v === "string" && v) this.diskVersion = v;
+		} catch {
+			/* 读不到就沿用内存里的 */
+		}
+		return this.currentVersion();
+	}
+
+	/**
+	 * 反复自动重载会在插件目录里留下同名副本，Obsidian 会把它们当成多个插件列出来。
+	 * 把多余副本的 manifest.json 改名停用（可逆，文件不动），返回处理了几个。
+	 */
+	async disableDuplicateInstalls(): Promise<number> {
+		const own = (this.manifest.dir || "").replace(/\/+$/, "");
+		if (!own) return 0; // 连自己在哪都不知道，就别去动别人的文件
+		const adapter: any = this.app.vault.adapter;
+		const base = own.replace(new RegExp(`/plugins/${this.manifest.id}$`), "/plugins");
+		let folders: string[] = [];
+		try {
+			folders = (await adapter.list(base)).folders ?? [];
+		} catch {
+			return 0;
+		}
+		let n = 0;
+		for (const f of folders) {
+			const dir = f.replace(/\/+$/, "");
+			if (dir === own) continue;
+			try {
+				const raw = await adapter.read(`${dir}/manifest.json`);
+				if (JSON.parse(raw)?.id !== this.manifest.id) continue;
+				await adapter.rename(`${dir}/manifest.json`, `${dir}/manifest.json.disabled`);
+				n++;
+			} catch {
+				/* 单个目录失败不影响其它 */
+			}
+		}
+		return n;
+	}
+
+	/** auto=自动装、notify=只提示、off=不检查；老配置里的 autoUpdate 布尔值照样认 */
+	updateMode(): UpdateMode {
+		if (this.settings.updateMode === "auto" || this.settings.updateMode === "notify" || this.settings.updateMode === "off") {
+			return this.settings.updateMode;
+		}
+		return this.settings.autoUpdate === false ? "off" : "auto";
+	}
 
 	/** 从自己的服务器拿新版本，不依赖 GitHub（国内直连经常不通） */
 	async checkUpdate(silent: boolean): Promise<void> {
-		if (!this.settings.autoUpdate || this.updateBusy || !this.settings.serverUrl) return;
-		// 同步途中重载会把这一轮打断，等一分钟再来
+		if (this.updateMode() === "off" || this.updateBusy || !this.settings.serverUrl) return;
+		// 一分钟内重复触发（启动检查 + 手动点击）只算一次，避免两轮下载叠在一起
+		if (silent && Date.now() - this.lastCheckAt < 60000) return;
+		this.lastCheckAt = Date.now();
+		// 同步途中不折腾，等一分钟再来
 		if (this.syncing) {
 			globalThis.setTimeout(() => void this.checkUpdate(silent), 60000);
 			return;
@@ -534,14 +632,24 @@ export default class CloudMergeSync extends Plugin {
 				this.latestRemote = { version: remote, checkedAt: Date.now() };
 				this.remoteNotes = Array.isArray(info?.notes) ? info.notes.map((x: any) => String(x)) : [];
 			}
-			if (!remote || !isNewerVersion(remote, this.manifest.version)) {
-				if (!silent) new Notice(`已是最新版本 ${this.manifest.version}`);
+			const cur = await this.readDiskVersion();
+			// 已经落盘过的版本就不再下载。热更新后内存里的 manifest 版本没变，
+			// 只比对 manifest 会造成"下完又发现有新版"的死循环。
+			const done = this.settings.installedVersion ?? "";
+			const baseline = isNewerVersion(done, cur) ? done : cur;
+			if (!remote || !isNewerVersion(remote, baseline)) {
+				if (!silent) new Notice(`已是最新版本 ${cur}`);
 				return;
 			}
-			const brief = this.remoteNotes[0] ? `：${this.remoteNotes[0]}` : "";
-			new Notice(`发现 ${remote}${brief}，正在下载…`, 5000);
+			if (this.updateMode() === "notify") {
+				new Notice(`发现新版本 ${remote}，可在设置里手动更新`, 8000);
+				return;
+			}
+
+			// 全程只用一条提示，避免一次更新弹四五个浮窗
+			const n = new Notice(`正在更新到 ${remote}…`, 0);
 			const buf = await this.getBin("/v1/plugin/main.js", 180000);
-			const dir = this.manifest.dir || `.obsidian/plugins/${this.manifest.id}`;
+			const dir = this.pluginDir();
 			const adapter: any = this.app.vault.adapter;
 			await adapter.writeBinary(`${dir}/main.js`, buf);
 			await adapter.write(
@@ -555,15 +663,16 @@ export default class CloudMergeSync extends Plugin {
 			} catch {
 				/* 老服务端没有这个文件就算了 */
 			}
-			new Notice(`插件有新版本 ${remote}，正在重载…`, 6000);
-			await sleep(1500);
-			const pm: any = (this.app as any).plugins;
-			if (pm?.disablePlugin && pm?.enablePlugin) {
-				await pm.disablePlugin(this.manifest.id);
-				await pm.enablePlugin(this.manifest.id);
-			} else {
-				new Notice("更新已下载，重启 Obsidian 后生效", 10000);
-			}
+
+			// 先记下落盘版本：就算 Obsidian 没刷新内存里的 manifest，也不会反复下载
+			this.settings.installedVersion = remote;
+			this.diskVersion = remote;
+			await this.persist();
+
+			// 只写盘，不自动重载。从插件自己的回调里 disable/enable 会把设置页顶掉，
+			// 移动端还会在插件列表里留下重复条目，并把自己再触发一遍。
+			n.hide();
+			new Notice(`插件已更新到 ${remote}，重启 Obsidian 后生效`, 10000);
 		} catch (e: any) {
 			if (!silent) new Notice("检查更新失败：" + (e?.message ?? e), 6000);
 		} finally {
@@ -1610,13 +1719,19 @@ class SyncSettingTab extends PluginSettingTab {
 			);
 
 		new Setting(containerEl)
-			.setName("插件自动更新")
-			.setDesc("从本服务器取新版 main.js 并自动重载，不经过 GitHub")
-			.addToggle((t) =>
-				t.setValue(this.plugin.settings.autoUpdate).onChange(async (v) => {
-					this.plugin.settings.autoUpdate = v;
-					await this.plugin.persist();
-				})
+			.setName("插件更新")
+			.setDesc("从本服务器取新版 main.js，不经过 GitHub。自动安装会在后台下载并重载插件")
+			.addDropdown((d) =>
+				d
+					.addOption("auto", "自动安装")
+					.addOption("notify", "只提示，不自动装")
+					.addOption("off", "不检查更新")
+					.setValue(this.plugin.updateMode())
+					.onChange(async (v) => {
+						this.plugin.settings.updateMode = v as UpdateMode;
+						this.plugin.settings.autoUpdate = v !== "off";
+						await this.plugin.persist();
+					})
 			);
 
 		new Setting(containerEl)
@@ -1695,7 +1810,7 @@ class SyncSettingTab extends PluginSettingTab {
 			.addButton((b) => b.setButtonText("立即同步").setCta().onClick(() => this.plugin.sync(true)));
 
 		// 版本信息放最下面，和其他插件的习惯一致
-		const cur = this.plugin.manifest.version;
+		const cur = this.plugin.currentVersion();
 		const rem = this.plugin.latestRemote;
 		new Setting(containerEl)
 			.setName(`版本 v${cur}`)
@@ -1733,7 +1848,7 @@ class ChangelogModal extends Modal {
 		el.empty();
 		el.addClass("cms-log");
 
-		const cur = this.plugin.manifest.version;
+		const cur = this.plugin.currentVersion();
 		const rem = this.plugin.latestRemote;
 
 		const head = el.createDiv({ cls: "cms-log-head" });
