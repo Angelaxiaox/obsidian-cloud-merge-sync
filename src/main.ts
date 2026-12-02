@@ -9,6 +9,8 @@ interface SyncSettings {
 	deviceName: string;
 	autoSyncMinutes: number;
 	syncOnFocus: boolean;
+	autoRetry: boolean;
+	autoUpdate: boolean;
 	excluded: string;
 	lastRev: number;
 	lastSync: number;
@@ -21,6 +23,8 @@ const DEFAULTS: SyncSettings = {
 	deviceName: "device",
 	autoSyncMinutes: 5,
 	syncOnFocus: true,
+	autoRetry: true,
+	autoUpdate: true,
 	excluded: ".obsidian, .trash, node_modules",
 	lastRev: 0,
 	lastSync: 0,
@@ -68,9 +72,23 @@ function b64ToAb(b64: string): ArrayBuffer {
 /* 超过这个大小就走分块上传，断了能续 */
 const BIG_THRESHOLD = 4 * 1024 * 1024;
 const CHUNK_SIZE = 1024 * 1024;
+/** 这一轮同步被新一轮接管时的内部信号 */
+const SUPERSEDED = "__superseded__";
 
 function sleep(ms: number): Promise<void> {
 	return new Promise((r) => setTimeout(r, ms));
+}
+
+/** a 比 b 新返回 true */
+function isNewerVersion(a: string, b: string): boolean {
+	const pa = a.split(".").map((x) => parseInt(x, 10) || 0);
+	const pb = b.split(".").map((x) => parseInt(x, 10) || 0);
+	for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+		const x = pa[i] ?? 0;
+		const y = pb[i] ?? 0;
+		if (x !== y) return x > y;
+	}
+	return false;
 }
 
 /* ---------------------------- 主体 ---------------------------- */
@@ -91,6 +109,8 @@ export default class CloudMergeSync extends Plugin {
 	files: Record<string, FileRec> = {};
 	conflicts: ConflictRec[] = [];
 	syncing = false;
+	/** 每次同步自增；老的一轮发现变了就自己退出，避免两轮同时改文件 */
+	runToken = 0;
 	statusEl: any = null;
 	logs: SyncLogEntry[] = [];
 
@@ -176,23 +196,39 @@ export default class CloudMergeSync extends Plugin {
 			},
 		});
 
+		this.addCommand({
+			id: "cloud-merge-check-update",
+			name: "检查插件更新",
+			callback: () => void this.checkUpdate(false),
+		});
+
 		this.addSettingTab(new SyncSettingTab(this.app, this));
 
 		// 切回窗口/前台就同步一次 —— 观感上接近实时，且不依赖长连接
 		if (typeof window !== "undefined") {
-			this.registerDomEvent(window, "focus", () => {
-				if (this.settings.syncOnFocus && !this.syncing) void this.sync(false);
+			this.registerDomEvent(window, "focus", () => this.resumeFromBackground());
+			this.registerDomEvent(window, "online", () => {
+				if (this.settings.autoRetry && !this.syncing) void this.sync(false);
 			});
 		}
 		if (typeof document !== "undefined") {
 			this.registerDomEvent(document, "visibilitychange", () => {
-				if (!document.hidden && this.settings.syncOnFocus && !this.syncing) void this.sync(false);
+				if (!document.hidden) this.resumeFromBackground();
 			});
+		}
+		// iOS 上 visibilitychange 不一定触发，Obsidian 自己的 resumed 更可靠
+		try {
+			this.registerEvent((this.app.workspace as any).on("resumed", () => this.resumeFromBackground()));
+		} catch {
+			/* 老版本没有这个事件 */
 		}
 
 		this.app.workspace.onLayoutReady(() => {
 			if (this.settings.serverUrl) void this.sync(false);
 			this.restartTimer();
+			// 启动后 10 秒查一次更新，之后每 6 小时一次
+			globalThis.setTimeout(() => void this.checkUpdate(true), 10000);
+			this.registerInterval(globalThis.setInterval(() => void this.checkUpdate(true), 6 * 3600 * 1000));
 		});
 	}
 
@@ -208,7 +244,7 @@ export default class CloudMergeSync extends Plugin {
 		this.stopTimer();
 		const mins = Number(this.settings.autoSyncMinutes);
 		if (!mins || mins <= 0) return;
-		this.timer = window.setInterval(() => {
+		this.timer = globalThis.setInterval(() => {
 			if (!this.syncing) void this.sync(false);
 		}, mins * 60 * 1000);
 		this.registerInterval(this.timer);
@@ -216,7 +252,7 @@ export default class CloudMergeSync extends Plugin {
 
 	stopTimer() {
 		if (this.timer !== null) {
-			window.clearInterval(this.timer);
+			globalThis.clearInterval(this.timer);
 			this.timer = null;
 		}
 	}
@@ -233,29 +269,74 @@ export default class CloudMergeSync extends Plugin {
 		return h;
 	}
 
-	private async post(p: string, payload: any): Promise<any> {
-		const res = await requestUrl({
-			url: this.url(p),
-			method: "POST",
-			headers: this.headers(),
-			contentType: "application/json",
-			body: JSON.stringify(payload),
-			throw: false,
+	/** 最近一次有网络活动的时刻：判活用，iOS 挂起后靠它识别“假死” */
+	lastTick = Date.now();
+
+	/**
+	 * 带超时的请求。iOS 切后台会把 JS 冻住，请求既不返回也不报错，
+	 * 没有超时的话 syncing 会永远卡在 true，回前台就再也不同步了。
+	 */
+	private async req(opt: any, timeoutMs: number): Promise<any> {
+		let timer: any = null;
+		const timeout = new Promise<never>((_, reject) => {
+			timer = globalThis.setTimeout(() => reject(new Error("网络超时（连接被挂起）")), timeoutMs);
 		});
-		if (res.status >= 400) throw new Error(`${p} -> HTTP ${res.status} ${res.text ?? ""}`);
-		return res.json;
+		try {
+			return await Promise.race([requestUrl(opt), timeout]);
+		} finally {
+			globalThis.clearTimeout(timer);
+			this.lastTick = Date.now();
+		}
 	}
 
-	private async getJson(p: string): Promise<any> {
-		const res = await requestUrl({ url: this.url(p), method: "GET", headers: this.headers(), throw: false });
-		if (res.status >= 400) throw new Error(`${p} -> HTTP ${res.status}`);
-		return res.json;
+	/** 网络抖动重试 3 次；4xx 是逻辑错误，重试没意义，直接抛 */
+	private async withRetry<T>(fn: () => Promise<T>): Promise<T> {
+		let last: any = null;
+		for (let i = 0; i < 3; i++) {
+			try {
+				return await fn();
+			} catch (e: any) {
+				last = e;
+				const m = /HTTP (\d{3})/.exec(String(e?.message ?? e));
+				if (m && Number(m[1]) < 500) throw e;
+				if (i < 2) await sleep(500 * (i + 1));
+			}
+		}
+		throw last;
 	}
 
-	private async getBin(p: string): Promise<ArrayBuffer> {
-		const res = await requestUrl({ url: this.url(p), method: "GET", headers: this.headers(), throw: false });
-		if (res.status >= 400) throw new Error(`${p} -> HTTP ${res.status}`);
-		return res.arrayBuffer;
+	private async post(p: string, payload: any, timeoutMs = 120000): Promise<any> {
+		return this.withRetry(async () => {
+			const res = await this.req(
+				{
+					url: this.url(p),
+					method: "POST",
+					headers: this.headers(),
+					contentType: "application/json",
+					body: JSON.stringify(payload),
+					throw: false,
+				},
+				timeoutMs
+			);
+			if (res.status >= 400) throw new Error(`${p} -> HTTP ${res.status} ${res.text ?? ""}`);
+			return res.json;
+		});
+	}
+
+	private async getJson(p: string, timeoutMs = 30000): Promise<any> {
+		return this.withRetry(async () => {
+			const res = await this.req({ url: this.url(p), method: "GET", headers: this.headers(), throw: false }, timeoutMs);
+			if (res.status >= 400) throw new Error(`${p} -> HTTP ${res.status}`);
+			return res.json;
+		});
+	}
+
+	private async getBin(p: string, timeoutMs = 120000): Promise<ArrayBuffer> {
+		return this.withRetry(async () => {
+			const res = await this.req({ url: this.url(p), method: "GET", headers: this.headers(), throw: false }, timeoutMs);
+			if (res.status >= 400) throw new Error(`${p} -> HTTP ${res.status}`);
+			return res.arrayBuffer;
+		});
 	}
 
 	/* --------------------------- 同步 --------------------------- */
@@ -277,6 +358,9 @@ export default class CloudMergeSync extends Plugin {
 			return;
 		}
 		this.syncing = true;
+		this.lastTick = Date.now();
+		this.clearRetry();
+		const token = ++this.runToken;
 		this.stats = { push: 0, pull: 0, del: 0, conflict: 0, moved: 0 };
 		this.setStatus("云同步 · 同步中…");
 		const notice = manual ? new Notice("云同步中…", 0) : null;
@@ -292,6 +376,7 @@ export default class CloudMergeSync extends Plugin {
 			}
 			this.settings.lastSync = Date.now();
 			await this.persist();
+			this.failCount = 0;
 			const s = this.stats;
 			const msg =
 				`上传 ${s.push}｜下载 ${s.pull}｜删除 ${s.del}` +
@@ -305,13 +390,110 @@ export default class CloudMergeSync extends Plugin {
 				new Notice(msg, s.conflict ? 8000 : 4000);
 			}
 		} catch (e: any) {
+			const msg = String(e?.message ?? e);
+			// 这一轮已经被新一轮接管（多半是后台回来强行续传），静默退出
+			if (msg === SUPERSEDED) return;
 			console.error("[cloud-merge-sync]", e);
-			this.recordLog(false, String(e?.message ?? e));
+			// 先把这一轮已经成功的进度落盘，重试时不用从头再来
+			try {
+				await this.persist();
+			} catch {
+				/* 落盘失败不掩盖原始错误 */
+			}
+			this.recordLog(false, msg);
 			this.setStatus("云同步 · 失败");
-			new Notice("同步失败：" + (e?.message ?? e), 10000);
+			const wait = this.nextRetryDelay(msg);
+			if (wait > 0) {
+				new Notice(`同步中断：${msg}；${Math.round(wait / 1000)} 秒后自动续传`, 8000);
+			} else {
+				new Notice("同步失败：" + msg, 10000);
+			}
 		} finally {
-			this.syncing = false;
+			if (token === this.runToken) this.syncing = false;
 			notice?.hide();
+		}
+	}
+
+	/* ---------------------- 断线自动续传 ---------------------- */
+
+	private retryTimer: number | null = null;
+	private failCount = 0;
+
+	clearRetry(): void {
+		if (this.retryTimer !== null) {
+			globalThis.clearTimeout(this.retryTimer);
+			this.retryTimer = null;
+		}
+	}
+
+	/** 返回重试等待毫秒数；0 表示不重试（配置错或已放弃） */
+	private nextRetryDelay(msg: string): number {
+		if (!this.settings.autoRetry) return 0;
+		// 4xx 是配置/权限问题，重试只会一直错
+		const m = /HTTP (\d{3})/.exec(msg);
+		if (m && Number(m[1]) < 500) return 0;
+		if (this.failCount >= 8) return 0;
+		const delay = Math.min(30000, 3000 * Math.pow(2, this.failCount));
+		this.failCount++;
+		this.clearRetry();
+		this.setStatus(`云同步 · ${Math.round(delay / 1000)} 秒后重试`);
+		this.retryTimer = globalThis.setTimeout(() => {
+			this.retryTimer = null;
+			void this.sync(false);
+		}, delay);
+		return delay;
+	}
+
+	/** 从后台回来时，判断上次是不是“假死”，是就强行解锁 */
+	resumeFromBackground(): void {
+		if (this.syncing && Date.now() - this.lastTick > 90000) {
+			this.syncing = false;
+			this.setStatus("云同步 · 连接已断开，准备续传");
+		}
+		if (this.retryTimer !== null) {
+			this.clearRetry();
+			if (!this.syncing) void this.sync(false);
+			return;
+		}
+		if (this.settings.syncOnFocus && !this.syncing) void this.sync(false);
+	}
+
+	/* ------------------------ 自动热更新 ------------------------ */
+
+	private updateBusy = false;
+
+	/** 从自己的服务器拿新版本，不依赖 GitHub（国内直连经常不通） */
+	async checkUpdate(silent: boolean): Promise<void> {
+		if (!this.settings.autoUpdate || this.updateBusy || !this.settings.serverUrl) return;
+		this.updateBusy = true;
+		try {
+			const info = await this.getJson("/v1/plugin/latest");
+			const remote = String(info?.version ?? "");
+			if (!remote || !isNewerVersion(remote, this.manifest.version)) {
+				if (!silent) new Notice(`已是最新版本 ${this.manifest.version}`);
+				return;
+			}
+			const buf = await this.getBin("/v1/plugin/main.js", 180000);
+			const dir = this.manifest.dir || `.obsidian/plugins/${this.manifest.id}`;
+			const adapter: any = this.app.vault.adapter;
+			await adapter.writeBinary(`${dir}/main.js`, buf);
+			await adapter.write(
+				`${dir}/manifest.json`,
+				JSON.stringify(info.manifest ?? { ...this.manifest, version: remote }, null, "\t")
+			);
+			new Notice(`插件有新版本 ${remote}，正在重载…`, 6000);
+			await sleep(1500);
+			const pm: any = (this.app as any).plugins;
+			if (pm?.disablePlugin && pm?.enablePlugin) {
+				await pm.disablePlugin(this.manifest.id);
+				await pm.enablePlugin(this.manifest.id);
+			} else {
+				new Notice("更新已下载，重启 Obsidian 后生效", 10000);
+			}
+		} catch (e: any) {
+			if (!silent) new Notice("检查更新失败：" + (e?.message ?? e), 6000);
+		} finally {
+			this.updateBusy = false;
 		}
 	}
 
@@ -443,11 +625,13 @@ export default class CloudMergeSync extends Plugin {
 	}
 
 	private async pushChanges(): Promise<void> {
+		const token = this.runToken;
 		const all: TFile[] = this.app.vault.getFiles();
 		const seen = new Set<string>();
 		let done = 0;
 
 		for (const f of all) {
+			if (token !== this.runToken) throw new Error(SUPERSEDED);
 			if (this.isExcluded(f.path)) continue;
 			seen.add(f.path);
 			const rec = this.files[f.path];
@@ -494,11 +678,13 @@ export default class CloudMergeSync extends Plugin {
 	/* ---------- 下载：服务端为准 ---------- */
 
 	private async pullChanges(): Promise<void> {
+		const token = this.runToken;
 		const q = `/v1/manifest?vault=${encodeURIComponent(this.settings.vaultId)}&since=${this.settings.lastRev}`;
 		const man = await this.getJson(q);
 		let pulled = 0;
 
 		for (const e of man.entries as any[]) {
+			if (token !== this.runToken) throw new Error(SUPERSEDED);
 			if (this.isExcluded(e.path)) continue; // 排除的不拉，也不因为服务端删除而删本地
 
 			if (e.deleted) {
@@ -1244,6 +1430,26 @@ class SyncSettingTab extends PluginSettingTab {
 			.addToggle((t) =>
 				t.setValue(this.plugin.settings.syncOnFocus).onChange(async (v) => {
 					this.plugin.settings.syncOnFocus = v;
+					await this.plugin.persist();
+				})
+			);
+
+		new Setting(containerEl)
+			.setName("断线自动续传")
+			.setDesc("网络中断后自动重试并接着传，已完成的文件不会重传（最多重试 8 次）")
+			.addToggle((t) =>
+				t.setValue(this.plugin.settings.autoRetry).onChange(async (v) => {
+					this.plugin.settings.autoRetry = v;
+					await this.plugin.persist();
+				})
+			);
+
+		new Setting(containerEl)
+			.setName("插件自动更新")
+			.setDesc("从本服务器取新版 main.js 并自动重载，不经过 GitHub")
+			.addToggle((t) =>
+				t.setValue(this.plugin.settings.autoUpdate).onChange(async (v) => {
+					this.plugin.settings.autoUpdate = v;
 					await this.plugin.persist();
 				})
 			);
