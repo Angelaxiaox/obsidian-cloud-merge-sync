@@ -9,6 +9,11 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
 	{
+		version: "0.6.9",
+		date: "2026-12-02",
+		items: ["自动同步间隔只留常用档位：手动、5 / 15 / 30 分钟、1 / 2 / 6 小时，iPad 上不再弹出占半屏的长列表"],
+	},
+	{
 		version: "0.6.8",
 		date: "2026-12-02",
 		items: ["自动同步间隔改成普通下拉列表，点开选分钟数，不再弹窗"],
