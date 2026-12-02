@@ -9,6 +9,12 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
 	{
+		version: "0.6.8",
+		date: "2026-12-02",
+		items: ["自动同步间隔改成普通下拉列表，点开选分钟数，不再弹窗"],
+		fixes: ["iPhone 上更新日志仍有两个关闭按钮：不再自绘 ×，统一用 Obsidian 自带的那一个"],
+	},
+	{
 		version: "0.6.7",
 		date: "2026-12-02",
 		items: [
