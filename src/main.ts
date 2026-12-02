@@ -1757,16 +1757,20 @@ class SyncSettingTab extends PluginSettingTab {
 			);
 
 		new Setting(containerEl)
-			.setName("自动同步间隔（分钟）")
+			.setName("自动同步间隔")
 			.setDesc("0 表示只在启动时和手动触发；iOS 上系统会挂起定时器，建议靠手动或打开 App 时同步")
-			.addText((t) =>
-				t.setValue(String(this.plugin.settings.autoSyncMinutes)).onChange(async (v) => {
-					const n = Number(v);
-					this.plugin.settings.autoSyncMinutes = isNaN(n) ? 0 : n;
-					await this.plugin.persist();
-					this.plugin.restartTimer();
-				})
-			);
+			.addButton((b) => {
+				const label = () =>
+					this.plugin.settings.autoSyncMinutes > 0 ? `${this.plugin.settings.autoSyncMinutes} 分钟` : "只在启动和手动";
+				b.setButtonText(label()).onClick(() => {
+					new IntervalModal(this.plugin, this.plugin.settings.autoSyncMinutes, async (n) => {
+						this.plugin.settings.autoSyncMinutes = n;
+						await this.plugin.persist();
+						this.plugin.restartTimer();
+						b.setButtonText(label());
+					}).open();
+				});
+			});
 
 		new Setting(containerEl)
 			.setName("切回窗口就同步")
@@ -1947,6 +1951,57 @@ class SyncSettingTab extends PluginSettingTab {
 }
 
 /* 版本与更新日志 */
+class IntervalModal extends Modal {
+	plugin: CloudMergeSync;
+	value: number;
+	pick: (n: number) => void;
+
+	constructor(plugin: CloudMergeSync, value: number, pick: (n: number) => void) {
+		super(plugin.app);
+		this.plugin = plugin;
+		this.value = value;
+		this.pick = pick;
+	}
+
+	onOpen() {
+		this.modalEl?.addClass?.("cms-modal");
+		this.modalEl?.addClass?.("cms-modal-interval");
+		const el = this.contentEl;
+		el.empty();
+		el.addClass("cms-interval");
+
+		el.createEl("h3", { text: "自动同步间隔" });
+		el.createEl("p", {
+			cls: "cms-interval-desc",
+			text: "选一个分钟数；0 表示不按时间跑，只在启动、切回前台和手动触发时同步。",
+		});
+
+		const list = el.createDiv({ cls: "cms-interval-list" });
+		const opts = Array.from(new Set([0, 1, 2, 3, 5, 10, 15, 20, 30, 45, 60, 90, 120, 180, 240, 360, this.value])).sort(
+			(a, b) => a - b
+		);
+		for (const n of opts) {
+			const row = list.createDiv({ cls: "cms-interval-row" + (n === this.value ? " is-active" : "") });
+			row.createSpan({ cls: "cms-interval-num", text: n === 0 ? "只在启动和手动" : `${n} 分钟` });
+			if (n === this.value) row.createSpan({ cls: "cms-interval-check", text: "✓" });
+			row.addEventListener("click", () => {
+				this.pick(n);
+				this.close();
+			});
+		}
+
+		// 让当前项一打开就在视野里
+		globalThis.setTimeout(() => {
+			const cur = Array.from(list.children as any as HTMLElement[]).find((c) => (c.className || "").includes("is-active"));
+			cur?.scrollIntoView?.({ block: "center" });
+		}, 0);
+	}
+
+	onClose() {
+		this.contentEl.empty();
+	}
+}
+
 class DuplicateModal extends Modal {
 	plugin: CloudMergeSync;
 	dups: DupInfo[];
@@ -2040,6 +2095,8 @@ class ChangelogModal extends Modal {
 	async onOpen() {
 		this.modalEl?.addClass?.("cms-modal");
 		this.modalEl?.addClass?.("cms-modal-log");
+		// 官方关闭按钮在 iPad 上不一定挂在 .modal 里，用 body 标记兜底隐藏
+		if (typeof document !== "undefined") document.body.addClass("cms-log-open");
 		const el = this.contentEl;
 		el.empty();
 		el.addClass("cms-log");
@@ -2090,40 +2147,13 @@ class ChangelogModal extends Modal {
 		};
 
 		const all = this.plugin.changelogEntries();
-		const head3 = all.slice(0, 3);
-		const older = all.slice(3);
-		for (const e of head3) draw(e);
-		if (older.length) {
-			const more = list.createEl("button", { cls: "cms-log-more", text: `展开更早的 ${older.length} 个版本` });
-			more.addEventListener("click", () => {
-				for (const e of older) draw(e);
-				more.remove();
-			});
-		}
-
-		// 自动更新入口，省得为了改这一项再跑回设置页
-		const foot = el.createDiv({ cls: "cms-log-foot" });
-		const autoDesc = () =>
-			this.plugin.updateMode() === "auto"
-				? "发现新版自动下载，重启 Obsidian 后生效"
-				: "发现新版只提示，不自动下载";
-		const autoSetting = new Setting(foot)
-			.setName("自动更新")
-			.setDesc(autoDesc())
-			.addToggle((t) =>
-				t.setValue(this.plugin.updateMode() === "auto").onChange(async (v) => {
-					this.plugin.settings.updateMode = v ? "auto" : "notify";
-					this.plugin.settings.autoUpdate = true;
-					await this.plugin.persist();
-					autoSetting.setDesc(autoDesc());
-				})
-			);
-		autoSetting.settingEl?.addClass?.("cms-log-foot-item");
+		for (const e of all) draw(e);
 
 		list.scrollTop = 0;
 	}
 
 	onClose() {
+		if (typeof document !== "undefined") document.body.removeClass("cms-log-open");
 		this.contentEl.empty();
 	}
 }
