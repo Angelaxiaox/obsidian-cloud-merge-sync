@@ -1,7 +1,7 @@
 {
   "id": "obsidian-cloud-merge-sync",
   "name": "Cloud Merge Sync",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "minAppVersion": "1.4.0",
   "description": "服务端权威同步：客户端只上传改动，合并与冲突裁决全部在云端完成。",
   "author": "Angelaxiaox",
