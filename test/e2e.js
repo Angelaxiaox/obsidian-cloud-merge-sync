@@ -125,6 +125,30 @@ const text = (root, p) => read(root, p).toString("utf8");
 	await sync(A);
 	check("rev 不变", A.settings.lastRev === revBefore, `${revBefore} -> ${A.settings.lastRev}`);
 
+	// ---------- 7. 版本历史与恢复 ----------
+	console.log("\n[7] 版本历史与恢复");
+	const vs = await A.getJson(
+		`/v1/versions?vault=${VAULT}&path=${encodeURIComponent("a.md")}`
+	);
+	check("历史里记录了多个版本", vs.versions.length >= 2, `${vs.versions.length} 个`);
+	const oldest = vs.versions[vs.versions.length - 1];
+	const diff = await A.loadDiff(oldest.hash, vs.head.hash);
+	check("差异接口有内容", typeof diff === "string" && diff.length > 0, diff.slice(0, 60));
+	check("差异里能看到冲突标记", diff.includes("<<<<<<<") || diff.includes("line2"), diff.slice(0, 80));
+
+	await A.restoreVersion("a.md", oldest.hash);
+	const restoredText = text(dirA, "a.md");
+	check("恢复后本地就是最早版本", restoredText === "line1\nline2\nline3\n", JSON.stringify(restoredText));
+
+	const vs2 = await A.getJson(
+		`/v1/versions?vault=${VAULT}&path=${encodeURIComponent("a.md")}`
+	);
+	check("恢复动作本身留了历史", vs2.versions[0].op === "restore", vs2.versions[0].op);
+	check("版本数多了 1", vs2.versions.length === vs.versions.length + 1, `${vs.versions.length} -> ${vs2.versions.length}`);
+
+	await sync(B);
+	check("另一台设备也拉到了恢复后的内容", text(dirB, "a.md") === "line1\nline2\nline3\n", JSON.stringify(text(dirB, "a.md")));
+
 	console.log(`\n结果：通过 ${pass}，失败 ${fail}   (vault=${VAULT})`);
 	process.exit(fail === 0 ? 0 : 1);
 })().catch((e) => {

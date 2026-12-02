@@ -1,4 +1,4 @@
-import { Plugin, PluginSettingTab, Setting, Notice, TFile, requestUrl } from "obsidian";
+import { Plugin, PluginSettingTab, Setting, Notice, TFile, Modal, requestUrl } from "obsidian";
 
 /* ---------------------------- 配置 ---------------------------- */
 
@@ -8,6 +8,7 @@ interface SyncSettings {
 	vaultId: string;
 	deviceName: string;
 	autoSyncMinutes: number;
+	syncOnFocus: boolean;
 	excluded: string;
 	lastRev: number;
 	lastSync: number;
@@ -19,6 +20,7 @@ const DEFAULTS: SyncSettings = {
 	vaultId: "main",
 	deviceName: "device",
 	autoSyncMinutes: 5,
+	syncOnFocus: true,
 	excluded: ".obsidian, .trash, node_modules",
 	lastRev: 0,
 	lastSync: 0,
@@ -55,15 +57,31 @@ function b64ToAb(b64: string): ArrayBuffer {
 
 /* ---------------------------- 主体 ---------------------------- */
 
+interface SyncLogEntry {
+	ts: number;
+	push: number;
+	pull: number;
+	del: number;
+	conflict: number;
+	rev: number;
+	ok: boolean;
+	msg?: string;
+}
+
 export default class CloudMergeSync extends Plugin {
 	settings: SyncSettings = { ...DEFAULTS };
 	files: Record<string, FileRec> = {};
 	syncing = false;
+	statusEl: any = null;
+	logs: SyncLogEntry[] = [];
 
 	async onload() {
 		const data: Partial<Persisted> = (await this.loadData()) ?? {};
 		this.settings = { ...DEFAULTS, ...(data.settings ?? {}) };
 		this.files = data.files ?? {};
+
+		this.statusEl = this.addStatusBarItem();
+		this.setStatus("云同步 · 待命");
 
 		this.addRibbonIcon("refresh-cw", "云同步：立即同步", () => this.sync(true));
 
@@ -74,7 +92,24 @@ export default class CloudMergeSync extends Plugin {
 		});
 
 		this.addCommand({
-			id: "cloud-merge-sync-show-status",
+			id: "cloud-merge-file-history",
+			name: "查看当前文件的历史版本",
+			checkCallback: (checking: boolean) => {
+				const f = this.app.workspace.getActiveFile();
+				if (!f) return false;
+				if (!checking) this.showHistory(f);
+				return true;
+			},
+		});
+
+		this.addCommand({
+			id: "cloud-merge-show-log",
+			name: "查看同步日志",
+			callback: () => this.showLog(),
+		});
+
+		this.addCommand({
+			id: "cloud-merge-sync-status",
 			name: "查看同步状态",
 			callback: () => {
 				const n = Object.keys(this.files).length;
@@ -87,6 +122,18 @@ export default class CloudMergeSync extends Plugin {
 		});
 
 		this.addSettingTab(new SyncSettingTab(this.app, this));
+
+		// 切回窗口/前台就同步一次 —— 观感上接近实时，且不依赖长连接
+		if (typeof window !== "undefined") {
+			this.registerDomEvent(window, "focus", () => {
+				if (this.settings.syncOnFocus && !this.syncing) void this.sync(false);
+			});
+		}
+		if (typeof document !== "undefined") {
+			this.registerDomEvent(document, "visibilitychange", () => {
+				if (!document.hidden && this.settings.syncOnFocus && !this.syncing) void this.sync(false);
+			});
+		}
 
 		this.app.workspace.onLayoutReady(() => {
 			if (this.settings.serverUrl) void this.sync(false);
@@ -158,7 +205,15 @@ export default class CloudMergeSync extends Plugin {
 
 	/* --------------------------- 同步 --------------------------- */
 
-	stats = { push: 0, pull: 0, del: 0, conflict: 0 };
+	stats = { push: 0, pull: 0, del: 0, conflict: 0, moved: 0 };
+
+	private setStatus(text: string): void {
+		try {
+			this.statusEl?.setText(text);
+		} catch {
+			/* 状态栏不可用就算了 */
+		}
+	}
 
 	async sync(manual: boolean): Promise<void> {
 		if (this.syncing) return;
@@ -167,7 +222,8 @@ export default class CloudMergeSync extends Plugin {
 			return;
 		}
 		this.syncing = true;
-		this.stats = { push: 0, pull: 0, del: 0, conflict: 0 };
+		this.stats = { push: 0, pull: 0, del: 0, conflict: 0, moved: 0 };
+		this.setStatus("云同步 · 同步中…");
 		const notice = manual ? new Notice("云同步中…", 0) : null;
 		try {
 			// 首次同步必须先拉一遍建立基线，否则每个文件都会因为 base 为空被当成并发新建，
@@ -183,17 +239,40 @@ export default class CloudMergeSync extends Plugin {
 			await this.persist();
 			const s = this.stats;
 			const msg =
-				`s: 上传 ${s.push}｜下载 ${s.pull}｜删除 ${s.del}` + (s.conflict ? `｜冲突 ${s.conflict}` : "");
+				`上传 ${s.push}｜下载 ${s.pull}｜删除 ${s.del}` +
+				(s.conflict ? `｜冲突 ${s.conflict}` : "") +
+				(s.moved ? `｜重命名 ${s.moved}` : "");
+			this.recordLog(true, msg);
+			this.setStatus(
+				s.conflict ? `云同步 · 冲突 ${s.conflict}` : `云同步 · ${new Date().toLocaleTimeString().slice(0, 5)}`
+			);
 			if (manual || s.conflict || s.push + s.pull + s.del > 0) {
-				new Notice(msg.replace("s: ", ""), s.conflict ? 8000 : 4000);
+				new Notice(msg, s.conflict ? 8000 : 4000);
 			}
 		} catch (e: any) {
 			console.error("[cloud-merge-sync]", e);
+			this.recordLog(false, String(e?.message ?? e));
+			this.setStatus("云同步 · 失败");
 			new Notice("同步失败：" + (e?.message ?? e), 10000);
 		} finally {
 			this.syncing = false;
 			notice?.hide();
 		}
+	}
+
+	private recordLog(ok: boolean, msg: string): void {
+		const s = this.stats;
+		this.logs.unshift({
+			ts: Date.now(),
+			push: s.push,
+			pull: s.pull,
+			del: s.del,
+			conflict: s.conflict,
+			rev: this.settings.lastRev,
+			ok,
+			msg,
+		});
+		if (this.logs.length > 50) this.logs.length = 50;
 	}
 
 	private isExcluded(p: string): boolean {
@@ -232,6 +311,9 @@ export default class CloudMergeSync extends Plugin {
 			});
 
 			this.stats.push++;
+			if (res.status === "moved" && res.moved_from) {
+				this.stats.moved++;
+			}
 			if (res.conflict_path) {
 				this.stats.conflict++;
 				new Notice(`「${f.path}」两边都改了，已保留副本：${res.conflict_path}`, 10000);
@@ -333,6 +415,43 @@ export default class CloudMergeSync extends Plugin {
 		await this.saveData({ settings: this.settings, files: this.files });
 	}
 
+	/* ------------------------ 版本历史 ------------------------ */
+
+	async showHistory(file: TFile): Promise<void> {
+		try {
+			const q =
+				`/v1/versions?vault=${encodeURIComponent(this.settings.vaultId)}` +
+				`&path=${encodeURIComponent(file.path)}`;
+			const data = await this.getJson(q);
+			new HistoryModal(this, file.path, data).open();
+		} catch (e: any) {
+			new Notice("取历史失败：" + (e?.message ?? e), 6000);
+		}
+	}
+
+	async loadDiff(fromHash: string, toHash: string): Promise<string> {
+		const q =
+			`/v1/diff?vault=${encodeURIComponent(this.settings.vaultId)}` +
+			`&from=${encodeURIComponent(fromHash)}&to=${encodeURIComponent(toHash)}`;
+		const d = await this.getJson(q);
+		return d.diff ?? "";
+	}
+
+	async restoreVersion(path: string, hash: string): Promise<void> {
+		await this.post("/v1/restore", {
+			vault: this.settings.vaultId,
+			path,
+			device: this.settings.deviceName,
+			hash,
+		});
+		new Notice("已恢复，正在拉取到本地…");
+		await this.sync(true);
+	}
+
+	showLog(): void {
+		new LogModal(this).open();
+	}
+
 	// 设置页里的"测试连接"用
 	async ping(): Promise<string> {
 		if (!this.settings.serverUrl) return "先填服务器地址";
@@ -349,6 +468,129 @@ export default class CloudMergeSync extends Plugin {
 		} catch (e: any) {
 			return "连不上：" + (e?.message ?? e);
 		}
+	}
+}
+
+/* --------------------------- 版本历史弹窗 --------------------------- */
+
+class HistoryModal extends Modal {
+	plugin: CloudMergeSync;
+	path: string;
+	data: any;
+
+	constructor(plugin: CloudMergeSync, path: string, data: any) {
+		super(plugin.app);
+		this.plugin = plugin;
+		this.path = path;
+		this.data = data;
+	}
+
+	onOpen() {
+		const el = this.contentEl;
+		el.empty();
+		el.createEl("h3", { text: "版本历史：" + this.path });
+
+		const head = this.data?.head;
+		const versions: any[] = this.data?.versions ?? [];
+
+		if (!versions.length) {
+			el.createEl("p", { text: "这个文件在服务端还没有历史版本。" });
+			return;
+		}
+
+		const pre = el.createEl("pre");
+		pre.style.whiteSpace = "pre-wrap";
+		pre.style.maxHeight = "300px";
+		pre.style.overflow = "auto";
+		pre.style.fontSize = "12px";
+		pre.style.background = "var(--background-secondary)";
+		pre.style.padding = "8px";
+		pre.setText("点某一版本的「看差异」，这里显示和当前版本的对比");
+
+		const list = el.createDiv();
+		versions.forEach((v) => {
+			const row = list.createDiv();
+			row.style.display = "flex";
+			row.style.alignItems = "center";
+			row.style.gap = "8px";
+			row.style.padding = "4px 0";
+			row.style.borderBottom = "1px solid var(--background-modifier-border)";
+
+			const when = new Date((v.ts || 0) * 1000).toLocaleString();
+			const label = row.createEl("span", {
+				text: `${when}　${v.op}　${v.device}　${v.size}B`,
+			});
+			label.style.flex = "1";
+			label.style.fontSize = "12px";
+
+			const diffBtn = row.createEl("button", { text: "看差异" });
+			diffBtn.onclick = async () => {
+				pre.setText("加载中…");
+				try {
+					pre.setText(await this.plugin.loadDiff(v.hash, head ? head.hash : v.hash));
+				} catch (e: any) {
+					pre.setText("取差异失败：" + (e?.message ?? e));
+				}
+			};
+
+			const restoreBtn = row.createEl("button", { text: "恢复" });
+			if (head && v.hash === head.hash) {
+				restoreBtn.setText("当前版本");
+				restoreBtn.disabled = true;
+			}
+			restoreBtn.onclick = async () => {
+				restoreBtn.setText("恢复中…");
+				try {
+					await this.plugin.restoreVersion(this.path, v.hash);
+					this.close();
+				} catch (e: any) {
+					new Notice("恢复失败：" + (e?.message ?? e), 8000);
+					restoreBtn.setText("恢复");
+				}
+			};
+		});
+	}
+
+	onClose() {
+		this.contentEl.empty();
+	}
+}
+
+/* --------------------------- 同步日志弹窗 --------------------------- */
+
+class LogModal extends Modal {
+	plugin: CloudMergeSync;
+
+	constructor(plugin: CloudMergeSync) {
+		super(plugin.app);
+		this.plugin = plugin;
+	}
+
+	onOpen() {
+		const el = this.contentEl;
+		el.empty();
+		el.createEl("h3", { text: "最近同步记录" });
+
+		if (!this.plugin.logs.length) {
+			el.createEl("p", { text: "还没有记录。" });
+			return;
+		}
+
+		const lines = this.plugin.logs.map((l) => {
+			const t = new Date(l.ts).toLocaleString();
+			const mark = l.ok ? "✓" : "✗";
+			return `${t}  ${mark}  rev=${l.rev}  上传${l.push} 下载${l.pull} 删除${l.del} 冲突${l.conflict}\n    ${l.msg ?? ""}`;
+		});
+		const pre = el.createEl("pre");
+		pre.style.whiteSpace = "pre-wrap";
+		pre.style.fontSize = "12px";
+		pre.style.maxHeight = "420px";
+		pre.style.overflow = "auto";
+		pre.setText(lines.join("\n\n"));
+	}
+
+	onClose() {
+		this.contentEl.empty();
 	}
 }
 
@@ -371,7 +613,7 @@ class SyncSettingTab extends PluginSettingTab {
 			.setName("一键配对")
 			.setDesc("粘贴服务器给的配对串，格式 地址#令牌。粘完自动填好下面两项")
 			.addText((t) =>
-				t.setPlaceholder("http://你的服务器/obsync#令牌").onChange(async (v) => {
+				t.setPlaceholder("http://47.111.150.105/obsync#令牌").onChange(async (v) => {
 					const s = v.trim();
 					const i = s.indexOf("#");
 					if (i <= 0) return;
@@ -432,6 +674,16 @@ class SyncSettingTab extends PluginSettingTab {
 					this.plugin.settings.autoSyncMinutes = isNaN(n) ? 0 : n;
 					await this.plugin.persist();
 					this.plugin.restartTimer();
+				})
+			);
+
+		new Setting(containerEl)
+			.setName("切回窗口就同步")
+			.setDesc("打开 Obsidian 或切回前台时立刻同步一次，观感接近实时")
+			.addToggle((t) =>
+				t.setValue(this.plugin.settings.syncOnFocus).onChange(async (v) => {
+					this.plugin.settings.syncOnFocus = v;
+					await this.plugin.persist();
 				})
 			);
 

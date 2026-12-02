@@ -26,6 +26,44 @@ class Notice {
 	hide() {}
 }
 
+function fakeEl() {
+	const el = {
+		style: {},
+		disabled: false,
+		textContent: "",
+		empty() {},
+		setText(t) {
+			this.textContent = t;
+		},
+		addClass() {},
+		createEl() {
+			return fakeEl();
+		},
+		createDiv() {
+			return fakeEl();
+		},
+		createSpan() {
+			return fakeEl();
+		},
+	};
+	return el;
+}
+
+class Modal {
+	constructor(app) {
+		this.app = app;
+		this.contentEl = fakeEl();
+	}
+	open() {
+		this.onOpen?.();
+	}
+	close() {
+		this.onClose?.();
+	}
+	onOpen() {}
+	onClose() {}
+}
+
 class Plugin {
 	constructor(app, manifest) {
 		this.app = app;
@@ -36,6 +74,10 @@ class Plugin {
 	addSettingTab() {}
 	registerInterval() {}
 	registerEvent() {}
+	registerDomEvent() {}
+	addStatusBarItem() {
+		return fakeEl();
+	}
 	async loadData() {
 		return null;
 	}
@@ -114,6 +156,7 @@ module.exports = {
 	Plugin,
 	PluginSettingTab,
 	Setting,
+	Modal,
 	normalizePath,
 	requestUrl,
 };
