@@ -36,23 +36,42 @@ body.is-mobile .cms-modal .modal-content {
 
 /* ---------- 更新日志 ---------- */
 
-.cms-log-head {
-	position: sticky;
-	top: 0;
-	z-index: 3;
+/* 标题栏固定、只有正文滚动。不用 sticky：移动端 .modal-content 的内边距会把吸顶栏顶下去，
+   正文就会从标题上方漏出来，看起来像一条空隙 */
+.cms-modal .modal-content.cms-log,
+body.is-mobile .cms-modal .modal-content.cms-log {
 	display: flex;
-	align-items: center;
-	gap: 10px;
-	margin: 0 -18px;
-	padding: 9px 18px 10px;
+	flex-direction: column;
+	padding: 0 !important;
+	overflow: hidden;
+	max-height: calc(100vh - 120px);
+}
+
+.cms-log-head {
+	flex: 0 0 auto;
+	display: flex;
+	align-items: flex-start;
+	gap: 8px;
+	padding: 12px 10px 10px 18px;
 	background: var(--modal-background, var(--background-primary));
 	border-bottom: 1px solid var(--background-modifier-border);
-	box-shadow: 0 8px 12px -10px rgba(0, 0, 0, 0.55);
+}
+
+.cms-log-headtext {
+	flex: 1 1 auto;
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+
+.cms-log-headrow {
+	display: flex;
+	align-items: center;
+	gap: 8px;
 }
 
 .cms-log-title {
-	flex: 1 1 auto;
-	min-width: 0;
 	font-size: 1.04em;
 	font-weight: 650;
 	letter-spacing: 0.01em;
@@ -73,9 +92,36 @@ body.is-mobile .cms-modal .modal-content {
 	display: flex;
 	flex-wrap: wrap;
 	align-items: center;
-	gap: 6px 8px;
-	padding: 11px 0 12px;
+	gap: 4px 8px;
 }
+
+/* 扁平 ×，和标题同一行，没有底色 */
+.cms-log-close {
+	flex: 0 0 auto;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 30px;
+	height: 30px;
+	margin: -3px 0 0;
+	padding: 0;
+	border: none;
+	border-radius: 8px;
+	background: transparent;
+	box-shadow: none;
+	color: var(--text-faint);
+	cursor: pointer;
+}
+
+.cms-log-close:hover {
+	background: var(--background-modifier-hover);
+	color: var(--text-normal);
+}
+
+.cms-log-close:active { background: var(--background-modifier-active-hover, var(--background-modifier-hover)); }
+
+/* 官方那个圆形关闭按钮在这个弹窗里是多余的 */
+.cms-modal.cms-modal-log .modal-close-button { display: none !important; }
 
 .cms-log-chip {
 	padding: 2px 9px;
@@ -98,7 +144,34 @@ body.is-mobile .cms-modal .modal-content {
 	font-variant-numeric: tabular-nums;
 }
 
-.cms-log-list { display: flex; flex-direction: column; gap: 10px; }
+.cms-log-list {
+	flex: 1 1 auto;
+	min-height: 0;
+	overflow-y: auto;
+	overflow-x: hidden;
+	-webkit-overflow-scrolling: touch;
+	overscroll-behavior: contain;
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	padding: 12px 16px max(14px, env(safe-area-inset-bottom)) 18px;
+}
+
+/* 弹窗底部的自动更新开关 */
+.cms-log-foot {
+	flex: 0 0 auto;
+	padding: 0 16px 2px;
+	border-top: 1px solid var(--background-modifier-border);
+	background: var(--modal-background, var(--background-primary));
+}
+
+.cms-log-foot .setting-item {
+	border: none;
+	padding: 10px 0 8px;
+}
+
+.cms-log-foot .setting-item-name { font-size: 0.92em; }
+.cms-log-foot .setting-item-description { font-size: 0.78em; }
 
 .cms-log-entry {
 	padding: 12px 14px 13px;
@@ -183,13 +256,12 @@ body.is-mobile .cms-modal .modal-content {
 
 .cms-log-more:hover { background: var(--background-modifier-hover); color: var(--text-normal); }
 
-body.is-mobile .cms-log-head { margin: 0 -16px; padding: 7px 16px 9px; padding-right: 58px; }
+body.is-mobile .cms-log-head { padding: 10px 8px 9px 16px; }
 body.is-mobile .cms-log-entry { padding: 11px 12px 12px; }
 body.is-mobile .cms-log-items li { font-size: 0.93em; }
+body.is-mobile .cms-modal.cms-modal-log .modal-content.cms-log { max-height: calc(100vh - 56px); }
 
-/* 头部自带内边距，内容区不再留顶距，否则滚动时文字会从吸顶栏上方漏出一条 */
-body.is-mobile .cms-modal .modal-content.cms-log,
-.cms-modal .modal-content.cms-log { padding-top: 0; }
+/* 旧版靠吸顶栏自带内边距来盖住内容，现在标题栏不参与滚动，内容区正常留白即可 */
 
 @media (max-width: 600px) {
 	.cms-settings .setting-item-name { font-size: 0.98em; }
@@ -197,3 +269,97 @@ body.is-mobile .cms-modal .modal-content.cms-log,
 	.cms-settings button { min-height: 34px; }
 	.cms-modal h3 { font-size: 1em; padding-right: 48px; }
 }
+
+/* ---------- 排除路径说明 ---------- */
+
+.cms-exclude-help {
+	margin: -8px 0 16px;
+	color: var(--text-muted);
+	font-size: 0.84em;
+}
+
+.cms-exclude-help summary {
+	cursor: pointer;
+	padding: 4px 0;
+	color: var(--text-muted);
+}
+
+.cms-exclude-help ul { margin: 6px 0 4px; padding-left: 18px; }
+.cms-exclude-help li { margin-bottom: 5px; line-height: 1.55; }
+.cms-exclude-help-tip { margin: 2px 0 0; font-size: 0.95em; color: var(--text-faint); }
+
+/* ---------- 重复插件清理 ---------- */
+
+.cms-modal-dup { max-width: min(560px, 92vw) !important; }
+
+.cms-dup-desc {
+	margin: 0 0 12px;
+	color: var(--text-muted);
+	font-size: 0.9em;
+	line-height: 1.55;
+}
+
+.cms-dup-list { display: flex; flex-direction: column; gap: 8px; }
+
+.cms-dup-row {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	padding: 10px 12px;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: 10px;
+	background: var(--background-secondary);
+}
+
+.cms-dup-row.is-self { border-color: var(--interactive-accent); }
+
+.cms-dup-info { flex: 1 1 auto; min-width: 0; }
+.cms-dup-name { font-weight: 600; overflow-wrap: anywhere; }
+.cms-dup-path { margin-top: 2px; color: var(--text-faint); font-size: 0.74em; overflow-wrap: anywhere; }
+
+.cms-dup-right { display: flex; align-items: center; gap: 8px; flex: 0 0 auto; }
+
+.cms-dup-tag {
+	padding: 0 7px;
+	border-radius: 999px;
+	background: var(--background-modifier-hover);
+	color: var(--text-muted);
+	font-size: 0.7em;
+	line-height: 1.7;
+}
+
+.cms-dup-tag.is-self { background: var(--interactive-accent); color: var(--text-on-accent); }
+.cms-dup-tag.is-dup { background: rgba(224, 122, 84, 0.18); color: #d9825f; }
+.cms-dup-ver { color: var(--text-faint); font-size: 0.76em; font-variant-numeric: tabular-nums; }
+.cms-dup-del { padding: 4px 10px; font-size: 0.82em; }
+
+.cms-dup-foot { margin-top: 14px; }
+.cms-dup-delall { width: 100%; padding: 8px 0; }
+
+.cms-dup-tip {
+	margin: 12px 0 0;
+	color: var(--text-faint);
+	font-size: 0.78em;
+	line-height: 1.5;
+}
+
+.cms-dup-del,
+.cms-dup-delall {
+	border: 1px solid var(--background-modifier-border);
+	border-radius: 8px;
+	background: var(--background-modifier-hover);
+	color: var(--text-normal);
+	box-shadow: none;
+}
+
+.cms-dup-del:hover,
+.cms-dup-delall:hover { background: var(--background-modifier-active-hover, var(--background-modifier-hover)); }
+
+.cms-dup-delall {
+	border: none;
+	background: var(--interactive-accent);
+	color: var(--text-on-accent);
+	font-weight: 600;
+}
+
+.cms-dup-delall:hover { background: var(--interactive-accent-hover, var(--interactive-accent)); }
