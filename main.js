@@ -382,6 +382,10 @@ var CloudMergeSync = class extends import_obsidian.Plugin {
   async checkUpdate(silent) {
     var _a, _b, _c;
     if (!this.settings.autoUpdate || this.updateBusy || !this.settings.serverUrl) return;
+    if (this.syncing) {
+      globalThis.setTimeout(() => void this.checkUpdate(silent), 6e4);
+      return;
+    }
     this.updateBusy = true;
     try {
       const info = await this.getJson("/v1/plugin/latest");
