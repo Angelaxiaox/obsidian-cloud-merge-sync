@@ -21,6 +21,7 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
 // src/main.ts
 var main_exports = {};
 __export(main_exports, {
+  ChangelogModal: () => ChangelogModal,
   ConflictCompareModal: () => ConflictCompareModal,
   ConflictListModal: () => ConflictListModal,
   DeviceTokenModal: () => DeviceTokenModal,
@@ -28,6 +29,73 @@ __export(main_exports, {
 });
 module.exports = __toCommonJS(main_exports);
 var import_obsidian = require("obsidian");
+
+// src/changelog.ts
+var CHANGELOG = [
+  {
+    version: "0.6.1",
+    date: "2026-12-02",
+    items: [
+      "\u8BBE\u7F6E\u9875\u9876\u90E8\u663E\u793A\u5F53\u524D\u7248\u672C\u4E0E\u670D\u52A1\u5668\u6700\u65B0\u7248\u672C\uFF0C\u53EF\u4E00\u952E\u68C0\u67E5\u66F4\u65B0",
+      "\u65B0\u589E\u201C\u66F4\u65B0\u65E5\u5FD7\u201D\u9762\u677F\uFF0C\u6309\u7248\u672C\u5217\u51FA\u6BCF\u7248\u6539\u4E86\u4EC0\u4E48",
+      "\u81EA\u52A8\u66F4\u65B0\u65F6\uFF0C\u63D0\u793A\u91CC\u76F4\u63A5\u5199\u660E\u8FD9\u6B21\u66F4\u65B0\u5E26\u6765\u7684\u53D8\u5316",
+      "\u4FEE\u6B63\uFF1A\u6B63\u5728\u540C\u6B65\u65F6\u4E0D\u518D\u91CD\u8F7D\u63D2\u4EF6\uFF0C\u907F\u514D\u6253\u65AD\u4F20\u8F93",
+      "\u624B\u673A\u7AEF\u6392\u7248\uFF1A\u8BBE\u7F6E\u9875\u7559\u51FA\u8FB9\u8DDD\u3001\u6309\u94AE\u4E0D\u518D\u9876\u6EE1\uFF0C\u5F39\u7A97\u9650\u5236\u5BBD\u5EA6\u5E76\u907F\u5F00\u9876\u90E8\u72B6\u6001\u680F"
+    ]
+  },
+  {
+    version: "0.6.0",
+    date: "2026-12-02",
+    items: [
+      "\u65AD\u7EBF\u81EA\u52A8\u7EED\u4F20\uFF1A\u8BF7\u6C42\u5E26\u8D85\u65F6\uFF0C\u5931\u8D25\u6309 3\u219230 \u79D2\u6307\u6570\u9000\u907F\u91CD\u8BD5\uFF0C\u6700\u591A 8 \u6B21",
+      "\u56DE\u524D\u53F0\u81EA\u6108\uFF1A\u8BC6\u522B iOS \u6302\u8D77\u5BFC\u81F4\u7684\u201C\u5047\u6B7B\u201D\uFF0C\u5207\u56DE\u6765\u81EA\u52A8\u63A5\u7740\u4F20",
+      "\u6BCF\u5B8C\u6210 50 \u4E2A\u6587\u4EF6\u843D\u4E00\u6B21\u76D8\uFF0C\u4E2D\u65AD\u540E\u4E0D\u4ECE\u5934\u518D\u6765",
+      "\u63D2\u4EF6\u70ED\u66F4\u65B0\uFF1A\u4ECE\u81EA\u5EFA\u670D\u52A1\u5668\u62C9\u65B0\u7248\u5E76\u81EA\u52A8\u91CD\u8F7D\uFF0C\u4E0D\u518D\u4F9D\u8D56 GitHub"
+    ]
+  },
+  {
+    version: "0.5.1",
+    date: "2026-12-02",
+    items: ["\u540C\u6B65\u8FC7\u7A0B\u4E2D\u6BCF 50 \u4E2A\u6587\u4EF6\u843D\u76D8\u4E00\u6B21\uFF0C\u5173\u7A97\u53E3\u6216\u5D29\u6E83\u4E0D\u4E22\u8FDB\u5EA6"]
+  },
+  {
+    version: "0.5.0",
+    date: "2026-12-02",
+    items: [
+      "\u8BBE\u5907\u4EE4\u724C\uFF1A\u6BCF\u53F0\u8BBE\u5907\u72EC\u7ACB\u4EE4\u724C\uFF0C\u53EF\u968F\u65F6\u540A\u9500",
+      "\u51B2\u7A81\u5E76\u6392\u5BF9\u6BD4\uFF1A\u5DE6\u53F3\u4E24\u680F\u9010\u884C\u5BF9\u9F50\uFF0C\u53EF\u9009\u62E9\u6574\u4EFD\u91C7\u7528\u54EA\u4E00\u8FB9",
+      "\u9009\u62E9\u6027\u540C\u6B65\uFF1A\u6309\u76EE\u5F55/\u6587\u4EF6\u6392\u9664\uFF0C\u968F\u65F6\u6062\u590D",
+      "\u5927\u6587\u4EF6\u5206\u5757\u4E0A\u4F20\uFF0C\u652F\u6301\u65AD\u70B9\u7EED\u4F20"
+    ]
+  },
+  {
+    version: "0.4.0",
+    date: "2026-12-01",
+    items: ["\u7248\u672C\u5386\u53F2\u4E0E\u5DEE\u5F02\u5BF9\u6BD4\uFF1A\u53EF\u67E5\u770B\u4EFB\u4E00\u6587\u4EF6\u7684\u5386\u6B21\u7248\u672C\u5E76\u56DE\u6EDA"]
+  },
+  {
+    version: "0.3.0",
+    date: "2026-12-01",
+    items: ["\u51B2\u7A81\u526F\u672C\u547D\u540D\u89C4\u8303\u5316\uFF0C\u51B2\u7A81\u8BB0\u5F55\u6301\u4E45\u5316\uFF0C\u53EF\u5728\u547D\u4EE4\u9762\u677F\u96C6\u4E2D\u5904\u7406"]
+  },
+  {
+    version: "0.2.0",
+    date: "2026-12-01",
+    items: ["\u670D\u52A1\u7AEF\u4E09\u65B9\u5408\u5E76\uFF08git merge-file --diff3\uFF09\uFF0C\u4E24\u8FB9\u6539\u4E0D\u540C\u6BB5\u843D\u81EA\u52A8\u5408\u5E76"]
+  },
+  {
+    version: "0.1.1",
+    date: "2026-12-01",
+    items: ["\u9996\u6B21\u540C\u6B65\u5148\u62C9\u540E\u63A8\uFF0C\u907F\u514D\u6574\u5E93\u88AB\u5224\u5B9A\u4E3A\u5E76\u53D1\u65B0\u5EFA"]
+  },
+  {
+    version: "0.1.0",
+    date: "2026-12-01",
+    items: ["\u6700\u5C0F\u53EF\u7528\uFF1Amanifest \u589E\u91CF\u6E05\u5355 + \u6309\u54C8\u5E0C\u53BB\u91CD\u7684 blob \u5B58\u50A8 + \u57FA\u7840\u63A8\u9001/\u62C9\u53D6"]
+  }
+];
+
+// src/main.ts
 var DEFAULTS = {
   serverUrl: "",
   token: "",
@@ -82,6 +150,10 @@ var CloudMergeSync = class extends import_obsidian.Plugin {
     __publicField(this, "syncing", false);
     /** 每次同步自增；老的一轮发现变了就自己退出，避免两轮同时改文件 */
     __publicField(this, "runToken", 0);
+    /** 服务器上的最新版本，设置页和更新日志用 */
+    __publicField(this, "latestRemote", { version: "", checkedAt: 0 });
+    /** 服务器给的新版本说明，用于本地还没有这版时显示改了什么 */
+    __publicField(this, "remoteNotes", []);
     __publicField(this, "statusEl", null);
     __publicField(this, "logs", []);
     /* -------------------------- 定时器 -------------------------- */
@@ -281,6 +353,14 @@ var CloudMergeSync = class extends import_obsidian.Plugin {
       return res.arrayBuffer;
     });
   }
+  async getText(p, timeoutMs = 6e4) {
+    return this.withRetry(async () => {
+      var _a;
+      const res = await this.req({ url: this.url(p), method: "GET", headers: this.headers(), throw: false }, timeoutMs);
+      if (res.status >= 400) throw new Error(`${p} -> HTTP ${res.status}`);
+      return String((_a = res.text) != null ? _a : "");
+    });
+  }
   setStatus(text) {
     var _a;
     try {
@@ -390,10 +470,16 @@ var CloudMergeSync = class extends import_obsidian.Plugin {
     try {
       const info = await this.getJson("/v1/plugin/latest");
       const remote = String((_a = info == null ? void 0 : info.version) != null ? _a : "");
+      if (remote) {
+        this.latestRemote = { version: remote, checkedAt: Date.now() };
+        this.remoteNotes = Array.isArray(info == null ? void 0 : info.notes) ? info.notes.map((x) => String(x)) : [];
+      }
       if (!remote || !isNewerVersion(remote, this.manifest.version)) {
         if (!silent) new import_obsidian.Notice(`\u5DF2\u662F\u6700\u65B0\u7248\u672C ${this.manifest.version}`);
         return;
       }
+      const brief = this.remoteNotes[0] ? `\uFF1A${this.remoteNotes[0]}` : "";
+      new import_obsidian.Notice(`\u53D1\u73B0 ${remote}${brief}\uFF0C\u6B63\u5728\u4E0B\u8F7D\u2026`, 5e3);
       const buf = await this.getBin("/v1/plugin/main.js", 18e4);
       const dir = this.manifest.dir || `.obsidian/plugins/${this.manifest.id}`;
       const adapter = this.app.vault.adapter;
@@ -402,6 +488,11 @@ var CloudMergeSync = class extends import_obsidian.Plugin {
         `${dir}/manifest.json`,
         JSON.stringify((_b = info.manifest) != null ? _b : { ...this.manifest, version: remote }, null, "	")
       );
+      try {
+        const css = await this.getText("/v1/plugin/styles.css");
+        if (css.trim()) await adapter.write(`${dir}/styles.css`, css);
+      } catch (e) {
+      }
       new import_obsidian.Notice(`\u63D2\u4EF6\u6709\u65B0\u7248\u672C ${remote}\uFF0C\u6B63\u5728\u91CD\u8F7D\u2026`, 6e3);
       await sleep(1500);
       const pm = this.app.plugins;
@@ -416,6 +507,17 @@ var CloudMergeSync = class extends import_obsidian.Plugin {
     } finally {
       this.updateBusy = false;
     }
+  }
+  /** 合并内置说明与服务器给的最新说明 */
+  changelogEntries() {
+    const list = CHANGELOG.map((e) => ({ ...e, items: [...e.items] }));
+    const remoteVer = this.latestRemote.version;
+    if (remoteVer && this.remoteNotes.length) {
+      const hit = list.find((e) => e.version === remoteVer);
+      if (hit) hit.items = [...this.remoteNotes];
+      else list.unshift({ version: remoteVer, date: "", items: [...this.remoteNotes] });
+    }
+    return list;
   }
   recordLog(ok, msg) {
     const s = this.stats;
@@ -714,12 +816,13 @@ var HistoryModal = class extends import_obsidian.Modal {
     this.data = data;
   }
   onOpen() {
-    var _a, _b, _c;
+    var _a, _b, _c, _d, _e;
+    (_b = (_a = this.modalEl) == null ? void 0 : _a.addClass) == null ? void 0 : _b.call(_a, "cms-modal");
     const el = this.contentEl;
     el.empty();
     el.createEl("h3", { text: "\u7248\u672C\u5386\u53F2\uFF1A" + this.path });
-    const head = (_a = this.data) == null ? void 0 : _a.head;
-    const versions = (_c = (_b = this.data) == null ? void 0 : _b.versions) != null ? _c : [];
+    const head = (_c = this.data) == null ? void 0 : _c.head;
+    const versions = (_e = (_d = this.data) == null ? void 0 : _d.versions) != null ? _e : [];
     if (!versions.length) {
       el.createEl("p", { text: "\u8FD9\u4E2A\u6587\u4EF6\u5728\u670D\u52A1\u7AEF\u8FD8\u6CA1\u6709\u5386\u53F2\u7248\u672C\u3002" });
       return;
@@ -827,6 +930,8 @@ var ConflictListModal = class extends import_obsidian.Modal {
     this.plugin = plugin;
   }
   onOpen() {
+    var _a, _b;
+    (_b = (_a = this.modalEl) == null ? void 0 : _a.addClass) == null ? void 0 : _b.call(_a, "cms-modal");
     const el = this.contentEl;
     el.empty();
     el.createEl("h3", { text: "\u672A\u5904\u7406\u7684\u51B2\u7A81" });
@@ -881,11 +986,12 @@ var ConflictCompareModal = class extends import_obsidian.Modal {
     this.rec = rec;
   }
   async onOpen() {
-    var _a;
+    var _a, _b, _c, _d, _e;
+    (_b = (_a = this.modalEl) == null ? void 0 : _a.addClass) == null ? void 0 : _b.call(_a, "cms-modal");
     const el = this.contentEl;
     el.empty();
     el.createEl("h3", { text: "\u51B2\u7A81\u5BF9\u6BD4\uFF1A" + this.rec.path });
-    el.style.maxWidth = "min(1100px, 92vw)";
+    (_d = (_c = this.modalEl) == null ? void 0 : _c.addClass) == null ? void 0 : _d.call(_c, "mod-conflict-compare");
     const body = el.createDiv();
     body.setText("\u52A0\u8F7D\u4E24\u4EFD\u539F\u6587\u2026");
     try {
@@ -904,7 +1010,7 @@ var ConflictCompareModal = class extends import_obsidian.Modal {
         this.renderSideBySide(body, ours.text, theirs.text);
       }
     } catch (e) {
-      body.setText("\u53D6\u539F\u6587\u5931\u8D25\uFF1A" + ((_a = e == null ? void 0 : e.message) != null ? _a : e));
+      body.setText("\u53D6\u539F\u6587\u5931\u8D25\uFF1A" + ((_e = e == null ? void 0 : e.message) != null ? _e : e));
     }
     const bar = el.createDiv();
     bar.style.display = "flex";
@@ -1001,6 +1107,8 @@ var LogModal = class extends import_obsidian.Modal {
     this.plugin = plugin;
   }
   onOpen() {
+    var _a, _b;
+    (_b = (_a = this.modalEl) == null ? void 0 : _a.addClass) == null ? void 0 : _b.call(_a, "cms-modal");
     const el = this.contentEl;
     el.empty();
     el.createEl("h3", { text: "\u6700\u8FD1\u540C\u6B65\u8BB0\u5F55" });
@@ -1009,11 +1117,11 @@ var LogModal = class extends import_obsidian.Modal {
       return;
     }
     const lines = this.plugin.logs.map((l) => {
-      var _a;
+      var _a2;
       const t = new Date(l.ts).toLocaleString();
       const mark = l.ok ? "\u2713" : "\u2717";
       return `${t}  ${mark}  rev=${l.rev}  \u4E0A\u4F20${l.push} \u4E0B\u8F7D${l.pull} \u5220\u9664${l.del} \u51B2\u7A81${l.conflict}
-    ${(_a = l.msg) != null ? _a : ""}`;
+    ${(_a2 = l.msg) != null ? _a2 : ""}`;
     });
     const pre = el.createEl("pre");
     pre.style.whiteSpace = "pre-wrap";
@@ -1034,6 +1142,8 @@ var DeviceTokenModal = class extends import_obsidian.Modal {
     this.plugin = plugin;
   }
   async onOpen() {
+    var _a, _b;
+    (_b = (_a = this.modalEl) == null ? void 0 : _a.addClass) == null ? void 0 : _b.call(_a, "cms-modal");
     const el = this.contentEl;
     el.empty();
     el.createEl("h3", { text: "\u8BBE\u5907\u4EE4\u724C" });
@@ -1043,7 +1153,7 @@ var DeviceTokenModal = class extends import_obsidian.Modal {
     const box = el.createDiv();
     box.setText("\u8BFB\u53D6\u4E2D\u2026");
     const refresh = async () => {
-      var _a;
+      var _a2;
       box.setText("\u8BFB\u53D6\u4E2D\u2026");
       try {
         const list = await this.plugin.listTokens();
@@ -1072,20 +1182,20 @@ var DeviceTokenModal = class extends import_obsidian.Modal {
           }
           const btn = row.createEl("button", { text: "\u540A\u9500" });
           btn.onclick = async () => {
-            var _a2;
+            var _a3;
             btn.setText("\u540A\u9500\u4E2D\u2026");
             try {
               await this.plugin.revokeToken(t.name);
               new import_obsidian.Notice(`\u5DF2\u540A\u9500\u300C${t.name}\u300D`);
               await refresh();
             } catch (e) {
-              new import_obsidian.Notice("\u540A\u9500\u5931\u8D25\uFF1A" + ((_a2 = e == null ? void 0 : e.message) != null ? _a2 : e), 8e3);
+              new import_obsidian.Notice("\u540A\u9500\u5931\u8D25\uFF1A" + ((_a3 = e == null ? void 0 : e.message) != null ? _a3 : e), 8e3);
               btn.setText("\u540A\u9500");
             }
           };
         });
       } catch (e) {
-        box.setText("\u8BFB\u4E0D\u5230\u4EE4\u724C\u5217\u8868\uFF1A" + ((_a = e == null ? void 0 : e.message) != null ? _a : e) + "\uFF08\u5F53\u524D\u8BBE\u5907\u7528\u7684\u662F\u8BBE\u5907\u4EE4\u724C\uFF1F\u7BA1\u7406\u8981\u7528\u4E3B\u4EE4\u724C\uFF09");
+        box.setText("\u8BFB\u4E0D\u5230\u4EE4\u724C\u5217\u8868\uFF1A" + ((_a2 = e == null ? void 0 : e.message) != null ? _a2 : e) + "\uFF08\u5F53\u524D\u8BBE\u5907\u7528\u7684\u662F\u8BBE\u5907\u4EE4\u724C\uFF1F\u7BA1\u7406\u8981\u7528\u4E3B\u4EE4\u724C\uFF09");
       }
     };
     await refresh();
@@ -1098,7 +1208,7 @@ var DeviceTokenModal = class extends import_obsidian.Modal {
     input.style.flex = "1";
     const create = bar.createEl("button", { text: "\u521B\u5EFA" });
     create.onclick = async () => {
-      var _a;
+      var _a2;
       const name = input.value.trim();
       if (!name) return;
       create.setText("\u521B\u5EFA\u4E2D\u2026");
@@ -1108,7 +1218,7 @@ var DeviceTokenModal = class extends import_obsidian.Modal {
         await refresh();
         showFresh();
       } catch (e) {
-        new import_obsidian.Notice("\u521B\u5EFA\u5931\u8D25\uFF1A" + ((_a = e == null ? void 0 : e.message) != null ? _a : e), 8e3);
+        new import_obsidian.Notice("\u521B\u5EFA\u5931\u8D25\uFF1A" + ((_a2 = e == null ? void 0 : e.message) != null ? _a2 : e), 8e3);
       }
       create.setText("\u521B\u5EFA");
     };
@@ -1150,6 +1260,18 @@ var SyncSettingTab = class extends import_obsidian.PluginSettingTab {
   display() {
     const { containerEl } = this;
     containerEl.empty();
+    containerEl.addClass("cms-settings");
+    const cur = this.plugin.manifest.version;
+    const rem = this.plugin.latestRemote;
+    new import_obsidian.Setting(containerEl).setName(`\u7248\u672C v${cur}`).setDesc(
+      rem.version ? `\u670D\u52A1\u5668\u6700\u65B0 v${rem.version}` + (rem.checkedAt ? `\uFF08${new Date(rem.checkedAt).toLocaleTimeString()} \u68C0\u67E5\uFF09` : "") + (isNewerVersion(rem.version, cur) ? "\uFF0C\u6709\u65B0\u7248\u672C\u53EF\u4EE5\u66F4\u65B0" : "\uFF0C\u5DF2\u662F\u6700\u65B0") : "\u8FD8\u6CA1\u68C0\u67E5\u8FC7\u670D\u52A1\u5668\u7248\u672C"
+    ).addButton(
+      (b) => b.setButtonText("\u68C0\u67E5\u66F4\u65B0").onClick(async () => {
+        b.setButtonText("\u68C0\u67E5\u4E2D\u2026");
+        await this.plugin.checkUpdate(false);
+        this.display();
+      })
+    ).addButton((b) => b.setButtonText("\u66F4\u65B0\u65E5\u5FD7").onClick(() => new ChangelogModal(this.plugin).open()));
     new import_obsidian.Setting(containerEl).setName("\u4E00\u952E\u914D\u5BF9").setDesc("\u7C98\u8D34\u670D\u52A1\u5668\u7ED9\u7684\u914D\u5BF9\u4E32\uFF0C\u683C\u5F0F \u5730\u5740#\u4EE4\u724C\u3002\u7C98\u5B8C\u81EA\u52A8\u586B\u597D\u4E0B\u9762\u4E24\u9879").addText(
       (t) => t.setPlaceholder("http://47.111.150.105/obsync#\u4EE4\u724C").onChange(async (v) => {
         const s = v.trim();
@@ -1269,5 +1391,47 @@ var SyncSettingTab = class extends import_obsidian.PluginSettingTab {
     new import_obsidian.Setting(containerEl).addButton(
       (b) => b.setButtonText("\u7ACB\u5373\u540C\u6B65\u4E00\u6B21").onClick(() => this.plugin.sync(true))
     );
+  }
+};
+var ChangelogModal = class extends import_obsidian.Modal {
+  constructor(plugin) {
+    super(plugin.app);
+    __publicField(this, "plugin");
+    this.plugin = plugin;
+  }
+  async onOpen() {
+    var _a, _b;
+    (_b = (_a = this.modalEl) == null ? void 0 : _a.addClass) == null ? void 0 : _b.call(_a, "cms-modal");
+    const el = this.contentEl;
+    el.empty();
+    el.createEl("h3", { text: "\u66F4\u65B0\u65E5\u5FD7" });
+    const cur = this.plugin.manifest.version;
+    const rem = this.plugin.latestRemote;
+    const head = el.createDiv();
+    head.setText(
+      `\u5F53\u524D\u7248\u672C v${cur}` + (rem.version ? `\uFF5C\u670D\u52A1\u5668\u6700\u65B0 v${rem.version}` : "\uFF5C\u8FD8\u6CA1\u68C0\u67E5\u8FC7\u670D\u52A1\u5668\u7248\u672C") + (rem.checkedAt ? `\uFF08${new Date(rem.checkedAt).toLocaleString()} \u68C0\u67E5\uFF09` : "")
+    );
+    head.style.opacity = "0.75";
+    head.style.margin = "2px 0 16px";
+    const list = el.createDiv();
+    for (const e of this.plugin.changelogEntries()) {
+      const box = list.createDiv();
+      box.style.marginBottom = "16px";
+      box.style.paddingLeft = "12px";
+      box.style.borderLeft = "2px solid var(--background-modifier-border)";
+      const title = box.createEl("div");
+      title.style.fontWeight = "600";
+      title.setText(`${e.version}${e.date ? "  " + e.date : ""}${e.version === cur ? "\u3000\uFF08\u5F53\u524D\u7248\u672C\uFF09" : ""}`);
+      if (isNewerVersion(e.version, cur)) title.style.color = "var(--text-accent)";
+      const ul = box.createEl("ul");
+      ul.style.margin = "6px 0 0";
+      ul.style.paddingLeft = "20px";
+      for (const it of e.items) {
+        ul.createEl("li", { text: it });
+      }
+    }
+  }
+  onClose() {
+    this.contentEl.empty();
   }
 };
