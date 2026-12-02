@@ -1,4 +1,5 @@
 import { Plugin, PluginSettingTab, Setting, Notice, TFile, Modal, requestUrl } from "obsidian";
+import { CHANGELOG, ChangelogEntry } from "./changelog";
 
 /* ---------------------------- 配置 ---------------------------- */
 
@@ -111,6 +112,10 @@ export default class CloudMergeSync extends Plugin {
 	syncing = false;
 	/** 每次同步自增；老的一轮发现变了就自己退出，避免两轮同时改文件 */
 	runToken = 0;
+	/** 服务器上的最新版本，设置页和更新日志用 */
+	latestRemote: { version: string; checkedAt: number } = { version: "", checkedAt: 0 };
+	/** 服务器给的新版本说明，用于本地还没有这版时显示改了什么 */
+	remoteNotes: string[] = [];
 	statusEl: any = null;
 	logs: SyncLogEntry[] = [];
 
@@ -339,6 +344,14 @@ export default class CloudMergeSync extends Plugin {
 		});
 	}
 
+	private async getText(p: string, timeoutMs = 60000): Promise<string> {
+		return this.withRetry(async () => {
+			const res = await this.req({ url: this.url(p), method: "GET", headers: this.headers(), throw: false }, timeoutMs);
+			if (res.status >= 400) throw new Error(`${p} -> HTTP ${res.status}`);
+			return String(res.text ?? "");
+		});
+	}
+
 	/* --------------------------- 同步 --------------------------- */
 
 	stats = { push: 0, pull: 0, del: 0, conflict: 0, moved: 0 };
@@ -474,10 +487,16 @@ export default class CloudMergeSync extends Plugin {
 		try {
 			const info = await this.getJson("/v1/plugin/latest");
 			const remote = String(info?.version ?? "");
+			if (remote) {
+				this.latestRemote = { version: remote, checkedAt: Date.now() };
+				this.remoteNotes = Array.isArray(info?.notes) ? info.notes.map((x: any) => String(x)) : [];
+			}
 			if (!remote || !isNewerVersion(remote, this.manifest.version)) {
 				if (!silent) new Notice(`已是最新版本 ${this.manifest.version}`);
 				return;
 			}
+			const brief = this.remoteNotes[0] ? `：${this.remoteNotes[0]}` : "";
+			new Notice(`发现 ${remote}${brief}，正在下载…`, 5000);
 			const buf = await this.getBin("/v1/plugin/main.js", 180000);
 			const dir = this.manifest.dir || `.obsidian/plugins/${this.manifest.id}`;
 			const adapter: any = this.app.vault.adapter;
@@ -486,6 +505,13 @@ export default class CloudMergeSync extends Plugin {
 				`${dir}/manifest.json`,
 				JSON.stringify(info.manifest ?? { ...this.manifest, version: remote }, null, "\t")
 			);
+			// 样式表一起更新，否则手机端排版还是旧样式
+			try {
+				const css = await this.getText("/v1/plugin/styles.css");
+				if (css.trim()) await adapter.write(`${dir}/styles.css`, css);
+			} catch {
+				/* 老服务端没有这个文件就算了 */
+			}
 			new Notice(`插件有新版本 ${remote}，正在重载…`, 6000);
 			await sleep(1500);
 			const pm: any = (this.app as any).plugins;
@@ -502,9 +528,20 @@ export default class CloudMergeSync extends Plugin {
 		}
 	}
 
+	/** 合并内置说明与服务器给的最新说明 */
+	changelogEntries(): ChangelogEntry[] {
+		const list = CHANGELOG.map((e) => ({ ...e, items: [...e.items] }));
+		const remoteVer = this.latestRemote.version;
+		if (remoteVer && this.remoteNotes.length) {
+			const hit = list.find((e) => e.version === remoteVer);
+			if (hit) hit.items = [...this.remoteNotes];
+			else list.unshift({ version: remoteVer, date: "", items: [...this.remoteNotes] });
+		}
+		return list;
+	}
+
 	private recordLog(ok: boolean, msg: string): void {
-		const s = this.stats;
-		this.logs.unshift({
+		const s = this.stats;		this.logs.unshift({
 			ts: Date.now(),
 			push: s.push,
 			pull: s.pull,
@@ -858,6 +895,7 @@ class HistoryModal extends Modal {
 	}
 
 	onOpen() {
+		this.modalEl?.addClass?.("cms-modal");
 		const el = this.contentEl;
 		el.empty();
 		el.createEl("h3", { text: "版本历史：" + this.path });
@@ -990,6 +1028,7 @@ class ConflictListModal extends Modal {
 	}
 
 	onOpen() {
+		this.modalEl?.addClass?.("cms-modal");
 		const el = this.contentEl;
 		el.empty();
 		el.createEl("h3", { text: "未处理的冲突" });
@@ -1055,10 +1094,11 @@ class ConflictCompareModal extends Modal {
 	}
 
 	async onOpen() {
+		this.modalEl?.addClass?.("cms-modal");
 		const el = this.contentEl;
 		el.empty();
 		el.createEl("h3", { text: "冲突对比：" + this.rec.path });
-		el.style.maxWidth = "min(1100px, 92vw)";
+		this.modalEl?.addClass?.("mod-conflict-compare");
 		const body = el.createDiv();
 		body.setText("加载两份原文…");
 
@@ -1193,6 +1233,7 @@ class LogModal extends Modal {
 	}
 
 	onOpen() {
+		this.modalEl?.addClass?.("cms-modal");
 		const el = this.contentEl;
 		el.empty();
 		el.createEl("h3", { text: "最近同步记录" });
@@ -1232,6 +1273,7 @@ class DeviceTokenModal extends Modal {
 	}
 
 	async onOpen() {
+		this.modalEl?.addClass?.("cms-modal");
 		const el = this.contentEl;
 		el.empty();
 		el.createEl("h3", { text: "设备令牌" });
@@ -1359,6 +1401,28 @@ class SyncSettingTab extends PluginSettingTab {
 	display(): void {
 		const { containerEl } = this;
 		containerEl.empty();
+		containerEl.addClass("cms-settings");
+
+		// 版本与更新：当前版本、服务器最新、检查更新、更新日志
+		const cur = this.plugin.manifest.version;
+		const rem = this.plugin.latestRemote;
+		new Setting(containerEl)
+			.setName(`版本 v${cur}`)
+			.setDesc(
+				rem.version
+					? `服务器最新 v${rem.version}` +
+							(rem.checkedAt ? `（${new Date(rem.checkedAt).toLocaleTimeString()} 检查）` : "") +
+							(isNewerVersion(rem.version, cur) ? "，有新版本可以更新" : "，已是最新")
+					: "还没检查过服务器版本"
+			)
+			.addButton((b) =>
+				b.setButtonText("检查更新").onClick(async () => {
+					b.setButtonText("检查中…");
+					await this.plugin.checkUpdate(false);
+					this.display();
+				})
+			)
+			.addButton((b) => b.setButtonText("更新日志").onClick(() => new ChangelogModal(this.plugin).open()));
 
 		// 一个字段搞定配对：粘贴 http://host/obsync#token 即可，省得在手机上输 32 位令牌
 		new Setting(containerEl)
@@ -1535,5 +1599,55 @@ class SyncSettingTab extends PluginSettingTab {
 	}
 }
 
+/* 版本与更新日志 */
+class ChangelogModal extends Modal {
+	plugin: CloudMergeSync;
+
+	constructor(plugin: CloudMergeSync) {
+		super(plugin.app);
+		this.plugin = plugin;
+	}
+
+	async onOpen() {
+		this.modalEl?.addClass?.("cms-modal");
+		const el = this.contentEl;
+		el.empty();
+		el.createEl("h3", { text: "更新日志" });
+
+		const cur = this.plugin.manifest.version;
+		const rem = this.plugin.latestRemote;
+		const head = el.createDiv();
+		head.setText(
+			`当前版本 v${cur}` +
+				(rem.version ? `｜服务器最新 v${rem.version}` : "｜还没检查过服务器版本") +
+				(rem.checkedAt ? `（${new Date(rem.checkedAt).toLocaleString()} 检查）` : "")
+		);
+		head.style.opacity = "0.75";
+		head.style.margin = "2px 0 16px";
+
+		const list = el.createDiv();
+		for (const e of this.plugin.changelogEntries()) {
+			const box = list.createDiv();
+			box.style.marginBottom = "16px";
+			box.style.paddingLeft = "12px";
+			box.style.borderLeft = "2px solid var(--background-modifier-border)";
+			const title = box.createEl("div");
+			title.style.fontWeight = "600";
+			title.setText(`${e.version}${e.date ? "  " + e.date : ""}${e.version === cur ? "　（当前版本）" : ""}`);
+			if (isNewerVersion(e.version, cur)) title.style.color = "var(--text-accent)";
+			const ul = box.createEl("ul");
+			ul.style.margin = "6px 0 0";
+			ul.style.paddingLeft = "20px";
+			for (const it of e.items) {
+				ul.createEl("li", { text: it });
+			}
+		}
+	}
+
+	onClose() {
+		this.contentEl.empty();
+	}
+}
+
 /* 测试用：导出弹窗，方便脱离 Obsidian 跑一遍渲染 */
-export { ConflictListModal, ConflictCompareModal, DeviceTokenModal };
+export { ConflictListModal, ConflictCompareModal, DeviceTokenModal, ChangelogModal };
