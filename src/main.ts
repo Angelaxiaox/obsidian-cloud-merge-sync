@@ -1403,27 +1403,6 @@ class SyncSettingTab extends PluginSettingTab {
 		containerEl.empty();
 		containerEl.addClass("cms-settings");
 
-		// 版本与更新：当前版本、服务器最新、检查更新、更新日志
-		const cur = this.plugin.manifest.version;
-		const rem = this.plugin.latestRemote;
-		new Setting(containerEl)
-			.setName(`版本 v${cur}`)
-			.setDesc(
-				rem.version
-					? `服务器最新 v${rem.version}` +
-							(rem.checkedAt ? `（${new Date(rem.checkedAt).toLocaleTimeString()} 检查）` : "") +
-							(isNewerVersion(rem.version, cur) ? "，有新版本可以更新" : "，已是最新")
-					: "还没检查过服务器版本"
-			)
-			.addButton((b) =>
-				b.setButtonText("检查更新").onClick(async () => {
-					b.setButtonText("检查中…");
-					await this.plugin.checkUpdate(false);
-					this.display();
-				})
-			)
-			.addButton((b) => b.setButtonText("更新日志").onClick(() => new ChangelogModal(this.plugin).open()));
-
 		// 一个字段搞定配对：粘贴 http://host/obsync#token 即可，省得在手机上输 32 位令牌
 		new Setting(containerEl)
 			.setName("一键配对")
@@ -1593,9 +1572,31 @@ class SyncSettingTab extends PluginSettingTab {
 				})
 			);
 
-		new Setting(containerEl).addButton((b) =>
-			b.setButtonText("立即同步一次").onClick(() => this.plugin.sync(true))
-		);
+		new Setting(containerEl)
+			.setName("手动同步")
+			.setDesc("立即执行一次：先推本地改动，再拉服务端改动")
+			.addButton((b) => b.setButtonText("立即同步").setCta().onClick(() => this.plugin.sync(true)));
+
+		// 版本信息放最下面，和其他插件的习惯一致
+		const cur = this.plugin.manifest.version;
+		const rem = this.plugin.latestRemote;
+		new Setting(containerEl)
+			.setName(`版本 v${cur}`)
+			.setDesc(
+				rem.version
+					? `服务器最新 v${rem.version}` +
+							(rem.checkedAt ? `（${new Date(rem.checkedAt).toLocaleTimeString()} 检查）` : "") +
+							(isNewerVersion(rem.version, cur) ? "，有新版本可以更新" : "，已是最新")
+					: "还没检查过服务器版本"
+			)
+			.addButton((b) =>
+				b.setButtonText("检查更新").onClick(async () => {
+					b.setButtonText("检查中…");
+					await this.plugin.checkUpdate(false);
+					this.display();
+				})
+			)
+			.addButton((b) => b.setButtonText("更新日志").onClick(() => new ChangelogModal(this.plugin).open()));
 	}
 }
 
@@ -1626,6 +1627,9 @@ class ChangelogModal extends Modal {
 		head.style.margin = "2px 0 16px";
 
 		const list = el.createDiv();
+		list.style.maxHeight = "60vh";
+		list.style.overflowY = "auto";
+		list.style.paddingRight = "6px";
 		for (const e of this.plugin.changelogEntries()) {
 			const box = list.createDiv();
 			box.style.marginBottom = "16px";
@@ -1642,6 +1646,7 @@ class ChangelogModal extends Modal {
 				ul.createEl("li", { text: it });
 			}
 		}
+		el.scrollTop = 0;
 	}
 
 	onClose() {
