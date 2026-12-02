@@ -1,0 +1,374 @@
+var __defProp = Object.defineProperty;
+var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
+var __getOwnPropNames = Object.getOwnPropertyNames;
+var __hasOwnProp = Object.prototype.hasOwnProperty;
+var __defNormalProp = (obj, key, value) => key in obj ? __defProp(obj, key, { enumerable: true, configurable: true, writable: true, value }) : obj[key] = value;
+var __export = (target, all) => {
+  for (var name in all)
+    __defProp(target, name, { get: all[name], enumerable: true });
+};
+var __copyProps = (to, from, except, desc) => {
+  if (from && typeof from === "object" || typeof from === "function") {
+    for (let key of __getOwnPropNames(from))
+      if (!__hasOwnProp.call(to, key) && key !== except)
+        __defProp(to, key, { get: () => from[key], enumerable: !(desc = __getOwnPropDesc(from, key)) || desc.enumerable });
+  }
+  return to;
+};
+var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);
+var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "symbol" ? key + "" : key, value);
+
+// src/main.ts
+var main_exports = {};
+__export(main_exports, {
+  default: () => CloudMergeSync
+});
+module.exports = __toCommonJS(main_exports);
+var import_obsidian = require("obsidian");
+var DEFAULTS = {
+  serverUrl: "",
+  token: "",
+  vaultId: "main",
+  deviceName: "device",
+  autoSyncMinutes: 5,
+  excluded: ".obsidian, .trash, node_modules",
+  lastRev: 0,
+  lastSync: 0
+};
+function abToB64(buf) {
+  const bytes = new Uint8Array(buf);
+  let bin = "";
+  const chunk = 32768;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    bin += String.fromCharCode.apply(null, Array.from(bytes.subarray(i, i + chunk)));
+  }
+  return btoa(bin);
+}
+function b64ToAb(b64) {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return bytes.buffer;
+}
+var CloudMergeSync = class extends import_obsidian.Plugin {
+  constructor() {
+    super(...arguments);
+    __publicField(this, "settings", { ...DEFAULTS });
+    __publicField(this, "files", {});
+    __publicField(this, "syncing", false);
+    /* -------------------------- 定时器 -------------------------- */
+    __publicField(this, "timer", null);
+    /* --------------------------- 同步 --------------------------- */
+    __publicField(this, "stats", { push: 0, pull: 0, del: 0, conflict: 0 });
+  }
+  async onload() {
+    var _a, _b, _c;
+    const data = (_a = await this.loadData()) != null ? _a : {};
+    this.settings = { ...DEFAULTS, ...(_b = data.settings) != null ? _b : {} };
+    this.files = (_c = data.files) != null ? _c : {};
+    this.addRibbonIcon("refresh-cw", "\u4E91\u540C\u6B65\uFF1A\u7ACB\u5373\u540C\u6B65", () => this.sync(true));
+    this.addCommand({
+      id: "cloud-merge-sync-now",
+      name: "\u7ACB\u5373\u540C\u6B65",
+      callback: () => this.sync(true)
+    });
+    this.addCommand({
+      id: "cloud-merge-sync-show-status",
+      name: "\u67E5\u770B\u540C\u6B65\u72B6\u6001",
+      callback: () => {
+        const n = Object.keys(this.files).length;
+        new import_obsidian.Notice(
+          `rev=${this.settings.lastRev}\uFF5C\u8DDF\u8E2A ${n} \u4E2A\u6587\u4EF6\uFF5C\u4E0A\u6B21\u540C\u6B65 ${this.settings.lastSync ? new Date(this.settings.lastSync).toLocaleString() : "\u4ECE\u672A"}`
+        );
+      }
+    });
+    this.addSettingTab(new SyncSettingTab(this.app, this));
+    this.app.workspace.onLayoutReady(() => {
+      if (this.settings.serverUrl) void this.sync(false);
+      this.restartTimer();
+    });
+  }
+  onunload() {
+    this.stopTimer();
+  }
+  restartTimer() {
+    this.stopTimer();
+    const mins = Number(this.settings.autoSyncMinutes);
+    if (!mins || mins <= 0) return;
+    this.timer = window.setInterval(() => {
+      if (!this.syncing) void this.sync(false);
+    }, mins * 60 * 1e3);
+    this.registerInterval(this.timer);
+  }
+  stopTimer() {
+    if (this.timer !== null) {
+      window.clearInterval(this.timer);
+      this.timer = null;
+    }
+  }
+  /* --------------------------- 请求 --------------------------- */
+  url(p) {
+    return this.settings.serverUrl.replace(/\/+$/, "") + p;
+  }
+  headers() {
+    const h = {};
+    if (this.settings.token) h["X-Sync-Token"] = this.settings.token;
+    return h;
+  }
+  async post(p, payload) {
+    var _a;
+    const res = await (0, import_obsidian.requestUrl)({
+      url: this.url(p),
+      method: "POST",
+      headers: this.headers(),
+      contentType: "application/json",
+      body: JSON.stringify(payload),
+      throw: false
+    });
+    if (res.status >= 400) throw new Error(`${p} -> HTTP ${res.status} ${(_a = res.text) != null ? _a : ""}`);
+    return res.json;
+  }
+  async getJson(p) {
+    const res = await (0, import_obsidian.requestUrl)({ url: this.url(p), method: "GET", headers: this.headers(), throw: false });
+    if (res.status >= 400) throw new Error(`${p} -> HTTP ${res.status}`);
+    return res.json;
+  }
+  async getBin(p) {
+    const res = await (0, import_obsidian.requestUrl)({ url: this.url(p), method: "GET", headers: this.headers(), throw: false });
+    if (res.status >= 400) throw new Error(`${p} -> HTTP ${res.status}`);
+    return res.arrayBuffer;
+  }
+  async sync(manual) {
+    var _a;
+    if (this.syncing) return;
+    if (!this.settings.serverUrl) {
+      if (manual) new import_obsidian.Notice("\u5148\u5230\u63D2\u4EF6\u8BBE\u7F6E\u91CC\u586B\u670D\u52A1\u5668\u5730\u5740");
+      return;
+    }
+    this.syncing = true;
+    this.stats = { push: 0, pull: 0, del: 0, conflict: 0 };
+    const notice = manual ? new import_obsidian.Notice("\u4E91\u540C\u6B65\u4E2D\u2026", 0) : null;
+    try {
+      if (this.settings.lastRev === 0) {
+        await this.pullChanges();
+        await this.pushChanges();
+      } else {
+        await this.pushChanges();
+        await this.pullChanges();
+      }
+      this.settings.lastSync = Date.now();
+      await this.persist();
+      const s = this.stats;
+      const msg = `s: \u4E0A\u4F20 ${s.push}\uFF5C\u4E0B\u8F7D ${s.pull}\uFF5C\u5220\u9664 ${s.del}` + (s.conflict ? `\uFF5C\u51B2\u7A81 ${s.conflict}` : "");
+      if (manual || s.conflict || s.push + s.pull + s.del > 0) {
+        new import_obsidian.Notice(msg.replace("s: ", ""), s.conflict ? 8e3 : 4e3);
+      }
+    } catch (e) {
+      console.error("[cloud-merge-sync]", e);
+      new import_obsidian.Notice("\u540C\u6B65\u5931\u8D25\uFF1A" + ((_a = e == null ? void 0 : e.message) != null ? _a : e), 1e4);
+    } finally {
+      this.syncing = false;
+      notice == null ? void 0 : notice.hide();
+    }
+  }
+  isExcluded(p) {
+    const list = this.settings.excluded.split(",").map((s) => s.trim()).filter(Boolean);
+    return list.some((x) => p === x || p.startsWith(x + "/"));
+  }
+  async mtimeOf(path) {
+    const st = await this.app.vault.adapter.stat(path);
+    return st ? st.mtime : Date.now();
+  }
+  /* ---------- 上传：只送改动，服务端负责合并 ---------- */
+  async pushChanges() {
+    const all = this.app.vault.getFiles();
+    const seen = /* @__PURE__ */ new Set();
+    for (const f of all) {
+      if (this.isExcluded(f.path)) continue;
+      seen.add(f.path);
+      const rec = this.files[f.path];
+      if (rec && Math.abs(f.stat.mtime - rec.mtime) < 1) continue;
+      const buf = await this.app.vault.readBinary(f);
+      const res = await this.post("/v1/file", {
+        vault: this.settings.vaultId,
+        path: f.path,
+        device: this.settings.deviceName,
+        base: rec ? rec.hash : "",
+        content_b64: abToB64(buf),
+        mtime: Math.round(f.stat.mtime)
+      });
+      this.stats.push++;
+      if (res.conflict_path) {
+        this.stats.conflict++;
+        new import_obsidian.Notice(`\u300C${f.path}\u300D\u4E24\u8FB9\u90FD\u6539\u4E86\uFF0C\u5DF2\u4FDD\u7559\u526F\u672C\uFF1A${res.conflict_path}`, 1e4);
+      }
+      let mtime = f.stat.mtime;
+      if (res.content_b64) {
+        await this.app.vault.modifyBinary(f, b64ToAb(res.content_b64));
+        mtime = await this.mtimeOf(f.path);
+      }
+      this.files[f.path] = { hash: res.hash, mtime };
+    }
+    for (const p of Object.keys(this.files)) {
+      if (seen.has(p) || this.isExcluded(p)) continue;
+      const rec = this.files[p];
+      const res = await this.post("/v1/delete", {
+        vault: this.settings.vaultId,
+        path: p,
+        device: this.settings.deviceName,
+        base: rec.hash
+      });
+      if (res.status === "conflict") {
+        new import_obsidian.Notice(`\u300C${p}\u300D\u5728\u522B\u5904\u88AB\u4FEE\u6539\u8FC7\uFF0C\u672C\u6B21\u4E0D\u5220\u9664`, 8e3);
+        continue;
+      }
+      delete this.files[p];
+      this.stats.del++;
+    }
+  }
+  /* ---------- 下载：服务端为准 ---------- */
+  async pullChanges() {
+    const q = `/v1/manifest?vault=${encodeURIComponent(this.settings.vaultId)}&since=${this.settings.lastRev}`;
+    const man = await this.getJson(q);
+    for (const e of man.entries) {
+      if (e.deleted) {
+        const af2 = this.app.vault.getAbstractFileByPath(e.path);
+        if (af2) {
+          await this.app.vault.trash(af2, true);
+          this.stats.del++;
+        }
+        delete this.files[e.path];
+        continue;
+      }
+      const rec = this.files[e.path];
+      if (rec && rec.hash === e.hash) continue;
+      const af = this.app.vault.getAbstractFileByPath(e.path);
+      if (af && rec) {
+        const cur = await this.mtimeOf(e.path);
+        if (Math.abs(cur - rec.mtime) > 1) continue;
+      }
+      const buf = await this.getBin(
+        `/v1/blob?vault=${encodeURIComponent(this.settings.vaultId)}&hash=${e.hash}`
+      );
+      await this.writeBinary(e.path, buf);
+      this.files[e.path] = { hash: e.hash, mtime: await this.mtimeOf(e.path) };
+      this.stats.pull++;
+    }
+    this.settings.lastRev = man.rev;
+  }
+  async ensureFolder(path) {
+    const parts = path.split("/").slice(0, -1);
+    if (!parts.length) return;
+    let cur = "";
+    for (const seg of parts) {
+      cur = cur ? cur + "/" + seg : seg;
+      if (!this.app.vault.getAbstractFileByPath(cur)) {
+        try {
+          await this.app.vault.createFolder(cur);
+        } catch (e) {
+        }
+      }
+    }
+  }
+  async writeBinary(path, buf) {
+    await this.ensureFolder(path);
+    const af = this.app.vault.getAbstractFileByPath(path);
+    if (af instanceof import_obsidian.TFile) {
+      await this.app.vault.modifyBinary(af, buf);
+    } else {
+      await this.app.vault.createBinary(path, buf);
+    }
+  }
+  async persist() {
+    await this.saveData({ settings: this.settings, files: this.files });
+  }
+  // 设置页里的"测试连接"用
+  async ping() {
+    var _a;
+    if (!this.settings.serverUrl) return "\u5148\u586B\u670D\u52A1\u5668\u5730\u5740";
+    try {
+      const res = await (0, import_obsidian.requestUrl)({
+        url: this.url("/v1/health"),
+        method: "GET",
+        headers: this.headers(),
+        throw: false
+      });
+      if (res.status === 200) return "\u8FDE\u63A5\u6B63\u5E38";
+      if (res.status === 401) return "\u901A\u4E86\uFF0C\u4F46\u4EE4\u724C\u4E0D\u5BF9\uFF08401\uFF09";
+      return `\u670D\u52A1\u5668\u8FD4\u56DE HTTP ${res.status}`;
+    } catch (e) {
+      return "\u8FDE\u4E0D\u4E0A\uFF1A" + ((_a = e == null ? void 0 : e.message) != null ? _a : e);
+    }
+  }
+};
+var SyncSettingTab = class extends import_obsidian.PluginSettingTab {
+  constructor(app, plugin) {
+    super(app, plugin);
+    __publicField(this, "plugin");
+    this.plugin = plugin;
+  }
+  display() {
+    const { containerEl } = this;
+    containerEl.empty();
+    new import_obsidian.Setting(containerEl).setName("\u4E00\u952E\u914D\u5BF9").setDesc("\u7C98\u8D34\u670D\u52A1\u5668\u7ED9\u7684\u914D\u5BF9\u4E32\uFF0C\u683C\u5F0F \u5730\u5740#\u4EE4\u724C\u3002\u7C98\u5B8C\u81EA\u52A8\u586B\u597D\u4E0B\u9762\u4E24\u9879").addText(
+      (t) => t.setPlaceholder("http://\u4F60\u7684\u670D\u52A1\u5668/obsync#\u4EE4\u724C").onChange(async (v) => {
+        const s = v.trim();
+        const i = s.indexOf("#");
+        if (i <= 0) return;
+        this.plugin.settings.serverUrl = s.slice(0, i).replace(/\/+$/, "");
+        this.plugin.settings.token = s.slice(i + 1).trim();
+        await this.plugin.persist();
+        new import_obsidian.Notice("\u914D\u5BF9\u4FE1\u606F\u5DF2\u586B\u5165\uFF0C\u70B9\u4E0B\u9762\u7684\u300C\u6D4B\u8BD5\u8FDE\u63A5\u300D\u9A8C\u8BC1");
+        this.display();
+      })
+    );
+    new import_obsidian.Setting(containerEl).setName("\u670D\u52A1\u5668\u5730\u5740").setDesc("\u4F8B\u5982 https://sync.example.com \uFF0C\u4E0D\u5E26\u7ED3\u5C3E\u659C\u6760").addText(
+      (t) => t.setValue(this.plugin.settings.serverUrl).onChange(async (v) => {
+        this.plugin.settings.serverUrl = v.trim();
+        await this.plugin.persist();
+      })
+    );
+    new import_obsidian.Setting(containerEl).setName("\u8BBF\u95EE\u4EE4\u724C").setDesc("\u4E0E\u670D\u52A1\u7AEF -token \u53C2\u6570\u4E00\u81F4\uFF1B\u7559\u7A7A\u8868\u793A\u670D\u52A1\u7AEF\u672A\u5F00\u542F\u6821\u9A8C").addText(
+      (t) => t.setValue(this.plugin.settings.token).onChange(async (v) => {
+        this.plugin.settings.token = v.trim();
+        await this.plugin.persist();
+      })
+    );
+    new import_obsidian.Setting(containerEl).setName("\u4ED3\u5E93 ID").setDesc("\u540C\u4E00\u4E2A vault \u7684\u6240\u6709\u8BBE\u5907\u5FC5\u987B\u586B\u4E00\u6837\u7684\u503C").addText(
+      (t) => t.setValue(this.plugin.settings.vaultId).onChange(async (v) => {
+        this.plugin.settings.vaultId = v.trim() || "main";
+        await this.plugin.persist();
+      })
+    );
+    new import_obsidian.Setting(containerEl).setName("\u8BBE\u5907\u540D").setDesc("\u51B2\u7A81\u526F\u672C\u4F1A\u5E26\u4E0A\u8FD9\u4E2A\u540D\u5B57\uFF0C\u65B9\u4FBF\u8BA4\u9886").addText(
+      (t) => t.setValue(this.plugin.settings.deviceName).onChange(async (v) => {
+        this.plugin.settings.deviceName = v.trim() || "device";
+        await this.plugin.persist();
+      })
+    );
+    new import_obsidian.Setting(containerEl).setName("\u81EA\u52A8\u540C\u6B65\u95F4\u9694\uFF08\u5206\u949F\uFF09").setDesc("0 \u8868\u793A\u53EA\u5728\u542F\u52A8\u65F6\u548C\u624B\u52A8\u89E6\u53D1\uFF1BiOS \u4E0A\u7CFB\u7EDF\u4F1A\u6302\u8D77\u5B9A\u65F6\u5668\uFF0C\u5EFA\u8BAE\u9760\u624B\u52A8\u6216\u6253\u5F00 App \u65F6\u540C\u6B65").addText(
+      (t) => t.setValue(String(this.plugin.settings.autoSyncMinutes)).onChange(async (v) => {
+        const n = Number(v);
+        this.plugin.settings.autoSyncMinutes = isNaN(n) ? 0 : n;
+        await this.plugin.persist();
+        this.plugin.restartTimer();
+      })
+    );
+    new import_obsidian.Setting(containerEl).setName("\u6392\u9664\u76EE\u5F55").setDesc("\u9017\u53F7\u5206\u9694\uFF0C\u9ED8\u8BA4\u6392\u9664 .obsidian\uFF08\u63D2\u4EF6\u914D\u7F6E\u5404\u8BBE\u5907\u4E0D\u540C\uFF0C\u540C\u6B65\u4F1A\u6253\u67B6\uFF09").addTextArea(
+      (t) => t.setValue(this.plugin.settings.excluded).onChange(async (v) => {
+        this.plugin.settings.excluded = v;
+        await this.plugin.persist();
+      })
+    );
+    new import_obsidian.Setting(containerEl).setName("\u8FDE\u63A5\u81EA\u68C0").setDesc("\u5148\u5728\u6BCF\u53F0\u8BBE\u5907\u4E0A\u70B9\u4E00\u6B21\uFF0C\u786E\u8BA4\u80FD\u8FDE\u4E0A\u518D\u5F00\u540C\u6B65").addButton(
+      (b) => b.setButtonText("\u6D4B\u8BD5\u8FDE\u63A5").onClick(async () => {
+        const msg = await this.plugin.ping();
+        new import_obsidian.Notice(msg, 6e3);
+        b.setButtonText(msg === "\u8FDE\u63A5\u6B63\u5E38" ? "\u6B63\u5E38" : "\u91CD\u8BD5");
+      })
+    );
+    new import_obsidian.Setting(containerEl).addButton(
+      (b) => b.setButtonText("\u7ACB\u5373\u540C\u6B65\u4E00\u6B21").onClick(() => this.plugin.sync(true))
+    );
+  }
+};

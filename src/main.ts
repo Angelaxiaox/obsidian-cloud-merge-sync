@@ -1,0 +1,463 @@
+import { Plugin, PluginSettingTab, Setting, Notice, TFile, requestUrl } from "obsidian";
+
+/* ---------------------------- 配置 ---------------------------- */
+
+interface SyncSettings {
+	serverUrl: string;
+	token: string;
+	vaultId: string;
+	deviceName: string;
+	autoSyncMinutes: number;
+	excluded: string;
+	lastRev: number;
+	lastSync: number;
+}
+
+const DEFAULTS: SyncSettings = {
+	serverUrl: "",
+	token: "",
+	vaultId: "main",
+	deviceName: "device",
+	autoSyncMinutes: 5,
+	excluded: ".obsidian, .trash, node_modules",
+	lastRev: 0,
+	lastSync: 0,
+};
+
+interface FileRec {
+	hash: string;
+	mtime: number;
+}
+
+interface Persisted {
+	settings: SyncSettings;
+	files: Record<string, FileRec>;
+}
+
+/* -------------------------- 编解码工具 -------------------------- */
+
+function abToB64(buf: ArrayBuffer): string {
+	const bytes = new Uint8Array(buf);
+	let bin = "";
+	const chunk = 0x8000;
+	for (let i = 0; i < bytes.length; i += chunk) {
+		bin += String.fromCharCode.apply(null, Array.from(bytes.subarray(i, i + chunk)) as any);
+	}
+	return btoa(bin);
+}
+
+function b64ToAb(b64: string): ArrayBuffer {
+	const bin = atob(b64);
+	const bytes = new Uint8Array(bin.length);
+	for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+	return bytes.buffer;
+}
+
+/* ---------------------------- 主体 ---------------------------- */
+
+export default class CloudMergeSync extends Plugin {
+	settings: SyncSettings = { ...DEFAULTS };
+	files: Record<string, FileRec> = {};
+	syncing = false;
+
+	async onload() {
+		const data: Partial<Persisted> = (await this.loadData()) ?? {};
+		this.settings = { ...DEFAULTS, ...(data.settings ?? {}) };
+		this.files = data.files ?? {};
+
+		this.addRibbonIcon("refresh-cw", "云同步：立即同步", () => this.sync(true));
+
+		this.addCommand({
+			id: "cloud-merge-sync-now",
+			name: "立即同步",
+			callback: () => this.sync(true),
+		});
+
+		this.addCommand({
+			id: "cloud-merge-sync-show-status",
+			name: "查看同步状态",
+			callback: () => {
+				const n = Object.keys(this.files).length;
+				new Notice(
+					`rev=${this.settings.lastRev}｜跟踪 ${n} 个文件｜上次同步 ${
+						this.settings.lastSync ? new Date(this.settings.lastSync).toLocaleString() : "从未"
+					}`
+				);
+			},
+		});
+
+		this.addSettingTab(new SyncSettingTab(this.app, this));
+
+		this.app.workspace.onLayoutReady(() => {
+			if (this.settings.serverUrl) void this.sync(false);
+			this.restartTimer();
+		});
+	}
+
+	onunload() {
+		this.stopTimer();
+	}
+
+	/* -------------------------- 定时器 -------------------------- */
+
+	private timer: number | null = null;
+
+	restartTimer() {
+		this.stopTimer();
+		const mins = Number(this.settings.autoSyncMinutes);
+		if (!mins || mins <= 0) return;
+		this.timer = window.setInterval(() => {
+			if (!this.syncing) void this.sync(false);
+		}, mins * 60 * 1000);
+		this.registerInterval(this.timer);
+	}
+
+	stopTimer() {
+		if (this.timer !== null) {
+			window.clearInterval(this.timer);
+			this.timer = null;
+		}
+	}
+
+	/* --------------------------- 请求 --------------------------- */
+
+	private url(p: string): string {
+		return this.settings.serverUrl.replace(/\/+$/, "") + p;
+	}
+
+	private headers(): Record<string, string> {
+		const h: Record<string, string> = {};
+		if (this.settings.token) h["X-Sync-Token"] = this.settings.token;
+		return h;
+	}
+
+	private async post(p: string, payload: any): Promise<any> {
+		const res = await requestUrl({
+			url: this.url(p),
+			method: "POST",
+			headers: this.headers(),
+			contentType: "application/json",
+			body: JSON.stringify(payload),
+			throw: false,
+		});
+		if (res.status >= 400) throw new Error(`${p} -> HTTP ${res.status} ${res.text ?? ""}`);
+		return res.json;
+	}
+
+	private async getJson(p: string): Promise<any> {
+		const res = await requestUrl({ url: this.url(p), method: "GET", headers: this.headers(), throw: false });
+		if (res.status >= 400) throw new Error(`${p} -> HTTP ${res.status}`);
+		return res.json;
+	}
+
+	private async getBin(p: string): Promise<ArrayBuffer> {
+		const res = await requestUrl({ url: this.url(p), method: "GET", headers: this.headers(), throw: false });
+		if (res.status >= 400) throw new Error(`${p} -> HTTP ${res.status}`);
+		return res.arrayBuffer;
+	}
+
+	/* --------------------------- 同步 --------------------------- */
+
+	stats = { push: 0, pull: 0, del: 0, conflict: 0 };
+
+	async sync(manual: boolean): Promise<void> {
+		if (this.syncing) return;
+		if (!this.settings.serverUrl) {
+			if (manual) new Notice("先到插件设置里填服务器地址");
+			return;
+		}
+		this.syncing = true;
+		this.stats = { push: 0, pull: 0, del: 0, conflict: 0 };
+		const notice = manual ? new Notice("云同步中…", 0) : null;
+		try {
+			// 首次同步必须先拉一遍建立基线，否则每个文件都会因为 base 为空被当成并发新建，
+			// 服务端会给你刷出一堆冲突副本
+			if (this.settings.lastRev === 0) {
+				await this.pullChanges();
+				await this.pushChanges();
+			} else {
+				await this.pushChanges();
+				await this.pullChanges();
+			}
+			this.settings.lastSync = Date.now();
+			await this.persist();
+			const s = this.stats;
+			const msg =
+				`s: 上传 ${s.push}｜下载 ${s.pull}｜删除 ${s.del}` + (s.conflict ? `｜冲突 ${s.conflict}` : "");
+			if (manual || s.conflict || s.push + s.pull + s.del > 0) {
+				new Notice(msg.replace("s: ", ""), s.conflict ? 8000 : 4000);
+			}
+		} catch (e: any) {
+			console.error("[cloud-merge-sync]", e);
+			new Notice("同步失败：" + (e?.message ?? e), 10000);
+		} finally {
+			this.syncing = false;
+			notice?.hide();
+		}
+	}
+
+	private isExcluded(p: string): boolean {
+		const list = this.settings.excluded
+			.split(",")
+			.map((s) => s.trim())
+			.filter(Boolean);
+		return list.some((x) => p === x || p.startsWith(x + "/"));
+	}
+
+	private async mtimeOf(path: string): Promise<number> {
+		const st = await this.app.vault.adapter.stat(path);
+		return st ? st.mtime : Date.now();
+	}
+
+	/* ---------- 上传：只送改动，服务端负责合并 ---------- */
+
+	private async pushChanges(): Promise<void> {
+		const all: TFile[] = this.app.vault.getFiles();
+		const seen = new Set<string>();
+
+		for (const f of all) {
+			if (this.isExcluded(f.path)) continue;
+			seen.add(f.path);
+			const rec = this.files[f.path];
+			if (rec && Math.abs(f.stat.mtime - rec.mtime) < 1) continue; // 时间没动，跳过
+
+			const buf = await this.app.vault.readBinary(f);
+			const res = await this.post("/v1/file", {
+				vault: this.settings.vaultId,
+				path: f.path,
+				device: this.settings.deviceName,
+				base: rec ? rec.hash : "",
+				content_b64: abToB64(buf),
+				mtime: Math.round(f.stat.mtime),
+			});
+
+			this.stats.push++;
+			if (res.conflict_path) {
+				this.stats.conflict++;
+				new Notice(`「${f.path}」两边都改了，已保留副本：${res.conflict_path}`, 10000);
+			}
+
+			let mtime = f.stat.mtime;
+			if (res.content_b64) {
+				// 服务端合并结果比本地新：以服务端为准写回本地
+				await this.app.vault.modifyBinary(f, b64ToAb(res.content_b64));
+				mtime = await this.mtimeOf(f.path);
+			}
+			this.files[f.path] = { hash: res.hash, mtime };
+		}
+
+		// 本地删掉的
+		for (const p of Object.keys(this.files)) {
+			if (seen.has(p) || this.isExcluded(p)) continue;
+			const rec = this.files[p];
+			const res = await this.post("/v1/delete", {
+				vault: this.settings.vaultId,
+				path: p,
+				device: this.settings.deviceName,
+				base: rec.hash,
+			});
+			if (res.status === "conflict") {
+				// 别处改过，拒绝删除；下一轮拉取会把文件恢复回来
+				new Notice(`「${p}」在别处被修改过，本次不删除`, 8000);
+				continue;
+			}
+			delete this.files[p];
+			this.stats.del++;
+		}
+	}
+
+	/* ---------- 下载：服务端为准 ---------- */
+
+	private async pullChanges(): Promise<void> {
+		const q = `/v1/manifest?vault=${encodeURIComponent(this.settings.vaultId)}&since=${this.settings.lastRev}`;
+		const man = await this.getJson(q);
+
+		for (const e of man.entries as any[]) {
+			if (e.deleted) {
+				const af = this.app.vault.getAbstractFileByPath(e.path);
+				if (af) {
+					await this.app.vault.trash(af, true);
+					this.stats.del++;
+				}
+				delete this.files[e.path];
+				continue;
+			}
+
+			const rec = this.files[e.path];
+			if (rec && rec.hash === e.hash) continue; // 本地已是最新
+
+			const af = this.app.vault.getAbstractFileByPath(e.path);
+			if (af && rec) {
+				const cur = await this.mtimeOf(e.path);
+				if (Math.abs(cur - rec.mtime) > 1) continue; // 拉取期间本地又改了，下轮再推
+			}
+
+			const buf = await this.getBin(
+				`/v1/blob?vault=${encodeURIComponent(this.settings.vaultId)}&hash=${e.hash}`
+			);
+			await this.writeBinary(e.path, buf);
+			this.files[e.path] = { hash: e.hash, mtime: await this.mtimeOf(e.path) };
+			this.stats.pull++;
+		}
+
+		this.settings.lastRev = man.rev;
+	}
+
+	private async ensureFolder(path: string): Promise<void> {
+		const parts = path.split("/").slice(0, -1);
+		if (!parts.length) return;
+		let cur = "";
+		for (const seg of parts) {
+			cur = cur ? cur + "/" + seg : seg;
+			if (!this.app.vault.getAbstractFileByPath(cur)) {
+				try {
+					await this.app.vault.createFolder(cur);
+				} catch {
+					/* 并发已建好，忽略 */
+				}
+			}
+		}
+	}
+
+	private async writeBinary(path: string, buf: ArrayBuffer): Promise<void> {
+		await this.ensureFolder(path);
+		const af = this.app.vault.getAbstractFileByPath(path);
+		if (af instanceof TFile) {
+			await this.app.vault.modifyBinary(af, buf);
+		} else {
+			await this.app.vault.createBinary(path, buf);
+		}
+	}
+
+	async persist(): Promise<void> {
+		await this.saveData({ settings: this.settings, files: this.files });
+	}
+
+	// 设置页里的"测试连接"用
+	async ping(): Promise<string> {
+		if (!this.settings.serverUrl) return "先填服务器地址";
+		try {
+			const res = await requestUrl({
+				url: this.url("/v1/health"),
+				method: "GET",
+				headers: this.headers(),
+				throw: false,
+			});
+			if (res.status === 200) return "连接正常";
+			if (res.status === 401) return "通了，但令牌不对（401）";
+			return `服务器返回 HTTP ${res.status}`;
+		} catch (e: any) {
+			return "连不上：" + (e?.message ?? e);
+		}
+	}
+}
+
+/* --------------------------- 设置页 --------------------------- */
+
+class SyncSettingTab extends PluginSettingTab {
+	plugin: CloudMergeSync;
+
+	constructor(app: any, plugin: CloudMergeSync) {
+		super(app, plugin);
+		this.plugin = plugin;
+	}
+
+	display(): void {
+		const { containerEl } = this;
+		containerEl.empty();
+
+		// 一个字段搞定配对：粘贴 http://host/obsync#token 即可，省得在手机上输 32 位令牌
+		new Setting(containerEl)
+			.setName("一键配对")
+			.setDesc("粘贴服务器给的配对串，格式 地址#令牌。粘完自动填好下面两项")
+			.addText((t) =>
+				t.setPlaceholder("http://你的服务器/obsync#令牌").onChange(async (v) => {
+					const s = v.trim();
+					const i = s.indexOf("#");
+					if (i <= 0) return;
+					this.plugin.settings.serverUrl = s.slice(0, i).replace(/\/+$/, "");
+					this.plugin.settings.token = s.slice(i + 1).trim();
+					await this.plugin.persist();
+					new Notice("配对信息已填入，点下面的「测试连接」验证");
+					this.display();
+				})
+			);
+
+		new Setting(containerEl)
+			.setName("服务器地址")
+			.setDesc("例如 https://sync.example.com ，不带结尾斜杠")
+			.addText((t) =>
+				t.setValue(this.plugin.settings.serverUrl).onChange(async (v) => {
+					this.plugin.settings.serverUrl = v.trim();
+					await this.plugin.persist();
+				})
+			);
+
+		new Setting(containerEl)
+			.setName("访问令牌")
+			.setDesc("与服务端 -token 参数一致；留空表示服务端未开启校验")
+			.addText((t) =>
+				t.setValue(this.plugin.settings.token).onChange(async (v) => {
+					this.plugin.settings.token = v.trim();
+					await this.plugin.persist();
+				})
+			);
+
+		new Setting(containerEl)
+			.setName("仓库 ID")
+			.setDesc("同一个 vault 的所有设备必须填一样的值")
+			.addText((t) =>
+				t.setValue(this.plugin.settings.vaultId).onChange(async (v) => {
+					this.plugin.settings.vaultId = v.trim() || "main";
+					await this.plugin.persist();
+				})
+			);
+
+		new Setting(containerEl)
+			.setName("设备名")
+			.setDesc("冲突副本会带上这个名字，方便认领")
+			.addText((t) =>
+				t.setValue(this.plugin.settings.deviceName).onChange(async (v) => {
+					this.plugin.settings.deviceName = v.trim() || "device";
+					await this.plugin.persist();
+				})
+			);
+
+		new Setting(containerEl)
+			.setName("自动同步间隔（分钟）")
+			.setDesc("0 表示只在启动时和手动触发；iOS 上系统会挂起定时器，建议靠手动或打开 App 时同步")
+			.addText((t) =>
+				t.setValue(String(this.plugin.settings.autoSyncMinutes)).onChange(async (v) => {
+					const n = Number(v);
+					this.plugin.settings.autoSyncMinutes = isNaN(n) ? 0 : n;
+					await this.plugin.persist();
+					this.plugin.restartTimer();
+				})
+			);
+
+		new Setting(containerEl)
+			.setName("排除目录")
+			.setDesc("逗号分隔，默认排除 .obsidian（插件配置各设备不同，同步会打架）")
+			.addTextArea((t) =>
+				t.setValue(this.plugin.settings.excluded).onChange(async (v) => {
+					this.plugin.settings.excluded = v;
+					await this.plugin.persist();
+				})
+			);
+
+		new Setting(containerEl)
+			.setName("连接自检")
+			.setDesc("先在每台设备上点一次，确认能连上再开同步")
+			.addButton((b) =>
+				b.setButtonText("测试连接").onClick(async () => {
+					const msg = await this.plugin.ping();
+					new Notice(msg, 6000);
+					b.setButtonText(msg === "连接正常" ? "正常" : "重试");
+				})
+			);
+
+		new Setting(containerEl).addButton((b) =>
+			b.setButtonText("立即同步一次").onClick(() => this.plugin.sync(true))
+		);
+	}
+}
