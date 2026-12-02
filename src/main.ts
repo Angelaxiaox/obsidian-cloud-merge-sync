@@ -23,6 +23,16 @@ interface SyncSettings {
 
 type UpdateMode = "auto" | "notify" | "off";
 
+/** 插件目录里同名/同 id 的安装副本 */
+interface DupInfo {
+	dir: string;
+	id: string;
+	version: string;
+	disabled: boolean;
+	self: boolean;
+	sameId: boolean;
+}
+
 const DEFAULTS: SyncSettings = {
 	serverUrl: "",
 	token: "",
@@ -137,7 +147,7 @@ export default class CloudMergeSync extends Plugin {
 		// 之前反复重载可能留下同名副本，启动后悄悄清一次（只改名停用，不删文件）
 		globalThis.setTimeout(() => {
 			void this.disableDuplicateInstalls().then((n) => {
-				if (n > 0) new Notice(`已停用 ${n} 份重复安装的同名插件，重启后插件列表就干净了`, 10000);
+				if (n > 0) new Notice(`已停用 ${n} 份重复安装的同名插件，可在设置里删除，重启后列表就干净了`, 10000);
 			});
 		}, 4000);
 
@@ -225,11 +235,8 @@ export default class CloudMergeSync extends Plugin {
 
 		this.addCommand({
 			id: "cloud-merge-dedupe",
-			name: "检查并停用重复安装的插件副本",
-			callback: async () => {
-				const n = await this.disableDuplicateInstalls();
-				new Notice(n ? `已停用 ${n} 份重复副本，重启 Obsidian 后生效` : "没有发现重复安装");
-			},
+			name: "清理重复安装的插件副本",
+			callback: () => void this.openDuplicateCleanup(),
 		});
 
 		this.addSettingTab(new SyncSettingTab(this.app, this));
@@ -577,32 +584,95 @@ export default class CloudMergeSync extends Plugin {
 	/**
 	 * 反复自动重载会在插件目录里留下同名副本，Obsidian 会把它们当成多个插件列出来。
 	 * 把多余副本的 manifest.json 改名停用（可逆，文件不动），返回处理了几个。
+	 * manifest.dir 在移动端可能是空的，这时按 configDir 推 plugins 目录，仍然能扫。
 	 */
 	async disableDuplicateInstalls(): Promise<number> {
 		const own = (this.manifest.dir || "").replace(/\/+$/, "");
-		if (!own) return 0; // 连自己在哪都不知道，就别去动别人的文件
+		if (!own) return 0; // 不知道自己在哪时自动改名太冒险，留给设置页的手动清理
 		const adapter: any = this.app.vault.adapter;
-		const base = own.replace(new RegExp(`/plugins/${this.manifest.id}$`), "/plugins");
-		let folders: string[] = [];
-		try {
-			folders = (await adapter.list(base)).folders ?? [];
-		} catch {
-			return 0;
-		}
 		let n = 0;
-		for (const f of folders) {
-			const dir = f.replace(/\/+$/, "");
-			if (dir === own) continue;
+		for (const d of await this.scanDuplicates()) {
+			if (!d.sameId || d.self || d.disabled) continue;
 			try {
-				const raw = await adapter.read(`${dir}/manifest.json`);
-				if (JSON.parse(raw)?.id !== this.manifest.id) continue;
-				await adapter.rename(`${dir}/manifest.json`, `${dir}/manifest.json.disabled`);
+				await adapter.rename(`${d.dir}/manifest.json`, `${d.dir}/manifest.json.disabled`);
 				n++;
 			} catch {
 				/* 单个目录失败不影响其它 */
 			}
 		}
 		return n;
+	}
+
+	/** 插件目录的父目录 .../plugins */
+	pluginsRoot(): string {
+		const own = (this.manifest.dir || "").replace(/\/+$/, "");
+		const m = own.match(/\/plugins\/[^/]+$/);
+		if (m) return own.slice(0, own.length - m[0].length) + "/plugins";
+		const cfg = (this.app.vault as any).configDir || ".obsidian";
+		return `${cfg}/plugins`;
+	}
+
+	/** 扫出插件目录里所有同名或同 id 的安装（含已停用、含自己） */
+	async scanDuplicates(): Promise<DupInfo[]> {
+		const adapter: any = this.app.vault.adapter;
+		let folders: string[] = [];
+		try {
+			folders = (await adapter.list(this.pluginsRoot())).folders ?? [];
+		} catch {
+			return [];
+		}
+		const self = this.pluginDir();
+		const out: DupInfo[] = [];
+		for (const f of folders) {
+			const dir = f.replace(/\/+$/, "");
+			let raw: string | null = null;
+			let disabled = false;
+			try {
+				raw = await adapter.read(`${dir}/manifest.json`);
+			} catch {
+				try {
+					raw = await adapter.read(`${dir}/manifest.json.disabled`);
+					disabled = true;
+				} catch {
+					continue; // 既没有 manifest 也没有停用标记，不是插件目录
+				}
+			}
+			let man: any = null;
+			try {
+				man = JSON.parse(raw ?? "");
+			} catch {
+				continue;
+			}
+			const id = String(man?.id ?? "");
+			const sameId = id === this.manifest.id;
+			const sameName = String(man?.name ?? "") === this.manifest.name;
+			if (!sameId && !sameName) continue;
+			out.push({
+				dir,
+				id,
+				version: String(man?.version ?? "?"),
+				disabled,
+				self: dir === self,
+				sameId,
+			});
+		}
+		return out;
+	}
+
+	/** 删掉一个副本目录（当前正在跑的那份不给删） */
+	async removeDuplicateDir(dir: string): Promise<boolean> {
+		if (dir === this.pluginDir() || !dir.startsWith(this.pluginsRoot() + "/")) return false;
+		try {
+			await (this.app.vault.adapter as any).rmdir(dir, true);
+			return true;
+		} catch {
+			return false;
+		}
+	}
+
+	async openDuplicateCleanup(): Promise<void> {
+		const dups = await this.scanDuplicates();
+		new DuplicateModal(this, dups).open();
 	}
 
 	/** auto=自动装、notify=只提示、off=不检查；老配置里的 autoUpdate 布尔值照样认 */
@@ -1718,25 +1788,55 @@ class SyncSettingTab extends PluginSettingTab {
 				})
 			);
 
+		let modeDrop: any = null;
 		new Setting(containerEl)
-			.setName("插件更新")
-			.setDesc("从本服务器取新版 main.js，不经过 GitHub。自动安装会在后台下载并重载插件")
-			.addDropdown((d) =>
-				d
-					.addOption("auto", "自动安装")
-					.addOption("notify", "只提示，不自动装")
-					.addOption("off", "不检查更新")
-					.setValue(this.plugin.updateMode())
-					.onChange(async (v) => {
-						this.plugin.settings.updateMode = v as UpdateMode;
-						this.plugin.settings.autoUpdate = v !== "off";
-						await this.plugin.persist();
-					})
+			.setName("自动检查更新")
+			.setDesc("启动后查一次，之后每 6 小时查一次；关掉就完全不联网问版本")
+			.addToggle((t) =>
+				t.setValue(this.plugin.updateMode() !== "off").onChange(async (v) => {
+					const cur = this.plugin.updateMode();
+					this.plugin.settings.updateMode = v ? (cur === "notify" ? "notify" : "auto") : "off";
+					this.plugin.settings.autoUpdate = v;
+					await this.plugin.persist();
+					modeDrop?.setDisabled?.(!v);
+					if (v) void this.plugin.checkUpdate(true);
+				})
 			);
 
 		new Setting(containerEl)
+			.setName("发现新版本后")
+			.setDesc("自动下载只写文件，不会重载插件；下完重启 Obsidian 生效")
+			.addDropdown((d) => {
+				modeDrop = d;
+				d.addOption("auto", "自动下载")
+					.addOption("notify", "只提示，不下载")
+					.setValue(this.plugin.updateMode() === "notify" ? "notify" : "auto")
+					.setDisabled(this.plugin.updateMode() === "off")
+					.onChange(async (v) => {
+						this.plugin.settings.updateMode = v as UpdateMode;
+						this.plugin.settings.autoUpdate = true;
+						await this.plugin.persist();
+					});
+			});
+
+		new Setting(containerEl)
 			.setName("不同步的目录 / 文件")
-			.setDesc("列表里的路径不参与同步；也可以在文件列表里右键选「云同步：不同步这个」");
+			.setDesc("目录写「附件/待整理」，整棵子树都不传；单个文件写「日记/2026-12-02.md」。也可以右键文件选「云同步：不同步这个」");
+
+		const helpBox = containerEl.createEl("details", { cls: "cms-exclude-help" });
+		helpBox.createEl("summary", { text: "默认这三项是什么意思？" });
+		const helpList = helpBox.createEl("ul");
+		helpList.createEl("li", {
+			text: ".obsidian：Obsidian 自己的配置目录，装着插件、主题、快捷键、窗口布局。同步它会让两台设备互相覆盖配置，插件自我更新时也会自己跟自己打架，所以默认不传。",
+		});
+		helpList.createEl("li", { text: ".trash：删除文件后的回收站，是本机垃圾，没有同步价值。" });
+		helpList.createEl("li", {
+			text: "node_modules：代码仓库的依赖目录，动辄几十万个小文件，同步会长时间卡在扫清单上。",
+		});
+		helpBox.createEl("p", {
+			cls: "cms-exclude-help-tip",
+			text: "路径都相对仓库根目录，不用写开头的斜杠。匹配按整棵子树算：填「附件」会连同「附件/2026/」一起跳过。",
+		});
 
 		const listBox = containerEl.createDiv();
 		listBox.style.marginBottom = "18px";
@@ -1789,6 +1889,20 @@ class SyncSettingTab extends PluginSettingTab {
 		renderExcludes();
 
 		new Setting(containerEl)
+			.setName("重复安装的插件副本")
+			.setDesc("之前反复重载可能留下多份同名插件。扫描后可以删掉多余的那几个文件夹，只留当前这份")
+			.addButton((b) =>
+				b.setButtonText("扫描并清理").onClick(async () => {
+					const dups = await this.plugin.scanDuplicates();
+					if (dups.length <= 1) {
+						new Notice("没有发现重复安装，插件目录里只有当前这一份");
+						return;
+					}
+					new DuplicateModal(this.plugin, dups).open();
+				})
+			);
+
+		new Setting(containerEl)
 			.setName("设备令牌")
 			.setDesc("每台设备单独一个令牌：丢了哪台就吊销哪个，不用全家换令牌（管理需要主令牌）")
 			.addButton((b) => b.setButtonText("管理").onClick(() => this.plugin.showTokens()));
@@ -1833,6 +1947,88 @@ class SyncSettingTab extends PluginSettingTab {
 }
 
 /* 版本与更新日志 */
+class DuplicateModal extends Modal {
+	plugin: CloudMergeSync;
+	dups: DupInfo[];
+
+	constructor(plugin: CloudMergeSync, dups: DupInfo[]) {
+		super(plugin.app);
+		this.plugin = plugin;
+		this.dups = dups;
+	}
+
+	onOpen() {
+		this.modalEl?.addClass?.("cms-modal");
+		this.modalEl?.addClass?.("cms-modal-dup");
+		const el = this.contentEl;
+		el.empty();
+		el.addClass("cms-dup");
+
+		el.createEl("h3", { text: "重复安装的插件副本" });
+
+		const others = this.dups.filter((d) => !d.self);
+		const desc = el.createEl("p", { cls: "cms-dup-desc" });
+		desc.setText(
+			this.dups.length > 1
+				? `插件目录里一共有 ${this.dups.length} 份 Cloud Merge Sync，其中 ${this.dups.length - 1} 份是多余的。删掉它们，只留当前这份。`
+				: "插件目录里只有当前这一份，没有重复安装。"
+		);
+
+		const list = el.createDiv({ cls: "cms-dup-list" });
+		for (const d of this.dups) {
+			const row = list.createDiv({ cls: "cms-dup-row" + (d.self ? " is-self" : "") });
+			const info = row.createDiv({ cls: "cms-dup-info" });
+			info.createDiv({ cls: "cms-dup-name", text: d.dir.split("/").pop() || d.dir });
+			info.createDiv({ cls: "cms-dup-path", text: d.dir });
+			const right = row.createDiv({ cls: "cms-dup-right" });
+			right.createSpan({
+				cls: "cms-dup-tag" + (d.self ? " is-self" : d.disabled ? "" : " is-dup"),
+				text: d.self ? "当前" : d.disabled ? "已停用" : "多余",
+			});
+			right.createSpan({ cls: "cms-dup-ver", text: "v" + d.version });
+			if (!d.self) {
+				const btn = right.createEl("button", { cls: "cms-dup-del", text: "删除" });
+				btn.addEventListener("click", async () => {
+					btn.setText("删除中…");
+					const ok = await this.plugin.removeDuplicateDir(d.dir);
+					if (ok) {
+						row.remove();
+						new Notice(`已删除 ${d.dir.split("/").pop()}`);
+					} else {
+						btn.setText("删除");
+						new Notice("删除失败，目录可能被系统占用");
+					}
+				});
+			}
+		}
+
+		if (others.length) {
+			const foot = el.createDiv({ cls: "cms-dup-foot" });
+			const all = foot.createEl("button", { cls: "cms-dup-delall", text: `全部删除（${others.length} 个）` });
+			let armed = false;
+			all.addEventListener("click", async () => {
+				if (!armed) {
+					armed = true;
+					all.setText(`再点一次，确认删除 ${others.length} 个`);
+					return;
+				}
+				(all as any).disabled = true;
+				let n = 0;
+				for (const d of others) if (await this.plugin.removeDuplicateDir(d.dir)) n++;
+				new Notice(`已删除 ${n} 个副本，重启 Obsidian 后插件列表才会变短`, 10000);
+				this.close();
+			});
+		}
+
+		const tip = el.createEl("p", { cls: "cms-dup-tip" });
+		tip.setText("只删插件目录里的多余文件夹，不动笔记。删完要重启 Obsidian，重复条目才会从列表里消失。");
+	}
+
+	onClose() {
+		this.contentEl.empty();
+	}
+}
+
 class ChangelogModal extends Modal {
 	plugin: CloudMergeSync;
 
@@ -1852,10 +2048,13 @@ class ChangelogModal extends Modal {
 		const rem = this.plugin.latestRemote;
 
 		const head = el.createDiv({ cls: "cms-log-head" });
-		head.createDiv({ cls: "cms-log-title", text: "更新日志" });
-		head.createDiv({ cls: "cms-log-ver", text: "v" + cur });
+		const headText = head.createDiv({ cls: "cms-log-headtext" });
+		const headRow = headText.createDiv({ cls: "cms-log-headrow" });
+		headRow.createDiv({ cls: "cms-log-title", text: "更新日志" });
+		headRow.createDiv({ cls: "cms-log-ver", text: "v" + cur });
 
-		const meta = el.createDiv({ cls: "cms-log-meta" });
+		// 状态行放进头部，跟着标题一起固定，滚正文也不会消失
+		const meta = headText.createDiv({ cls: "cms-log-meta" });
 		if (rem.version) {
 			const newer = isNewerVersion(rem.version, cur);
 			meta.createSpan({ cls: "cms-log-chip" + (newer ? " is-new" : ""), text: newer ? `可更新至 v${rem.version}` : "已是最新" });
@@ -1864,6 +2063,13 @@ class ChangelogModal extends Modal {
 			meta.createSpan({ cls: "cms-log-chip", text: "未检查更新" });
 			meta.createSpan({ cls: "cms-log-hint", text: "可在设置页点“检查更新”" });
 		}
+
+		// 不用 Obsidian 自带的圆形关闭按钮：它在 iPad 上是个深色圆饼，压在标题行很突兀
+		const closeBtn = head.createEl("button", { cls: "cms-log-close" });
+		closeBtn.setAttribute?.("aria-label", "关闭");
+		closeBtn.innerHTML =
+			'<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>';
+		closeBtn.addEventListener("click", () => this.close());
 
 		const list = el.createDiv({ cls: "cms-log-list" });
 		const draw = (e: ChangelogEntry) => {
@@ -1888,13 +2094,33 @@ class ChangelogModal extends Modal {
 		const older = all.slice(3);
 		for (const e of head3) draw(e);
 		if (older.length) {
-			const more = el.createEl("button", { cls: "cms-log-more", text: `展开更早的 ${older.length} 个版本` });
+			const more = list.createEl("button", { cls: "cms-log-more", text: `展开更早的 ${older.length} 个版本` });
 			more.addEventListener("click", () => {
 				for (const e of older) draw(e);
 				more.remove();
 			});
 		}
-		el.scrollTop = 0;
+
+		// 自动更新入口，省得为了改这一项再跑回设置页
+		const foot = el.createDiv({ cls: "cms-log-foot" });
+		const autoDesc = () =>
+			this.plugin.updateMode() === "auto"
+				? "发现新版自动下载，重启 Obsidian 后生效"
+				: "发现新版只提示，不自动下载";
+		const autoSetting = new Setting(foot)
+			.setName("自动更新")
+			.setDesc(autoDesc())
+			.addToggle((t) =>
+				t.setValue(this.plugin.updateMode() === "auto").onChange(async (v) => {
+					this.plugin.settings.updateMode = v ? "auto" : "notify";
+					this.plugin.settings.autoUpdate = true;
+					await this.plugin.persist();
+					autoSetting.setDesc(autoDesc());
+				})
+			);
+		autoSetting.settingEl?.addClass?.("cms-log-foot-item");
+
+		list.scrollTop = 0;
 	}
 
 	onClose() {
