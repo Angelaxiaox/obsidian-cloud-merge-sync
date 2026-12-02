@@ -33,6 +33,16 @@ var import_obsidian = require("obsidian");
 // src/changelog.ts
 var CHANGELOG = [
   {
+    version: "0.6.3",
+    date: "2026-12-02",
+    items: [
+      "\u9996\u6B21\u540C\u6B65\u6539\u6210\u201C\u5148\u5C0F\u540E\u5927\u201D\uFF1A\u5C0F\u4E8E 256KB \u7684\u7B14\u8BB0\u5148\u62C9\uFF0C\u51E0\u5341 MB \u7684 PDF/\u56FE\u7247\u653E\u540E\u9762\u8865\uFF0C\u80FD\u66F4\u65E9\u5F00\u59CB\u8BB0\u7B14\u8BB0",
+      "\u5C0F\u6587\u4EF6 4 \u8DEF\u5E76\u53D1\u4E0B\u8F7D\uFF0C\u5927\u6587\u4EF6\u4ECD\u7136\u4E32\u884C\uFF0C\u907F\u514D\u62A2\u5E26\u5BBD",
+      "\u72B6\u6001\u680F\u548C\u540C\u6B65\u6D6E\u7A97\u663E\u793A\u201C\u540C\u6B65\u4E2D \xB7 \u5DF2\u5B8C\u6210 X / \u672A\u5B8C\u6210 Y \xB7 \u5DF2\u4F20/\u603B\u91CF\u201D",
+      "\u843D\u76D8\u6539\u6210\u4E32\u884C\u961F\u5217\uFF0C\u591A\u8DEF\u5E76\u53D1\u65F6 data.json \u4E0D\u4F1A\u4E92\u76F8\u8986\u76D6"
+    ]
+  },
+  {
     version: "0.6.2",
     date: "2026-12-02",
     items: [
@@ -151,7 +161,7 @@ function isNewerVersion(a, b) {
   }
   return false;
 }
-var CloudMergeSync = class extends import_obsidian.Plugin {
+var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
   constructor() {
     super(...arguments);
     __publicField(this, "settings", { ...DEFAULTS });
@@ -172,11 +182,16 @@ var CloudMergeSync = class extends import_obsidian.Plugin {
     __publicField(this, "lastTick", Date.now());
     /* --------------------------- 同步 --------------------------- */
     __publicField(this, "stats", { push: 0, pull: 0, del: 0, conflict: 0, moved: 0 });
+    /** 当前同步进度：阶段、已完成/总数、已完成字节/总字节 */
+    __publicField(this, "progress", { phase: "", done: 0, total: 0, bytesDone: 0, bytesTotal: 0 });
+    __publicField(this, "lastPaint", 0);
+    __publicField(this, "progressNotice", null);
     /* ---------------------- 断线自动续传 ---------------------- */
     __publicField(this, "retryTimer", null);
     __publicField(this, "failCount", 0);
     /* ------------------------ 自动热更新 ------------------------ */
     __publicField(this, "updateBusy", false);
+    __publicField(this, "persistChain", Promise.resolve());
   }
   async onload() {
     var _a, _b, _c, _d;
@@ -371,6 +386,33 @@ var CloudMergeSync = class extends import_obsidian.Plugin {
       return String((_a = res.text) != null ? _a : "");
     });
   }
+  fmtBytes(n) {
+    if (n >= 1048576) return (n / 1048576).toFixed(1) + "MB";
+    if (n >= 1024) return Math.round(n / 1024) + "KB";
+    return Math.max(0, Math.round(n)) + "B";
+  }
+  /** 「同步中 · 下载 已完成 1234 / 未完成 614 · 7.2MB/94.6MB」 */
+  progressText() {
+    const p = this.progress;
+    if (!p.phase) return "";
+    const label = p.phase === "push" ? "\u4E0A\u4F20" : "\u4E0B\u8F7D";
+    const left = Math.max(0, p.total - p.done);
+    return `\u540C\u6B65\u4E2D \xB7 ${label} \u5DF2\u5B8C\u6210 ${p.done} / \u672A\u5B8C\u6210 ${left} \xB7 ${this.fmtBytes(p.bytesDone)}/${this.fmtBytes(p.bytesTotal)}`;
+  }
+  /** 状态栏和手动同步的浮窗一起刷新，200ms 节流，避免刷屏拖慢同步 */
+  paint(force = false) {
+    var _a, _b, _c;
+    if (!this.progress.phase) return;
+    const now = Date.now();
+    if (!force && now - this.lastPaint < 200) return;
+    this.lastPaint = now;
+    const text = this.progressText();
+    this.setStatus("\u4E91\u540C\u6B65 \xB7 " + text);
+    try {
+      (_c = (_b = (_a = this.progressNotice) == null ? void 0 : _a.noticeEl) == null ? void 0 : _b.setText) == null ? void 0 : _c.call(_b, text);
+    } catch (e) {
+    }
+  }
   setStatus(text) {
     var _a;
     try {
@@ -390,8 +432,10 @@ var CloudMergeSync = class extends import_obsidian.Plugin {
     this.clearRetry();
     const token = ++this.runToken;
     this.stats = { push: 0, pull: 0, del: 0, conflict: 0, moved: 0 };
+    this.progress = { phase: "", done: 0, total: 0, bytesDone: 0, bytesTotal: 0 };
     this.setStatus("\u4E91\u540C\u6B65 \xB7 \u540C\u6B65\u4E2D\u2026");
     const notice = manual ? new import_obsidian.Notice("\u4E91\u540C\u6B65\u4E2D\u2026", 0) : null;
+    this.progressNotice = manual ? notice : null;
     try {
       if (this.settings.lastRev === 0) {
         await this.pullChanges();
@@ -406,6 +450,7 @@ var CloudMergeSync = class extends import_obsidian.Plugin {
       const s = this.stats;
       const msg = `\u4E0A\u4F20 ${s.push}\uFF5C\u4E0B\u8F7D ${s.pull}\uFF5C\u5220\u9664 ${s.del}` + (s.conflict ? `\uFF5C\u51B2\u7A81 ${s.conflict}` : "") + (s.moved ? `\uFF5C\u91CD\u547D\u540D ${s.moved}` : "");
       this.recordLog(true, msg);
+      this.progress = { phase: "", done: 0, total: 0, bytesDone: 0, bytesTotal: 0 };
       this.setStatus(
         s.conflict ? `\u4E91\u540C\u6B65 \xB7 \u51B2\u7A81 ${s.conflict}` : `\u4E91\u540C\u6B65 \xB7 ${(/* @__PURE__ */ new Date()).toLocaleTimeString().slice(0, 5)}`
       );
@@ -421,6 +466,7 @@ var CloudMergeSync = class extends import_obsidian.Plugin {
       } catch (e2) {
       }
       this.recordLog(false, msg);
+      this.progress = { phase: "", done: 0, total: 0, bytesDone: 0, bytesTotal: 0 };
       this.setStatus("\u4E91\u540C\u6B65 \xB7 \u5931\u8D25");
       const wait = this.nextRetryDelay(msg);
       if (wait > 0) {
@@ -430,6 +476,7 @@ var CloudMergeSync = class extends import_obsidian.Plugin {
       }
     } finally {
       if (token === this.runToken) this.syncing = false;
+      this.progressNotice = null;
       notice == null ? void 0 : notice.hide();
     }
   }
@@ -640,16 +687,34 @@ var CloudMergeSync = class extends import_obsidian.Plugin {
     this.files[f.path] = { hash: res.hash, mtime };
   }
   async pushChanges() {
+    var _a, _b;
     const token = this.runToken;
     const all = this.app.vault.getFiles();
     const seen = /* @__PURE__ */ new Set();
-    let done = 0;
+    const todo = [];
     for (const f of all) {
-      if (token !== this.runToken) throw new Error(SUPERSEDED);
       if (this.isExcluded(f.path)) continue;
       seen.add(f.path);
       const rec = this.files[f.path];
       if (rec && Math.abs(f.stat.mtime - rec.mtime) < 1) continue;
+      todo.push(f);
+    }
+    const deletes = Object.keys(this.files).filter((p) => !seen.has(p) && !this.isExcluded(p));
+    this.progress = {
+      phase: "push",
+      done: 0,
+      total: todo.length + deletes.length,
+      bytesDone: 0,
+      bytesTotal: todo.reduce((a, f) => {
+        var _a2, _b2;
+        return a + ((_b2 = (_a2 = f.stat) == null ? void 0 : _a2.size) != null ? _b2 : 0);
+      }, 0)
+    };
+    this.paint(true);
+    for (const f of todo) {
+      if (token !== this.runToken) throw new Error(SUPERSEDED);
+      const rec = this.files[f.path];
+      const size = (_b = (_a = f.stat) == null ? void 0 : _a.size) != null ? _b : 0;
       const buf = await this.app.vault.readBinary(f);
       const res = buf.byteLength >= BIG_THRESHOLD ? await this.uploadChunked(f, rec, buf) : await this.post("/v1/file", {
         vault: this.settings.vaultId,
@@ -660,10 +725,13 @@ var CloudMergeSync = class extends import_obsidian.Plugin {
         mtime: Math.round(f.stat.mtime)
       });
       await this.applyPushResult(f, res);
-      if (++done % 50 === 0) await this.persist();
+      this.progress.done++;
+      this.progress.bytesDone += size;
+      this.paint();
+      if (this.progress.done % 50 === 0) await this.persist();
     }
-    for (const p of Object.keys(this.files)) {
-      if (seen.has(p) || this.isExcluded(p)) continue;
+    for (const p of deletes) {
+      if (token !== this.runToken) throw new Error(SUPERSEDED);
       const rec = this.files[p];
       const res = await this.post("/v1/delete", {
         vault: this.settings.vaultId,
@@ -673,46 +741,95 @@ var CloudMergeSync = class extends import_obsidian.Plugin {
       });
       if (res.status === "conflict") {
         new import_obsidian.Notice(`\u300C${p}\u300D\u5728\u522B\u5904\u88AB\u4FEE\u6539\u8FC7\uFF0C\u672C\u6B21\u4E0D\u5220\u9664`, 8e3);
+        this.progress.done++;
+        this.paint();
         continue;
       }
       delete this.files[p];
       this.stats.del++;
+      this.progress.done++;
+      this.paint();
     }
   }
-  /* ---------- 下载：服务端为准 ---------- */
   async pullChanges() {
     const token = this.runToken;
     const q = `/v1/manifest?vault=${encodeURIComponent(this.settings.vaultId)}&since=${this.settings.lastRev}`;
     const man = await this.getJson(q);
-    let pulled = 0;
-    for (const e of man.entries) {
-      if (token !== this.runToken) throw new Error(SUPERSEDED);
-      if (this.isExcluded(e.path)) continue;
-      if (e.deleted) {
-        const af2 = this.app.vault.getAbstractFileByPath(e.path);
-        if (af2) {
-          await this.app.vault.trash(af2, true);
-          this.stats.del++;
-        }
-        delete this.files[e.path];
-        continue;
-      }
-      const rec = this.files[e.path];
-      if (rec && rec.hash === e.hash && this.app.vault.getAbstractFileByPath(e.path)) continue;
-      const af = this.app.vault.getAbstractFileByPath(e.path);
-      if (af && rec) {
-        const cur = await this.mtimeOf(e.path);
-        if (Math.abs(cur - rec.mtime) > 1) continue;
-      }
-      const buf = await this.getBin(
-        `/v1/blob?vault=${encodeURIComponent(this.settings.vaultId)}&hash=${e.hash}`
-      );
-      await this.writeBinary(e.path, buf);
-      this.files[e.path] = { hash: e.hash, mtime: await this.mtimeOf(e.path) };
-      this.stats.pull++;
-      if (++pulled % 50 === 0) await this.persist();
+    const entries = man.entries.filter((e) => !this.isExcluded(e.path));
+    const live = entries.filter((e) => !e.deleted);
+    this.progress = {
+      phase: "pull",
+      done: 0,
+      total: entries.length,
+      bytesDone: 0,
+      bytesTotal: live.reduce((a, e) => {
+        var _a;
+        return a + ((_a = e.size) != null ? _a : 0);
+      }, 0)
+    };
+    this.paint(true);
+    if (this.settings.lastRev === 0) {
+      const small = entries.filter((e) => {
+        var _a;
+        return !e.deleted && ((_a = e.size) != null ? _a : 0) <= _CloudMergeSync.SMALL_FILE;
+      });
+      const rest = entries.filter((e) => {
+        var _a;
+        return e.deleted || ((_a = e.size) != null ? _a : 0) > _CloudMergeSync.SMALL_FILE;
+      });
+      await this.pullBatch(small, 4);
+      await this.pullBatch(rest, 1);
+    } else {
+      await this.pullBatch(entries, 1);
     }
     this.settings.lastRev = man.rev;
+  }
+  /** 小批量并发拉取；大文件列表传 1，保持串行 */
+  async pullBatch(list, concurrency) {
+    const token = this.runToken;
+    let idx = 0;
+    let sincePersist = 0;
+    const worker = async () => {
+      var _a;
+      for (; ; ) {
+        if (token !== this.runToken) throw new Error(SUPERSEDED);
+        const i = idx++;
+        if (i >= list.length) return;
+        const e = list[i];
+        await this.pullOne(e);
+        this.progress.done++;
+        this.progress.bytesDone += (_a = e.size) != null ? _a : 0;
+        this.paint();
+        if (++sincePersist % 50 === 0) await this.persist();
+      }
+    };
+    const n = Math.max(1, Math.min(concurrency, list.length));
+    if (!list.length) return;
+    await Promise.all(Array.from({ length: n }, () => worker()));
+  }
+  async pullOne(e) {
+    if (e.deleted) {
+      const af2 = this.app.vault.getAbstractFileByPath(e.path);
+      if (af2) {
+        await this.app.vault.trash(af2, true);
+        this.stats.del++;
+      }
+      delete this.files[e.path];
+      return;
+    }
+    const rec = this.files[e.path];
+    if (rec && rec.hash === e.hash && this.app.vault.getAbstractFileByPath(e.path)) return;
+    const af = this.app.vault.getAbstractFileByPath(e.path);
+    if (af && rec) {
+      const cur = await this.mtimeOf(e.path);
+      if (Math.abs(cur - rec.mtime) > 1) return;
+    }
+    const buf = await this.getBin(
+      `/v1/blob?vault=${encodeURIComponent(this.settings.vaultId)}&hash=${e.hash}`
+    );
+    await this.writeBinary(e.path, buf);
+    this.files[e.path] = { hash: e.hash, mtime: await this.mtimeOf(e.path) };
+    this.stats.pull++;
   }
   async ensureFolder(path) {
     const parts = path.split("/").slice(0, -1);
@@ -738,7 +855,10 @@ var CloudMergeSync = class extends import_obsidian.Plugin {
     }
   }
   async persist() {
-    await this.saveData({ settings: this.settings, files: this.files, conflicts: this.conflicts });
+    const snapshot = { settings: this.settings, files: this.files, conflicts: this.conflicts };
+    const prev = this.persistChain.catch(() => void 0);
+    this.persistChain = prev.then(() => this.saveData(snapshot));
+    return this.persistChain;
   }
   /* ------------------------ 版本历史 ------------------------ */
   async showHistory(file) {
@@ -815,6 +935,10 @@ var CloudMergeSync = class extends import_obsidian.Plugin {
     }
   }
 };
+/* ---------- 下载：服务端为准 ---------- */
+/** 首次同步"先小后大"的分界线：小于这个的先拉，用户能马上开始看笔记 */
+__publicField(_CloudMergeSync, "SMALL_FILE", 256 * 1024);
+var CloudMergeSync = _CloudMergeSync;
 var HistoryModal = class extends import_obsidian.Modal {
   constructor(plugin, path, data) {
     super(plugin.app);
