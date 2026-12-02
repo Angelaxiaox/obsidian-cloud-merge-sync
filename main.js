@@ -33,14 +33,30 @@ var import_obsidian = require("obsidian");
 // src/changelog.ts
 var CHANGELOG = [
   {
+    version: "0.6.4",
+    date: "2026-12-02",
+    items: [
+      "\u66F4\u65B0\u65E5\u5FD7\u5F39\u7A97\u91CD\u505A\uFF1A\u4E00\u7248\u4E00\u5F20\u5361\u7247\uFF0C\u5F53\u524D\u7248\u672C\u9AD8\u4EAE\uFF0C\u80FD\u4E00\u773C\u770B\u6E05\u8FD9\u7248\u6539\u4E86\u4EC0\u4E48",
+      "\u9ED8\u8BA4\u53EA\u5217\u6700\u8FD1 3 \u4E2A\u7248\u672C\uFF0C\u66F4\u65E9\u7684\u70B9\u201C\u5C55\u5F00\u66F4\u65E9\u7684\u7248\u672C\u201D\uFF0C\u4E0D\u7528\u4E00\u8DEF\u6ED1\u5230\u5E95",
+      "\u9876\u90E8\u538B\u6210\u4E00\u884C\uFF1A\u5F53\u524D\u7248\u672C\u53F7\u3001\u662F\u5426\u5DF2\u662F\u6700\u65B0\u3001\u4E0A\u6B21\u68C0\u67E5\u65F6\u95F4",
+      "\u957F\u5217\u8868\u53EA\u5728\u5F39\u7A97\u5185\u90E8\u6EDA\u52A8\uFF0C\u6EDA\u5230\u5934\u4E5F\u4E0D\u4F1A\u628A\u6574\u4E2A\u754C\u9762\u5E26\u7740\u8DD1"
+    ],
+    fixes: [
+      "\u5F39\u7A97\u9876\u90E8\u7A7A\u51FA\u4E00\u5927\u5757\u3001\u6807\u9898\u88AB\u4E00\u6761\u9ED1\u5E26\u76D6\u4F4F",
+      "\u5185\u5BB9\u6EDA\u5230\u5E95\u88AB\u622A\u65AD\uFF0C\u6700\u540E\u4E00\u6761\u770B\u4E0D\u5230",
+      "\u7248\u672C\u53F7\u548C\u65E5\u671F\u6324\u6210\u4E00\u5768\uFF0C\u957F\u82F1\u6587\u5355\u8BCD\u88AB\u786C\u62C6\u6210\u4E24\u884C",
+      "\u624B\u673A\u7AEF\u5173\u95ED\u6309\u94AE\u538B\u5728\u6807\u9898\u4E0A"
+    ]
+  },
+  {
     version: "0.6.3",
     date: "2026-12-02",
     items: [
-      "\u9996\u6B21\u540C\u6B65\u6539\u6210\u201C\u5148\u5C0F\u540E\u5927\u201D\uFF1A\u5C0F\u4E8E 256KB \u7684\u7B14\u8BB0\u5148\u62C9\uFF0C\u51E0\u5341 MB \u7684 PDF/\u56FE\u7247\u653E\u540E\u9762\u8865\uFF0C\u80FD\u66F4\u65E9\u5F00\u59CB\u8BB0\u7B14\u8BB0",
-      "\u5C0F\u6587\u4EF6 4 \u8DEF\u5E76\u53D1\u4E0B\u8F7D\uFF0C\u5927\u6587\u4EF6\u4ECD\u7136\u4E32\u884C\uFF0C\u907F\u514D\u62A2\u5E26\u5BBD",
-      "\u72B6\u6001\u680F\u548C\u540C\u6B65\u6D6E\u7A97\u663E\u793A\u201C\u540C\u6B65\u4E2D \xB7 \u5DF2\u5B8C\u6210 X / \u672A\u5B8C\u6210 Y \xB7 \u5DF2\u4F20/\u603B\u91CF\u201D",
-      "\u843D\u76D8\u6539\u6210\u4E32\u884C\u961F\u5217\uFF0C\u591A\u8DEF\u5E76\u53D1\u65F6 data.json \u4E0D\u4F1A\u4E92\u76F8\u8986\u76D6"
-    ]
+      "\u9996\u6B21\u540C\u6B65\u6539\u6210\u201C\u5148\u5C0F\u540E\u5927\u201D\uFF1A\u5C0F\u4E8E 256KB \u7684\u7B14\u8BB0\u5148\u62C9\uFF0C\u51E0\u5341 MB \u7684 PDF\u3001\u56FE\u7247\u653E\u540E\u9762\u8865\uFF0C\u80FD\u66F4\u65E9\u5F00\u59CB\u8BB0\u7B14\u8BB0",
+      "\u5C0F\u6587\u4EF6 4 \u8DEF\u5E76\u53D1\u4E0B\u8F7D\uFF0C\u5927\u6587\u4EF6\u4ECD\u7136\u4E32\u884C\uFF0C\u907F\u514D\u4E92\u76F8\u62A2\u5E26\u5BBD",
+      "\u72B6\u6001\u680F\u548C\u540C\u6B65\u6D6E\u7A97\u663E\u793A\u201C\u540C\u6B65\u4E2D \xB7 \u5DF2\u5B8C\u6210 X / \u672A\u5B8C\u6210 Y \xB7 \u5DF2\u4F20 / \u603B\u91CF\u201D"
+    ],
+    fixes: ["\u591A\u8DEF\u5E76\u53D1\u843D\u76D8\u65F6 data.json \u53EF\u80FD\u4E92\u76F8\u8986\u76D6\uFF0C\u6539\u6210\u4E32\u884C\u961F\u5217\u5199\u5165"]
   },
   {
     version: "0.6.2",
@@ -48,20 +64,19 @@ var CHANGELOG = [
     items: [
       "\u7248\u672C\u4FE1\u606F\u632A\u5230\u8BBE\u7F6E\u9875\u6700\u5E95\u90E8\uFF0C\u8DDF\u5176\u4ED6\u63D2\u4EF6\u7684\u4E60\u60EF\u4E00\u81F4",
       "\u201C\u7ACB\u5373\u540C\u6B65\u201D\u6539\u6210\u6807\u51C6\u8BBE\u7F6E\u6761\u76EE\uFF0C\u4E0D\u518D\u662F\u5B64\u96F6\u96F6\u4E00\u4E2A\u901A\u680F\u6309\u94AE",
-      "\u66F4\u65B0\u65E5\u5FD7\u5F39\u7A97\uFF1A\u6807\u9898\u56FA\u5B9A\u5728\u9876\u90E8\uFF0C\u6B63\u6587\u533A\u57DF\u5185\u90E8\u6EDA\u52A8\uFF0C\u957F\u5217\u8868\u4E0D\u518D\u6574\u9875\u8DD1\u98DE",
-      "\u7A84\u5C4F\u4E0B\u6807\u9898\u81EA\u52A8\u907F\u5F00\u53F3\u4E0A\u89D2\u5173\u95ED\u6309\u94AE"
-    ]
+      "\u66F4\u65B0\u65E5\u5FD7\u5F39\u7A97\uFF1A\u6807\u9898\u56FA\u5B9A\u5728\u9876\u90E8\uFF0C\u6B63\u6587\u533A\u57DF\u5185\u90E8\u6EDA\u52A8"
+    ],
+    fixes: ["\u7A84\u5C4F\u4E0B\u6807\u9898\u88AB\u53F3\u4E0A\u89D2\u5173\u95ED\u6309\u94AE\u6321\u4F4F", "\u957F\u5217\u8868\u6574\u9875\u6EDA\u52A8\u3001\u6807\u9898\u8DDF\u7740\u8DD1\u98DE"]
   },
   {
     version: "0.6.1",
     date: "2026-12-02",
     items: [
-      "\u8BBE\u7F6E\u9875\u9876\u90E8\u663E\u793A\u5F53\u524D\u7248\u672C\u4E0E\u670D\u52A1\u5668\u6700\u65B0\u7248\u672C\uFF0C\u53EF\u4E00\u952E\u68C0\u67E5\u66F4\u65B0",
+      "\u8BBE\u7F6E\u9875\u663E\u793A\u5F53\u524D\u7248\u672C\u4E0E\u670D\u52A1\u5668\u6700\u65B0\u7248\u672C\uFF0C\u53EF\u4E00\u952E\u68C0\u67E5\u66F4\u65B0",
       "\u65B0\u589E\u201C\u66F4\u65B0\u65E5\u5FD7\u201D\u9762\u677F\uFF0C\u6309\u7248\u672C\u5217\u51FA\u6BCF\u7248\u6539\u4E86\u4EC0\u4E48",
-      "\u81EA\u52A8\u66F4\u65B0\u65F6\uFF0C\u63D0\u793A\u91CC\u76F4\u63A5\u5199\u660E\u8FD9\u6B21\u66F4\u65B0\u5E26\u6765\u7684\u53D8\u5316",
-      "\u4FEE\u6B63\uFF1A\u6B63\u5728\u540C\u6B65\u65F6\u4E0D\u518D\u91CD\u8F7D\u63D2\u4EF6\uFF0C\u907F\u514D\u6253\u65AD\u4F20\u8F93",
-      "\u624B\u673A\u7AEF\u6392\u7248\uFF1A\u8BBE\u7F6E\u9875\u7559\u51FA\u8FB9\u8DDD\u3001\u6309\u94AE\u4E0D\u518D\u9876\u6EE1\uFF0C\u5F39\u7A97\u9650\u5236\u5BBD\u5EA6\u5E76\u907F\u5F00\u9876\u90E8\u72B6\u6001\u680F"
-    ]
+      "\u81EA\u52A8\u66F4\u65B0\u65F6\uFF0C\u63D0\u793A\u91CC\u76F4\u63A5\u5199\u660E\u8FD9\u6B21\u66F4\u65B0\u5E26\u6765\u7684\u53D8\u5316"
+    ],
+    fixes: ["\u6B63\u5728\u540C\u6B65\u65F6\u91CD\u8F7D\u63D2\u4EF6\u4F1A\u6253\u65AD\u4F20\u8F93", "\u624B\u673A\u7AEF\u8BBE\u7F6E\u9875\u8D34\u8FB9\u3001\u6309\u94AE\u9876\u6EE1\u5C4F\u5E55"]
   },
   {
     version: "0.6.0",
@@ -69,14 +84,14 @@ var CHANGELOG = [
     items: [
       "\u65AD\u7EBF\u81EA\u52A8\u7EED\u4F20\uFF1A\u8BF7\u6C42\u5E26\u8D85\u65F6\uFF0C\u5931\u8D25\u6309 3\u219230 \u79D2\u6307\u6570\u9000\u907F\u91CD\u8BD5\uFF0C\u6700\u591A 8 \u6B21",
       "\u56DE\u524D\u53F0\u81EA\u6108\uFF1A\u8BC6\u522B iOS \u6302\u8D77\u5BFC\u81F4\u7684\u201C\u5047\u6B7B\u201D\uFF0C\u5207\u56DE\u6765\u81EA\u52A8\u63A5\u7740\u4F20",
-      "\u6BCF\u5B8C\u6210 50 \u4E2A\u6587\u4EF6\u843D\u4E00\u6B21\u76D8\uFF0C\u4E2D\u65AD\u540E\u4E0D\u4ECE\u5934\u518D\u6765",
       "\u63D2\u4EF6\u70ED\u66F4\u65B0\uFF1A\u4ECE\u81EA\u5EFA\u670D\u52A1\u5668\u62C9\u65B0\u7248\u5E76\u81EA\u52A8\u91CD\u8F7D\uFF0C\u4E0D\u518D\u4F9D\u8D56 GitHub"
-    ]
+    ],
+    fixes: ["\u540C\u6B65\u4E2D\u65AD\u540E\u4ECE\u5934\u518D\u6765\uFF0C\u6D6A\u8D39\u65F6\u95F4\u4E0E\u6D41\u91CF"]
   },
   {
     version: "0.5.1",
     date: "2026-12-02",
-    items: ["\u540C\u6B65\u8FC7\u7A0B\u4E2D\u6BCF 50 \u4E2A\u6587\u4EF6\u843D\u76D8\u4E00\u6B21\uFF0C\u5173\u7A97\u53E3\u6216\u5D29\u6E83\u4E0D\u4E22\u8FDB\u5EA6"]
+    items: ["\u540C\u6B65\u8FC7\u7A0B\u4E2D\u6BCF 50 \u4E2A\u6587\u4EF6\u843D\u4E00\u6B21\u76D8\uFF0C\u5173\u7A97\u53E3\u6216\u5D29\u6E83\u4E0D\u4E22\u8FDB\u5EA6"]
   },
   {
     version: "0.5.0",
@@ -84,7 +99,7 @@ var CHANGELOG = [
     items: [
       "\u8BBE\u5907\u4EE4\u724C\uFF1A\u6BCF\u53F0\u8BBE\u5907\u72EC\u7ACB\u4EE4\u724C\uFF0C\u53EF\u968F\u65F6\u540A\u9500",
       "\u51B2\u7A81\u5E76\u6392\u5BF9\u6BD4\uFF1A\u5DE6\u53F3\u4E24\u680F\u9010\u884C\u5BF9\u9F50\uFF0C\u53EF\u9009\u62E9\u6574\u4EFD\u91C7\u7528\u54EA\u4E00\u8FB9",
-      "\u9009\u62E9\u6027\u540C\u6B65\uFF1A\u6309\u76EE\u5F55/\u6587\u4EF6\u6392\u9664\uFF0C\u968F\u65F6\u6062\u590D",
+      "\u9009\u62E9\u6027\u540C\u6B65\uFF1A\u6309\u76EE\u5F55 / \u6587\u4EF6\u6392\u9664\uFF0C\u968F\u65F6\u6062\u590D",
       "\u5927\u6587\u4EF6\u5206\u5757\u4E0A\u4F20\uFF0C\u652F\u6301\u65AD\u70B9\u7EED\u4F20"
     ]
   },
@@ -96,12 +111,13 @@ var CHANGELOG = [
   {
     version: "0.3.0",
     date: "2026-12-01",
-    items: ["\u51B2\u7A81\u526F\u672C\u547D\u540D\u89C4\u8303\u5316\uFF0C\u51B2\u7A81\u8BB0\u5F55\u6301\u4E45\u5316\uFF0C\u53EF\u5728\u547D\u4EE4\u9762\u677F\u96C6\u4E2D\u5904\u7406"]
+    items: ["\u51B2\u7A81\u526F\u672C\u547D\u540D\u89C4\u8303\u5316\uFF0C\u51B2\u7A81\u8BB0\u5F55\u6301\u4E45\u5316\uFF0C\u53EF\u5728\u547D\u4EE4\u9762\u677F\u96C6\u4E2D\u5904\u7406"],
+    fixes: ["\u51B2\u7A81\u6587\u4EF6\u8D8A\u6512\u8D8A\u591A\u3001\u540D\u5B57\u5404\u4E0D\u76F8\u540C\uFF0C\u4E8B\u540E\u627E\u4E0D\u5230"]
   },
   {
     version: "0.2.0",
     date: "2026-12-01",
-    items: ["\u670D\u52A1\u7AEF\u4E09\u65B9\u5408\u5E76\uFF08git merge-file --diff3\uFF09\uFF0C\u4E24\u8FB9\u6539\u4E0D\u540C\u6BB5\u843D\u81EA\u52A8\u5408\u5E76"]
+    items: ["\u670D\u52A1\u7AEF\u4E09\u65B9\u5408\u5E76\uFF1A\u4E24\u8FB9\u6539\u7684\u662F\u4E0D\u540C\u6BB5\u843D\u5C31\u81EA\u52A8\u5408\uFF0C\u4E0D\u6253\u6270\u4F60"]
   },
   {
     version: "0.1.1",
@@ -111,7 +127,7 @@ var CHANGELOG = [
   {
     version: "0.1.0",
     date: "2026-12-01",
-    items: ["\u6700\u5C0F\u53EF\u7528\uFF1Amanifest \u589E\u91CF\u6E05\u5355 + \u6309\u54C8\u5E0C\u53BB\u91CD\u7684 blob \u5B58\u50A8 + \u57FA\u7840\u63A8\u9001/\u62C9\u53D6"]
+    items: ["\u6700\u5C0F\u53EF\u7528\uFF1A\u589E\u91CF\u6E05\u5355 + \u6309\u54C8\u5E0C\u53BB\u91CD\u7684\u6587\u4EF6\u5B58\u50A8 + \u57FA\u7840\u63A8\u9001 / \u62C9\u53D6"]
   }
 ];
 
@@ -1532,38 +1548,54 @@ var ChangelogModal = class extends import_obsidian.Modal {
     this.plugin = plugin;
   }
   async onOpen() {
-    var _a, _b;
+    var _a, _b, _c, _d;
     (_b = (_a = this.modalEl) == null ? void 0 : _a.addClass) == null ? void 0 : _b.call(_a, "cms-modal");
+    (_d = (_c = this.modalEl) == null ? void 0 : _c.addClass) == null ? void 0 : _d.call(_c, "cms-modal-log");
     const el = this.contentEl;
     el.empty();
-    el.createEl("h3", { text: "\u66F4\u65B0\u65E5\u5FD7" });
+    el.addClass("cms-log");
     const cur = this.plugin.manifest.version;
     const rem = this.plugin.latestRemote;
-    const head = el.createDiv();
-    head.setText(
-      `\u5F53\u524D\u7248\u672C v${cur}` + (rem.version ? `\uFF5C\u670D\u52A1\u5668\u6700\u65B0 v${rem.version}` : "\uFF5C\u8FD8\u6CA1\u68C0\u67E5\u8FC7\u670D\u52A1\u5668\u7248\u672C") + (rem.checkedAt ? `\uFF08${new Date(rem.checkedAt).toLocaleString()} \u68C0\u67E5\uFF09` : "")
-    );
-    head.style.opacity = "0.75";
-    head.style.margin = "2px 0 16px";
-    const list = el.createDiv();
-    list.style.maxHeight = "60vh";
-    list.style.overflowY = "auto";
-    list.style.paddingRight = "6px";
-    for (const e of this.plugin.changelogEntries()) {
-      const box = list.createDiv();
-      box.style.marginBottom = "16px";
-      box.style.paddingLeft = "12px";
-      box.style.borderLeft = "2px solid var(--background-modifier-border)";
-      const title = box.createEl("div");
-      title.style.fontWeight = "600";
-      title.setText(`${e.version}${e.date ? "  " + e.date : ""}${e.version === cur ? "\u3000\uFF08\u5F53\u524D\u7248\u672C\uFF09" : ""}`);
-      if (isNewerVersion(e.version, cur)) title.style.color = "var(--text-accent)";
-      const ul = box.createEl("ul");
-      ul.style.margin = "6px 0 0";
-      ul.style.paddingLeft = "20px";
-      for (const it of e.items) {
-        ul.createEl("li", { text: it });
+    const head = el.createDiv({ cls: "cms-log-head" });
+    head.createDiv({ cls: "cms-log-title", text: "\u66F4\u65B0\u65E5\u5FD7" });
+    head.createDiv({ cls: "cms-log-ver", text: "v" + cur });
+    const meta = el.createDiv({ cls: "cms-log-meta" });
+    if (rem.version) {
+      const newer = isNewerVersion(rem.version, cur);
+      meta.createSpan({ cls: "cms-log-chip" + (newer ? " is-new" : ""), text: newer ? `\u53EF\u66F4\u65B0\u81F3 v${rem.version}` : "\u5DF2\u662F\u6700\u65B0" });
+      if (rem.checkedAt) meta.createSpan({ cls: "cms-log-hint", text: new Date(rem.checkedAt).toLocaleString() + " \u68C0\u67E5" });
+    } else {
+      meta.createSpan({ cls: "cms-log-chip", text: "\u672A\u68C0\u67E5\u66F4\u65B0" });
+      meta.createSpan({ cls: "cms-log-hint", text: "\u53EF\u5728\u8BBE\u7F6E\u9875\u70B9\u201C\u68C0\u67E5\u66F4\u65B0\u201D" });
+    }
+    const list = el.createDiv({ cls: "cms-log-list" });
+    const draw = (e) => {
+      var _a2;
+      const box = list.createEl("section", { cls: "cms-log-entry" });
+      if (e.version === cur) box.addClass("is-current");
+      const h = box.createDiv({ cls: "cms-log-entry-head" });
+      h.createSpan({ cls: "cms-log-tag", text: "v" + e.version });
+      if (e.date) h.createSpan({ cls: "cms-log-date", text: e.date });
+      if (e.version === cur) h.createSpan({ cls: "cms-log-badge", text: "\u5F53\u524D" });
+      else if (isNewerVersion(e.version, cur)) h.createSpan({ cls: "cms-log-badge is-new", text: "\u65B0\u7248" });
+      const ul = box.createEl("ul", { cls: "cms-log-items" });
+      for (const it of e.items) ul.createEl("li", { text: it });
+      if ((_a2 = e.fixes) == null ? void 0 : _a2.length) {
+        box.createDiv({ cls: "cms-log-sub", text: "\u4FEE\u590D" });
+        const fu = box.createEl("ul", { cls: "cms-log-items is-fix" });
+        for (const it of e.fixes) fu.createEl("li", { text: it });
       }
+    };
+    const all = this.plugin.changelogEntries();
+    const head3 = all.slice(0, 3);
+    const older = all.slice(3);
+    for (const e of head3) draw(e);
+    if (older.length) {
+      const more = el.createEl("button", { cls: "cms-log-more", text: `\u5C55\u5F00\u66F4\u65E9\u7684 ${older.length} \u4E2A\u7248\u672C` });
+      more.addEventListener("click", () => {
+        for (const e of older) draw(e);
+        more.remove();
+      });
     }
     el.scrollTop = 0;
   }
