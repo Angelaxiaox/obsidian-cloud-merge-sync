@@ -445,6 +445,7 @@ export default class CloudMergeSync extends Plugin {
 	private async pushChanges(): Promise<void> {
 		const all: TFile[] = this.app.vault.getFiles();
 		const seen = new Set<string>();
+		let done = 0;
 
 		for (const f of all) {
 			if (this.isExcluded(f.path)) continue;
@@ -466,6 +467,8 @@ export default class CloudMergeSync extends Plugin {
 					  });
 
 			await this.applyPushResult(f, res);
+			// 每 50 个落一次盘：中途关窗口/崩溃，下次不用从头再传
+			if (++done % 50 === 0) await this.persist();
 		}
 
 		// 本地删掉的
@@ -493,6 +496,7 @@ export default class CloudMergeSync extends Plugin {
 	private async pullChanges(): Promise<void> {
 		const q = `/v1/manifest?vault=${encodeURIComponent(this.settings.vaultId)}&since=${this.settings.lastRev}`;
 		const man = await this.getJson(q);
+		let pulled = 0;
 
 		for (const e of man.entries as any[]) {
 			if (this.isExcluded(e.path)) continue; // 排除的不拉，也不因为服务端删除而删本地
@@ -523,6 +527,8 @@ export default class CloudMergeSync extends Plugin {
 			await this.writeBinary(e.path, buf);
 			this.files[e.path] = { hash: e.hash, mtime: await this.mtimeOf(e.path) };
 			this.stats.pull++;
+			// 每 50 个落一次盘，断了下次接着下
+			if (++pulled % 50 === 0) await this.persist();
 		}
 
 		this.settings.lastRev = man.rev;
