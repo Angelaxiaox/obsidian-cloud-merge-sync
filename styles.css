@@ -1,4 +1,4 @@
-/* Cloud Merge Sync —— 窄屏适配：设置页留白、弹窗别撑太宽、标题不被状态栏压住 */
+/* Cloud Merge Sync —— 窄屏适配：设置页留白、弹窗不撑太宽、标题不被状态栏或关闭按钮压住 */
 
 .cms-settings .setting-item { padding: 12px 14px; border-radius: 10px; }
 .cms-settings .setting-item-control { flex-wrap: wrap; gap: 8px; }
@@ -6,42 +6,194 @@
 .cms-settings .cms-add-row { padding: 6px 14px 14px; }
 .cms-settings .cms-add-row input { min-width: 0; }
 
-.cms-modal { max-width: min(760px, 92vw) !important; }
-.cms-modal.mod-conflict-compare { max-width: min(1100px, 92vw) !important; }
-body.is-mobile .cms-modal { max-width: 100vw !important; }
+/* ---------- 弹窗外壳 ---------- */
 
+.cms-modal { max-width: min(720px, 92vw) !important; }
+.cms-modal.mod-conflict-compare { max-width: min(1100px, 92vw) !important; }
+body.is-mobile .cms-modal { max-width: calc(100vw - 10px) !important; }
+
+/* 顶部安全区由 Obsidian 自己让，这里只留常规间距，避免叠加出大片空白 */
 .cms-modal .modal-content {
-	padding-top: max(16px, env(safe-area-inset-top));
-	padding-left: 18px;
-	padding-right: 18px;
-	padding-bottom: max(16px, env(safe-area-inset-bottom));
+	padding: 14px 18px max(16px, env(safe-area-inset-bottom));
 	overflow-x: hidden;
+	overflow-wrap: anywhere;
 }
 
 .cms-modal h3 {
-	position: sticky;
-	top: 0;
-	z-index: 2;
-	margin: 0 0 10px;
-	padding: 6px 0 10px;
+	margin: 0 0 12px;
+	padding-right: 44px;
 	font-size: 1.05em;
+	font-weight: 650;
 	line-height: 1.4;
-	word-break: break-all;
-	background: var(--background-primary);
 }
 
-.cms-modal ul { padding-left: 20px; }
-.cms-modal li { margin-bottom: 4px; line-height: 1.5; }
+.cms-modal ul { padding-left: 18px; }
+.cms-modal li { margin-bottom: 5px; line-height: 1.55; }
 
 body.is-mobile .cms-modal .modal-content {
-	padding-top: calc(10px + env(safe-area-inset-top));
-	padding-left: 16px;
-	padding-right: 16px;
+	padding: 10px 16px max(16px, env(safe-area-inset-bottom));
 }
+
+/* ---------- 更新日志 ---------- */
+
+.cms-log-head {
+	position: sticky;
+	top: 0;
+	z-index: 3;
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	margin: 0 -18px;
+	padding: 9px 18px 10px;
+	background: var(--modal-background, var(--background-primary));
+	border-bottom: 1px solid var(--background-modifier-border);
+	box-shadow: 0 8px 12px -10px rgba(0, 0, 0, 0.55);
+}
+
+.cms-log-title {
+	flex: 1 1 auto;
+	min-width: 0;
+	font-size: 1.04em;
+	font-weight: 650;
+	letter-spacing: 0.01em;
+}
+
+.cms-log-ver {
+	flex: 0 0 auto;
+	padding: 1px 9px;
+	border-radius: 999px;
+	background: var(--background-secondary);
+	color: var(--text-muted);
+	font-size: 0.72em;
+	font-weight: 600;
+	font-variant-numeric: tabular-nums;
+}
+
+.cms-log-meta {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px 8px;
+	padding: 11px 0 12px;
+}
+
+.cms-log-chip {
+	padding: 2px 9px;
+	border-radius: 999px;
+	background: var(--background-modifier-hover);
+	color: var(--text-muted);
+	font-size: 0.76em;
+	font-weight: 600;
+	line-height: 1.6;
+}
+
+.cms-log-chip.is-new {
+	background: var(--interactive-accent);
+	color: var(--text-on-accent);
+}
+
+.cms-log-hint {
+	color: var(--text-faint);
+	font-size: 0.76em;
+	font-variant-numeric: tabular-nums;
+}
+
+.cms-log-list { display: flex; flex-direction: column; gap: 10px; }
+
+.cms-log-entry {
+	padding: 12px 14px 13px;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: 12px;
+	background: var(--background-secondary);
+}
+
+.cms-log-entry.is-current {
+	border-color: var(--interactive-accent);
+	box-shadow: 0 0 0 1px var(--interactive-accent);
+}
+
+.cms-log-entry-head {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	gap: 4px 8px;
+}
+
+.cms-log-tag {
+	font-size: 0.95em;
+	font-weight: 650;
+	font-variant-numeric: tabular-nums;
+}
+
+.cms-log-date {
+	color: var(--text-faint);
+	font-size: 0.76em;
+	font-variant-numeric: tabular-nums;
+}
+
+.cms-log-badge {
+	padding: 0 7px;
+	border-radius: 999px;
+	background: var(--interactive-accent);
+	color: var(--text-on-accent);
+	font-size: 0.68em;
+	font-weight: 600;
+	line-height: 1.7;
+}
+
+.cms-log-badge.is-new { background: var(--color-green, #3aa55d); color: #fff; }
+
+.cms-log-items {
+	margin: 7px 0 0;
+	padding-left: 17px;
+}
+
+.cms-log-items li {
+	margin: 0 0 6px;
+	color: var(--text-normal);
+	font-size: 0.9em;
+	line-height: 1.55;
+}
+
+.cms-log-items li::marker { color: var(--text-faint); }
+.cms-log-items li:last-child { margin-bottom: 0; }
+
+.cms-log-sub {
+	margin: 10px 0 0;
+	color: var(--text-faint);
+	font-size: 0.72em;
+	font-weight: 650;
+	letter-spacing: 0.08em;
+}
+
+.cms-log-items.is-fix { margin-top: 4px; }
+.cms-log-items.is-fix li::marker { color: var(--color-green, #3aa55d); }
+
+.cms-log-more {
+	width: 100%;
+	margin: 8px 0 2px;
+	padding: 10px 0;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: 10px;
+	background: var(--background-secondary);
+	color: var(--text-muted);
+	font-size: 0.85em;
+	box-shadow: none;
+}
+
+.cms-log-more:hover { background: var(--background-modifier-hover); color: var(--text-normal); }
+
+body.is-mobile .cms-log-head { margin: 0 -16px; padding: 7px 16px 9px; padding-right: 58px; }
+body.is-mobile .cms-log-entry { padding: 11px 12px 12px; }
+body.is-mobile .cms-log-items li { font-size: 0.93em; }
+
+/* 头部自带内边距，内容区不再留顶距，否则滚动时文字会从吸顶栏上方漏出一条 */
+body.is-mobile .cms-modal .modal-content.cms-log,
+.cms-modal .modal-content.cms-log { padding-top: 0; }
 
 @media (max-width: 600px) {
 	.cms-settings .setting-item-name { font-size: 0.98em; }
 	.cms-settings .setting-item-description { font-size: 0.86em; line-height: 1.45; }
 	.cms-settings button { min-height: 34px; }
-	.cms-modal h3 { font-size: 1em; padding-right: 40px; }
+	.cms-modal h3 { font-size: 1em; padding-right: 48px; }
 }
