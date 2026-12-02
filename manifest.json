@@ -4,6 +4,6 @@
   "version": "0.1.0",
   "minAppVersion": "1.4.0",
   "description": "服务端权威同步：客户端只上传改动，合并与冲突裁决全部在云端完成。",
-  "author": "you",
+  "author": "Angelaxiaox",
   "isDesktopOnly": false
 }
