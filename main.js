@@ -33,6 +33,16 @@ var import_obsidian = require("obsidian");
 // src/changelog.ts
 var CHANGELOG = [
   {
+    version: "0.6.2",
+    date: "2026-12-02",
+    items: [
+      "\u7248\u672C\u4FE1\u606F\u632A\u5230\u8BBE\u7F6E\u9875\u6700\u5E95\u90E8\uFF0C\u8DDF\u5176\u4ED6\u63D2\u4EF6\u7684\u4E60\u60EF\u4E00\u81F4",
+      "\u201C\u7ACB\u5373\u540C\u6B65\u201D\u6539\u6210\u6807\u51C6\u8BBE\u7F6E\u6761\u76EE\uFF0C\u4E0D\u518D\u662F\u5B64\u96F6\u96F6\u4E00\u4E2A\u901A\u680F\u6309\u94AE",
+      "\u66F4\u65B0\u65E5\u5FD7\u5F39\u7A97\uFF1A\u6807\u9898\u56FA\u5B9A\u5728\u9876\u90E8\uFF0C\u6B63\u6587\u533A\u57DF\u5185\u90E8\u6EDA\u52A8\uFF0C\u957F\u5217\u8868\u4E0D\u518D\u6574\u9875\u8DD1\u98DE",
+      "\u7A84\u5C4F\u4E0B\u6807\u9898\u81EA\u52A8\u907F\u5F00\u53F3\u4E0A\u89D2\u5173\u95ED\u6309\u94AE"
+    ]
+  },
+  {
     version: "0.6.1",
     date: "2026-12-02",
     items: [
@@ -1261,17 +1271,6 @@ var SyncSettingTab = class extends import_obsidian.PluginSettingTab {
     const { containerEl } = this;
     containerEl.empty();
     containerEl.addClass("cms-settings");
-    const cur = this.plugin.manifest.version;
-    const rem = this.plugin.latestRemote;
-    new import_obsidian.Setting(containerEl).setName(`\u7248\u672C v${cur}`).setDesc(
-      rem.version ? `\u670D\u52A1\u5668\u6700\u65B0 v${rem.version}` + (rem.checkedAt ? `\uFF08${new Date(rem.checkedAt).toLocaleTimeString()} \u68C0\u67E5\uFF09` : "") + (isNewerVersion(rem.version, cur) ? "\uFF0C\u6709\u65B0\u7248\u672C\u53EF\u4EE5\u66F4\u65B0" : "\uFF0C\u5DF2\u662F\u6700\u65B0") : "\u8FD8\u6CA1\u68C0\u67E5\u8FC7\u670D\u52A1\u5668\u7248\u672C"
-    ).addButton(
-      (b) => b.setButtonText("\u68C0\u67E5\u66F4\u65B0").onClick(async () => {
-        b.setButtonText("\u68C0\u67E5\u4E2D\u2026");
-        await this.plugin.checkUpdate(false);
-        this.display();
-      })
-    ).addButton((b) => b.setButtonText("\u66F4\u65B0\u65E5\u5FD7").onClick(() => new ChangelogModal(this.plugin).open()));
     new import_obsidian.Setting(containerEl).setName("\u4E00\u952E\u914D\u5BF9").setDesc("\u7C98\u8D34\u670D\u52A1\u5668\u7ED9\u7684\u914D\u5BF9\u4E32\uFF0C\u683C\u5F0F \u5730\u5740#\u4EE4\u724C\u3002\u7C98\u5B8C\u81EA\u52A8\u586B\u597D\u4E0B\u9762\u4E24\u9879").addText(
       (t) => t.setPlaceholder("http://47.111.150.105/obsync#\u4EE4\u724C").onChange(async (v) => {
         const s = v.trim();
@@ -1388,9 +1387,18 @@ var SyncSettingTab = class extends import_obsidian.PluginSettingTab {
         b.setButtonText(msg === "\u8FDE\u63A5\u6B63\u5E38" ? "\u6B63\u5E38" : "\u91CD\u8BD5");
       })
     );
-    new import_obsidian.Setting(containerEl).addButton(
-      (b) => b.setButtonText("\u7ACB\u5373\u540C\u6B65\u4E00\u6B21").onClick(() => this.plugin.sync(true))
-    );
+    new import_obsidian.Setting(containerEl).setName("\u624B\u52A8\u540C\u6B65").setDesc("\u7ACB\u5373\u6267\u884C\u4E00\u6B21\uFF1A\u5148\u63A8\u672C\u5730\u6539\u52A8\uFF0C\u518D\u62C9\u670D\u52A1\u7AEF\u6539\u52A8").addButton((b) => b.setButtonText("\u7ACB\u5373\u540C\u6B65").setCta().onClick(() => this.plugin.sync(true)));
+    const cur = this.plugin.manifest.version;
+    const rem = this.plugin.latestRemote;
+    new import_obsidian.Setting(containerEl).setName(`\u7248\u672C v${cur}`).setDesc(
+      rem.version ? `\u670D\u52A1\u5668\u6700\u65B0 v${rem.version}` + (rem.checkedAt ? `\uFF08${new Date(rem.checkedAt).toLocaleTimeString()} \u68C0\u67E5\uFF09` : "") + (isNewerVersion(rem.version, cur) ? "\uFF0C\u6709\u65B0\u7248\u672C\u53EF\u4EE5\u66F4\u65B0" : "\uFF0C\u5DF2\u662F\u6700\u65B0") : "\u8FD8\u6CA1\u68C0\u67E5\u8FC7\u670D\u52A1\u5668\u7248\u672C"
+    ).addButton(
+      (b) => b.setButtonText("\u68C0\u67E5\u66F4\u65B0").onClick(async () => {
+        b.setButtonText("\u68C0\u67E5\u4E2D\u2026");
+        await this.plugin.checkUpdate(false);
+        this.display();
+      })
+    ).addButton((b) => b.setButtonText("\u66F4\u65B0\u65E5\u5FD7").onClick(() => new ChangelogModal(this.plugin).open()));
   }
 };
 var ChangelogModal = class extends import_obsidian.Modal {
@@ -1414,6 +1422,9 @@ var ChangelogModal = class extends import_obsidian.Modal {
     head.style.opacity = "0.75";
     head.style.margin = "2px 0 16px";
     const list = el.createDiv();
+    list.style.maxHeight = "60vh";
+    list.style.overflowY = "auto";
+    list.style.paddingRight = "6px";
     for (const e of this.plugin.changelogEntries()) {
       const box = list.createDiv();
       box.style.marginBottom = "16px";
@@ -1430,6 +1441,7 @@ var ChangelogModal = class extends import_obsidian.Modal {
         ul.createEl("li", { text: it });
       }
     }
+    el.scrollTop = 0;
   }
   onClose() {
     this.contentEl.empty();
