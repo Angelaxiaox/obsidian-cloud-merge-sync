@@ -465,6 +465,11 @@ export default class CloudMergeSync extends Plugin {
 	/** 从自己的服务器拿新版本，不依赖 GitHub（国内直连经常不通） */
 	async checkUpdate(silent: boolean): Promise<void> {
 		if (!this.settings.autoUpdate || this.updateBusy || !this.settings.serverUrl) return;
+		// 同步途中重载会把这一轮打断，等一分钟再来
+		if (this.syncing) {
+			globalThis.setTimeout(() => void this.checkUpdate(silent), 60000);
+			return;
+		}
 		this.updateBusy = true;
 		try {
 			const info = await this.getJson("/v1/plugin/latest");
