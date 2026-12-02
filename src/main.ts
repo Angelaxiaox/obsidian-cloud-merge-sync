@@ -134,6 +134,35 @@ export default class CloudMergeSync extends Plugin {
 			callback: () => this.showConflicts(),
 		});
 
+		// 右键文件/文件夹：一键排除或恢复同步
+		try {
+			this.registerEvent(
+				(this.app.workspace as any).on("file-menu", (menu: any, file: any) => {
+					const p: string = file?.path;
+					if (!p) return;
+					const list = this.getExcludeList();
+					const covered = list.some((x) => p === x || p.startsWith(x + "/"));
+					menu.addItem((item: any) =>
+						item
+							.setTitle(covered ? "云同步：恢复同步" : "云同步：不同步这个")
+							.setIcon(covered ? "refresh-cw" : "eye-off")
+							.onClick(async () => {
+								if (covered) {
+									// 去掉覆盖它的那一条（可能是它的上级目录）
+									await this.setExcludeList(list.filter((x) => !(p === x || p.startsWith(x + "/"))));
+									new Notice(`「${p}」已恢复同步`);
+								} else {
+									await this.setExcludeList([...list, p]);
+									new Notice(`「${p}」已排除，不再上传下载`);
+								}
+							})
+					);
+				})
+			);
+		} catch {
+			/* 极老版本没有 file-menu，忽略 */
+		}
+
 		this.addCommand({
 			id: "cloud-merge-sync-status",
 			name: "查看同步状态",
@@ -301,12 +330,25 @@ export default class CloudMergeSync extends Plugin {
 		if (this.logs.length > 50) this.logs.length = 50;
 	}
 
-	private isExcluded(p: string): boolean {
-		const list = this.settings.excluded
+	getExcludeList(): string[] {
+		return this.settings.excluded
 			.split(",")
 			.map((s) => s.trim())
 			.filter(Boolean);
-		return list.some((x) => p === x || p.startsWith(x + "/"));
+	}
+
+	async setExcludeList(list: string[]): Promise<void> {
+		const uniq = Array.from(
+			new Set(list.map((s) => s.trim().replace(/^\/+|\/+$/g, "")).filter(Boolean))
+		);
+		this.settings.excluded = uniq.join(", ");
+		// 排除项变了就从头对一遍清单，否则被跳过的文件永远补不回来
+		this.settings.lastRev = 0;
+		await this.persist();
+	}
+
+	isExcluded(p: string): boolean {
+		return this.getExcludeList().some((x) => p === x || p.startsWith(x + "/"));
 	}
 
 	private async mtimeOf(path: string): Promise<number> {
@@ -453,6 +495,8 @@ export default class CloudMergeSync extends Plugin {
 		const man = await this.getJson(q);
 
 		for (const e of man.entries as any[]) {
+			if (this.isExcluded(e.path)) continue; // 排除的不拉，也不因为服务端删除而删本地
+
 			if (e.deleted) {
 				const af = this.app.vault.getAbstractFileByPath(e.path);
 				if (af) {
@@ -464,7 +508,8 @@ export default class CloudMergeSync extends Plugin {
 			}
 
 			const rec = this.files[e.path];
-			if (rec && rec.hash === e.hash) continue; // 本地已是最新
+			// 本地文件被别人删了（比如排除期间手动删的）也要补回来，所以还要看文件在不在
+			if (rec && rec.hash === e.hash && this.app.vault.getAbstractFileByPath(e.path)) continue;
 
 			const af = this.app.vault.getAbstractFileByPath(e.path);
 			if (af && rec) {
@@ -560,6 +605,26 @@ export default class CloudMergeSync extends Plugin {
 
 	showLog(): void {
 		new LogModal(this).open();
+	}
+
+	/* ------------------------ 设备令牌 ------------------------ */
+
+	async listTokens(): Promise<any[]> {
+		const d = await this.getJson("/v1/tokens");
+		return d.tokens ?? [];
+	}
+
+	async createToken(name: string): Promise<string> {
+		const d = await this.post("/v1/tokens", { name });
+		return d.token;
+	}
+
+	async revokeToken(name: string): Promise<void> {
+		await this.post("/v1/tokens", { revoke: name });
+	}
+
+	showTokens(): void {
+		new DeviceTokenModal(this).open();
 	}
 
 	// 设置页里的"测试连接"用
@@ -958,6 +1023,132 @@ class LogModal extends Modal {
 	}
 }
 
+/* --------------------------- 设备令牌弹窗 --------------------------- */
+
+class DeviceTokenModal extends Modal {
+	plugin: CloudMergeSync;
+	freshToken = "";
+
+	constructor(plugin: CloudMergeSync) {
+		super(plugin.app);
+		this.plugin = plugin;
+	}
+
+	async onOpen() {
+		const el = this.contentEl;
+		el.empty();
+		el.createEl("h3", { text: "设备令牌" });
+		el.createEl("p", {
+			text: "每台设备用一个独立令牌：手机丢了就吊销那一台，其他设备照常用。只有主令牌能在这里建和吊销。",
+		});
+
+		const box = el.createDiv();
+		box.setText("读取中…");
+
+		const refresh = async () => {
+			box.setText("读取中…");
+			try {
+				const list = await this.plugin.listTokens();
+				box.empty();
+				if (!list.length) {
+					box.createEl("p", { text: "还没有设备令牌。" });
+					return;
+				}
+				list.forEach((t: any) => {
+					const row = box.createDiv();
+					row.style.display = "flex";
+					row.style.alignItems = "center";
+					row.style.gap = "8px";
+					row.style.padding = "4px 0";
+					row.style.borderBottom = "1px solid var(--background-modifier-border)";
+
+					const label = row.createEl("span", {
+						text: `${t.name}　${t.masked}　${new Date(t.created * 1000).toLocaleDateString()}`,
+					});
+					label.style.flex = "1";
+					label.style.fontSize = "12px";
+
+					if (t.revoked) {
+						const tag = row.createEl("span", { text: "已吊销" });
+						tag.style.fontSize = "11px";
+						tag.style.color = "var(--text-muted)";
+						return;
+					}
+
+					const btn = row.createEl("button", { text: "吊销" });
+					btn.onclick = async () => {
+						btn.setText("吊销中…");
+						try {
+							await this.plugin.revokeToken(t.name);
+							new Notice(`已吊销「${t.name}」`);
+							await refresh();
+						} catch (e: any) {
+							new Notice("吊销失败：" + (e?.message ?? e), 8000);
+							btn.setText("吊销");
+						}
+					};
+				});
+			} catch (e: any) {
+				box.setText("读不到令牌列表：" + (e?.message ?? e) + "（当前设备用的是设备令牌？管理要用主令牌）");
+			}
+		};
+		await refresh();
+
+		const bar = el.createDiv();
+		bar.style.display = "flex";
+		bar.style.gap = "8px";
+		bar.style.marginTop = "14px";
+
+		const input = bar.createEl("input", { type: "text" });
+		input.placeholder = "设备名，例如 iphone / ipad";
+		input.style.flex = "1";
+		const create = bar.createEl("button", { text: "创建" });
+		create.onclick = async () => {
+			const name = input.value.trim();
+			if (!name) return;
+			create.setText("创建中…");
+			try {
+				this.freshToken = await this.plugin.createToken(name);
+				input.value = "";
+				await refresh();
+				showFresh();
+			} catch (e: any) {
+				new Notice("创建失败：" + (e?.message ?? e), 8000);
+			}
+			create.setText("创建");
+		};
+
+		const freshBox = el.createDiv();
+		const showFresh = () => {
+			freshBox.empty();
+			if (!this.freshToken) return;
+			const wrap = freshBox.createDiv();
+			wrap.style.marginTop = "12px";
+			wrap.style.padding = "8px";
+			wrap.style.background = "var(--background-secondary)";
+			wrap.createEl("div", { text: "新令牌（只显示这一次，复制到那台设备的设置里）：" });
+			const code = wrap.createEl("code", { text: this.freshToken });
+			code.style.display = "block";
+			code.style.margin = "6px 0";
+			code.style.userSelect = "all";
+			const copy = wrap.createEl("button", { text: "复制" });
+			copy.onclick = async () => {
+				try {
+					await navigator.clipboard.writeText(this.freshToken);
+					copy.setText("已复制");
+				} catch {
+					new Notice("复制失败，手动选中吧");
+				}
+			};
+		};
+		showFresh();
+	}
+
+	onClose() {
+		this.contentEl.empty();
+	}
+}
+
 /* --------------------------- 设置页 --------------------------- */
 
 class SyncSettingTab extends PluginSettingTab {
@@ -1052,14 +1243,63 @@ class SyncSettingTab extends PluginSettingTab {
 			);
 
 		new Setting(containerEl)
-			.setName("排除目录")
-			.setDesc("逗号分隔，默认排除 .obsidian（插件配置各设备不同，同步会打架）")
-			.addTextArea((t) =>
-				t.setValue(this.plugin.settings.excluded).onChange(async (v) => {
-					this.plugin.settings.excluded = v;
-					await this.plugin.persist();
-				})
-			);
+			.setName("不同步的目录 / 文件")
+			.setDesc("列表里的路径不参与同步；也可以在文件列表里右键选「云同步：不同步这个」");
+
+		const listBox = containerEl.createDiv();
+		listBox.style.marginBottom = "18px";
+
+		const renderExcludes = () => {
+			listBox.empty();
+			const list = this.plugin.getExcludeList();
+
+			if (!list.length) {
+				const empty = listBox.createEl("p", { text: "（还没有排除项）" });
+				empty.style.color = "var(--text-muted)";
+				empty.style.fontSize = "12px";
+				empty.style.margin = "4px 0";
+			}
+
+			list.forEach((x) => {
+				const row = listBox.createDiv();
+				row.style.display = "flex";
+				row.style.alignItems = "center";
+				row.style.gap = "8px";
+				row.style.padding = "3px 0";
+				const name = row.createEl("span", { text: x });
+				name.style.flex = "1";
+				const del = row.createEl("button", { text: "移除" });
+				del.onclick = async () => {
+					await this.plugin.setExcludeList(list.filter((y) => y !== x));
+					renderExcludes();
+				};
+			});
+
+			const addRow = listBox.createDiv();
+			addRow.style.display = "flex";
+			addRow.style.gap = "8px";
+			addRow.style.marginTop = "8px";
+			const input = addRow.createEl("input", { type: "text" });
+			input.placeholder = "目录或文件路径，例如 附件/待整理";
+			input.style.flex = "1";
+			const add = addRow.createEl("button", { text: "添加" });
+			const doAdd = async () => {
+				const v = input.value.trim();
+				if (!v) return;
+				await this.plugin.setExcludeList([...this.plugin.getExcludeList(), v]);
+				renderExcludes();
+			};
+			add.onclick = doAdd;
+			input.onkeydown = (ev: any) => {
+				if (ev.key === "Enter") void doAdd();
+			};
+		};
+		renderExcludes();
+
+		new Setting(containerEl)
+			.setName("设备令牌")
+			.setDesc("每台设备单独一个令牌：丢了哪台就吊销哪个，不用全家换令牌（管理需要主令牌）")
+			.addButton((b) => b.setButtonText("管理").onClick(() => this.plugin.showTokens()));
 
 		new Setting(containerEl)
 			.setName("连接自检")
@@ -1079,4 +1319,4 @@ class SyncSettingTab extends PluginSettingTab {
 }
 
 /* 测试用：导出弹窗，方便脱离 Obsidian 跑一遍渲染 */
-export { ConflictListModal, ConflictCompareModal };
+export { ConflictListModal, ConflictCompareModal, DeviceTokenModal };

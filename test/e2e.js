@@ -25,13 +25,13 @@ function check(name, ok, extra) {
 	}
 }
 
-function makePlugin(root, device) {
+function makePlugin(root, device, token) {
 	const vault = makeVault(root);
 	const app = { vault, workspace: { onLayoutReady() {} } };
 	const p = new CloudMergeSync(app, {});
 	p.settings = {
 		serverUrl: BASE,
-		token: TOKEN,
+		token: token || TOKEN,
 		vaultId: VAULT,
 		deviceName: device,
 		autoSyncMinutes: 0,
@@ -270,6 +270,57 @@ const tick = () => new Promise((r) => setTimeout(r, 30));
 		check("能看到两侧原文", texts.some((t) => t.includes("line2-A")) && texts.some((t) => t.includes("line2-B")));
 		modal.close();
 	}
+
+	console.log("\n[10] 选择性同步（排除目录）");
+	fs.mkdirSync(path.join(dirA, "skip"), { recursive: true });
+	fs.writeFileSync(path.join(dirA, "skip/私密.md"), "secret\n");
+	await sync(A);
+	await sync(B);
+	check("排除前能正常同步", fs.existsSync(path.join(dirB, "skip/私密.md")));
+
+	await B.setExcludeList([".obsidian", ".trash", "skip"]);
+	fs.rmSync(path.join(dirB, "skip/私密.md"));
+	await sync(B);
+	const man1 = await B.getJson(`/v1/manifest?vault=${VAULT}&since=0`);
+	const headSkip = man1.entries.find((e) => e.path === "skip/私密.md");
+	check("排除后本地删除不会传到服务端", !!headSkip && !headSkip.deleted, JSON.stringify(headSkip));
+	await sync(B);
+	check("排除的目录不再拉回本地", !fs.existsSync(path.join(dirB, "skip/私密.md")));
+
+	await B.setExcludeList([".obsidian", ".trash"]);
+	await sync(B);
+	check("恢复同步后能重新拉下来", fs.existsSync(path.join(dirB, "skip/私密.md")));
+
+	console.log("\n[11] 设备令牌");
+	const devTok = await A.createToken("ipad-test");
+	check("拿到设备令牌", typeof devTok === "string" && devTok.length === 40, devTok);
+
+	const dirC = path.join(tmp, "ipad");
+	const C = makePlugin(dirC, "ipad", devTok);
+	check("用设备令牌能同步", await sync(C));
+	check("内容拉下来了", fs.existsSync(path.join(dirC, "a.md")));
+
+	const tokList = await A.listTokens();
+	check("列表里能看到这台设备", tokList.some((t) => t.name === "ipad-test" && !t.revoked));
+
+	await A.revokeToken("ipad-test");
+	const beforeC = C.settings.lastSync;
+	await C.sync(true);
+	check("吊销后这台设备同步失败", C.settings.lastSync === beforeC);
+	check("主令牌不受影响", await sync(A));
+
+	const { DeviceTokenModal } = require("./plugin.cjs");
+	const tm = new DeviceTokenModal(A);
+	tm.open();
+	await new Promise((r) => setTimeout(r, 600));
+	const tTexts = [];
+	(function walk(el) {
+		if (!el) return;
+		if (el.textContent) tTexts.push(el.textContent);
+		(el.children || []).forEach(walk);
+	})(tm.contentEl);
+	check("令牌弹窗能渲染", tTexts.some((t) => t.includes("设备令牌")) && tTexts.some((t) => t.includes("ipad-test")));
+	tm.close();
 
 	console.log(`\n结果：通过 ${pass}，失败 ${fail}   (vault=${VAULT})`);
 	process.exit(fail === 0 ? 0 : 1);
