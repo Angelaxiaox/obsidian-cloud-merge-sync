@@ -365,6 +365,7 @@ var CloudMergeSync = class extends import_obsidian.Plugin {
   async pushChanges() {
     const all = this.app.vault.getFiles();
     const seen = /* @__PURE__ */ new Set();
+    let done = 0;
     for (const f of all) {
       if (this.isExcluded(f.path)) continue;
       seen.add(f.path);
@@ -380,6 +381,7 @@ var CloudMergeSync = class extends import_obsidian.Plugin {
         mtime: Math.round(f.stat.mtime)
       });
       await this.applyPushResult(f, res);
+      if (++done % 50 === 0) await this.persist();
     }
     for (const p of Object.keys(this.files)) {
       if (seen.has(p) || this.isExcluded(p)) continue;
@@ -402,6 +404,7 @@ var CloudMergeSync = class extends import_obsidian.Plugin {
   async pullChanges() {
     const q = `/v1/manifest?vault=${encodeURIComponent(this.settings.vaultId)}&since=${this.settings.lastRev}`;
     const man = await this.getJson(q);
+    let pulled = 0;
     for (const e of man.entries) {
       if (this.isExcluded(e.path)) continue;
       if (e.deleted) {
@@ -426,6 +429,7 @@ var CloudMergeSync = class extends import_obsidian.Plugin {
       await this.writeBinary(e.path, buf);
       this.files[e.path] = { hash: e.hash, mtime: await this.mtimeOf(e.path) };
       this.stats.pull++;
+      if (++pulled % 50 === 0) await this.persist();
     }
     this.settings.lastRev = man.rev;
   }
