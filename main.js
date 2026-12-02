@@ -21,6 +21,8 @@ var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "sy
 // src/main.ts
 var main_exports = {};
 __export(main_exports, {
+  ConflictCompareModal: () => ConflictCompareModal,
+  ConflictListModal: () => ConflictListModal,
   default: () => CloudMergeSync
 });
 module.exports = __toCommonJS(main_exports);
@@ -61,6 +63,7 @@ var CloudMergeSync = class extends import_obsidian.Plugin {
     super(...arguments);
     __publicField(this, "settings", { ...DEFAULTS });
     __publicField(this, "files", {});
+    __publicField(this, "conflicts", []);
     __publicField(this, "syncing", false);
     __publicField(this, "statusEl", null);
     __publicField(this, "logs", []);
@@ -70,10 +73,11 @@ var CloudMergeSync = class extends import_obsidian.Plugin {
     __publicField(this, "stats", { push: 0, pull: 0, del: 0, conflict: 0, moved: 0 });
   }
   async onload() {
-    var _a, _b, _c;
+    var _a, _b, _c, _d;
     const data = (_a = await this.loadData()) != null ? _a : {};
     this.settings = { ...DEFAULTS, ...(_b = data.settings) != null ? _b : {} };
     this.files = (_c = data.files) != null ? _c : {};
+    this.conflicts = (_d = data.conflicts) != null ? _d : [];
     this.statusEl = this.addStatusBarItem();
     this.setStatus("\u4E91\u540C\u6B65 \xB7 \u5F85\u547D");
     this.addRibbonIcon("refresh-cw", "\u4E91\u540C\u6B65\uFF1A\u7ACB\u5373\u540C\u6B65", () => this.sync(true));
@@ -96,6 +100,11 @@ var CloudMergeSync = class extends import_obsidian.Plugin {
       id: "cloud-merge-show-log",
       name: "\u67E5\u770B\u540C\u6B65\u65E5\u5FD7",
       callback: () => this.showLog()
+    });
+    this.addCommand({
+      id: "cloud-merge-conflicts",
+      name: "\u67E5\u770B\u672A\u5904\u7406\u7684\u51B2\u7A81\uFF08\u5E76\u6392\u5BF9\u6BD4\uFF09",
+      callback: () => this.showConflicts()
     });
     this.addCommand({
       id: "cloud-merge-sync-status",
@@ -293,7 +302,7 @@ var CloudMergeSync = class extends import_obsidian.Plugin {
     return await this.post("/v1/upload/finish", { vault: this.settings.vaultId, id });
   }
   async applyPushResult(f, res) {
-    var _a, _b;
+    var _a, _b, _c;
     this.stats.push++;
     if (res.status === "moved" && res.moved_from) {
       this.stats.moved++;
@@ -301,8 +310,19 @@ var CloudMergeSync = class extends import_obsidian.Plugin {
     if (res.conflict_path) {
       this.stats.conflict++;
       new import_obsidian.Notice(`\u300C${f.path}\u300D\u4E24\u8FB9\u90FD\u6539\u4E86\uFF0C\u5DF2\u4FDD\u7559\u526F\u672C\uFF1A${res.conflict_path}`, 1e4);
+      if (res.ours_hash) {
+        this.conflicts = this.conflicts.filter((c) => c.path !== f.path);
+        this.conflicts.push({
+          path: f.path,
+          oursHash: res.ours_hash,
+          theirsHash: (_a = res.theirs_hash) != null ? _a : "",
+          ts: Date.now(),
+          conflictPath: res.conflict_path
+        });
+        if (this.conflicts.length > 200) this.conflicts.splice(0, this.conflicts.length - 200);
+      }
     }
-    let mtime = (_b = (_a = f.stat) == null ? void 0 : _a.mtime) != null ? _b : Date.now();
+    let mtime = (_c = (_b = f.stat) == null ? void 0 : _b.mtime) != null ? _c : Date.now();
     if (res.content_b64) {
       await this.app.vault.modifyBinary(f, b64ToAb(res.content_b64));
       mtime = await this.mtimeOf(f.path);
@@ -399,7 +419,7 @@ var CloudMergeSync = class extends import_obsidian.Plugin {
     }
   }
   async persist() {
-    await this.saveData({ settings: this.settings, files: this.files });
+    await this.saveData({ settings: this.settings, files: this.files, conflicts: this.conflicts });
   }
   /* ------------------------ 版本历史 ------------------------ */
   async showHistory(file) {
@@ -425,8 +445,18 @@ var CloudMergeSync = class extends import_obsidian.Plugin {
       device: this.settings.deviceName,
       hash
     });
+    this.conflicts = this.conflicts.filter((c) => c.path !== path);
+    await this.persist();
     new import_obsidian.Notice("\u5DF2\u6062\u590D\uFF0C\u6B63\u5728\u62C9\u53D6\u5230\u672C\u5730\u2026");
     await this.sync(true);
+  }
+  showConflicts() {
+    new ConflictListModal(this).open();
+  }
+  async fetchBlob(hash) {
+    return await this.getBin(
+      `/v1/blob?vault=${encodeURIComponent(this.settings.vaultId)}&hash=${encodeURIComponent(hash)}`
+    );
   }
   showLog() {
     new LogModal(this).open();
@@ -519,6 +549,222 @@ var HistoryModal = class extends import_obsidian.Modal {
           restoreBtn.setText("\u6062\u590D");
         }
       };
+    });
+  }
+  onClose() {
+    this.contentEl.empty();
+  }
+};
+function alignLines(a, b) {
+  const n = a.length;
+  const m = b.length;
+  const W = m + 1;
+  const dp = new Int32Array((n + 1) * W);
+  for (let i2 = n - 1; i2 >= 0; i2--) {
+    for (let j2 = m - 1; j2 >= 0; j2--) {
+      dp[i2 * W + j2] = a[i2] === b[j2] ? dp[(i2 + 1) * W + j2 + 1] + 1 : Math.max(dp[(i2 + 1) * W + j2], dp[i2 * W + j2 + 1]);
+    }
+  }
+  const out = [];
+  let i = 0;
+  let j = 0;
+  while (i < n && j < m) {
+    if (a[i] === b[j]) {
+      out.push({ l: a[i], r: b[j], kind: "eq" });
+      i++;
+      j++;
+    } else if (dp[(i + 1) * W + j] >= dp[i * W + j + 1]) {
+      out.push({ l: a[i], r: null, kind: "del" });
+      i++;
+    } else {
+      out.push({ l: null, r: b[j], kind: "add" });
+      j++;
+    }
+  }
+  while (i < n) out.push({ l: a[i++], r: null, kind: "del" });
+  while (j < m) out.push({ l: null, r: b[j++], kind: "add" });
+  return out;
+}
+function decodeText(buf) {
+  const bytes = new Uint8Array(buf);
+  const n = Math.min(bytes.length, 8192);
+  for (let i = 0; i < n; i++) {
+    if (bytes[i] === 0) return { ok: false, text: "" };
+  }
+  try {
+    return { ok: true, text: new TextDecoder("utf-8", { fatal: true }).decode(bytes) };
+  } catch (e) {
+    return { ok: false, text: "" };
+  }
+}
+var ConflictListModal = class extends import_obsidian.Modal {
+  constructor(plugin) {
+    super(plugin.app);
+    __publicField(this, "plugin");
+    this.plugin = plugin;
+  }
+  onOpen() {
+    const el = this.contentEl;
+    el.empty();
+    el.createEl("h3", { text: "\u672A\u5904\u7406\u7684\u51B2\u7A81" });
+    const list = this.plugin.conflicts;
+    if (!list.length) {
+      el.createEl("p", { text: "\u6CA1\u6709\u672A\u5904\u7406\u7684\u51B2\u7A81\u3002\u540C\u6B65\u65F6\u4E24\u8FB9\u6539\u540C\u4E00\u884C\u624D\u4F1A\u4EA7\u751F\u51B2\u7A81\u3002" });
+      return;
+    }
+    el.createEl("p", {
+      text: "\u8FD9\u4E9B\u6587\u4EF6\u4E24\u8FB9\u90FD\u6539\u8FC7\u540C\u4E00\u5904\uFF0C\u5408\u5E76\u7ED3\u679C\u91CC\u5E26 <<<<<<< \u6807\u8BB0\u3002\u70B9\u300C\u5E76\u6392\u5BF9\u6BD4\u300D\u770B\u4E24\u4EFD\u539F\u6587\uFF0C\u518D\u51B3\u5B9A\u7528\u54EA\u4EFD\u3002"
+    });
+    const box = el.createDiv();
+    list.forEach((rec) => {
+      const row = box.createDiv();
+      row.style.display = "flex";
+      row.style.alignItems = "center";
+      row.style.gap = "8px";
+      row.style.padding = "6px 0";
+      row.style.borderBottom = "1px solid var(--background-modifier-border)";
+      const name = row.createEl("span", { text: rec.path });
+      name.style.flex = "1";
+      name.style.fontSize = "13px";
+      const when = row.createEl("span", {
+        text: new Date(rec.ts).toLocaleString()
+      });
+      when.style.fontSize = "11px";
+      when.style.color = "var(--text-muted)";
+      const btn = row.createEl("button", { text: "\u5E76\u6392\u5BF9\u6BD4" });
+      btn.onclick = () => {
+        this.close();
+        new ConflictCompareModal(this.plugin, rec).open();
+      };
+    });
+    const clear = el.createEl("button", { text: "\u6E05\u9664\u5168\u90E8\u51B2\u7A81\u8BB0\u5F55" });
+    clear.style.marginTop = "12px";
+    clear.onclick = async () => {
+      this.plugin.conflicts = [];
+      await this.plugin.persist();
+      this.close();
+    };
+  }
+  onClose() {
+    this.contentEl.empty();
+  }
+};
+var ConflictCompareModal = class extends import_obsidian.Modal {
+  constructor(plugin, rec) {
+    super(plugin.app);
+    __publicField(this, "plugin");
+    __publicField(this, "rec");
+    this.plugin = plugin;
+    this.rec = rec;
+  }
+  async onOpen() {
+    var _a;
+    const el = this.contentEl;
+    el.empty();
+    el.createEl("h3", { text: "\u51B2\u7A81\u5BF9\u6BD4\uFF1A" + this.rec.path });
+    el.style.maxWidth = "min(1100px, 92vw)";
+    const body = el.createDiv();
+    body.setText("\u52A0\u8F7D\u4E24\u4EFD\u539F\u6587\u2026");
+    try {
+      const [oursBuf, theirsBuf] = await Promise.all([
+        this.plugin.fetchBlob(this.rec.oursHash),
+        this.rec.theirsHash ? this.plugin.fetchBlob(this.rec.theirsHash) : Promise.resolve(new ArrayBuffer(0))
+      ]);
+      body.empty();
+      const ours = decodeText(oursBuf);
+      const theirs = decodeText(theirsBuf);
+      if (!ours.ok || !theirs.ok) {
+        body.createEl("p", {
+          text: `\u4E8C\u8FDB\u5236\u6587\u4EF6\uFF0C\u6CA1\u6CD5\u9010\u884C\u5BF9\u6BD4\u3002\u670D\u52A1\u5668\u90A3\u7248 ${oursBuf.byteLength} \u5B57\u8282\uFF0C\u6211\u63A8\u4E0A\u53BB\u7684 ${theirsBuf.byteLength} \u5B57\u8282\u3002`
+        });
+      } else {
+        this.renderSideBySide(body, ours.text, theirs.text);
+      }
+    } catch (e) {
+      body.setText("\u53D6\u539F\u6587\u5931\u8D25\uFF1A" + ((_a = e == null ? void 0 : e.message) != null ? _a : e));
+    }
+    const bar = el.createDiv();
+    bar.style.display = "flex";
+    bar.style.gap = "8px";
+    bar.style.marginTop = "12px";
+    bar.style.flexWrap = "wrap";
+    const useServer = bar.createEl("button", { text: "\u6574\u4EFD\u7528\u670D\u52A1\u5668\u90A3\u7248" });
+    useServer.onclick = () => this.take("server");
+    const useMine = bar.createEl("button", { text: "\u6574\u4EFD\u7528\u6211\u8FD9\u7248" });
+    useMine.onclick = () => this.take("mine");
+    const edit = bar.createEl("button", { text: "\u4FDD\u7559\u5408\u5E76\u7ED3\u679C\uFF0C\u6211\u53BB\u624B\u6539" });
+    edit.onclick = async () => {
+      const f = this.plugin.app.vault.getAbstractFileByPath(this.rec.path);
+      const ws = this.plugin.app.workspace;
+      if (f) await ws.getLeaf(false).openFile(f);
+      this.close();
+    };
+  }
+  async take(side) {
+    var _a;
+    const hash = side === "server" ? this.rec.oursHash : this.rec.theirsHash;
+    if (!hash) {
+      new import_obsidian.Notice("\u6CA1\u6709\u8FD9\u4E00\u7248\u7684\u5185\u5BB9");
+      return;
+    }
+    try {
+      await this.plugin.restoreVersion(this.rec.path, hash);
+      this.close();
+    } catch (e) {
+      new import_obsidian.Notice("\u64CD\u4F5C\u5931\u8D25\uFF1A" + ((_a = e == null ? void 0 : e.message) != null ? _a : e), 8e3);
+    }
+  }
+  renderSideBySide(el, serverText, myText) {
+    const a = serverText.split("\n");
+    const b = myText.split("\n");
+    const head = el.createDiv();
+    head.style.display = "grid";
+    head.style.gridTemplateColumns = "1fr 1fr";
+    head.style.gap = "8px";
+    head.style.fontSize = "12px";
+    head.style.fontWeight = "600";
+    head.createEl("div", { text: `\u670D\u52A1\u5668\u90A3\u7248\uFF08${a.length} \u884C\uFF09` });
+    head.createEl("div", { text: `\u6211\u63A8\u4E0A\u53BB\u7684\uFF08${b.length} \u884C\uFF09` });
+    if (a.length > 800 || b.length > 800) {
+      el.createEl("p", { text: "\u6587\u4EF6\u592A\u957F\uFF08\u8D85\u8FC7 800 \u884C\uFF09\uFF0C\u6539\u7528\u5DEE\u5F02\u6458\u8981\u663E\u793A\u3002" });
+      const pre = el.createEl("pre");
+      pre.style.whiteSpace = "pre-wrap";
+      pre.style.fontSize = "12px";
+      pre.style.maxHeight = "480px";
+      pre.style.overflow = "auto";
+      pre.style.background = "var(--background-secondary)";
+      pre.style.padding = "8px";
+      pre.setText("\u52A0\u8F7D\u4E2D\u2026");
+      this.plugin.loadDiff(this.rec.oursHash, this.rec.theirsHash).then((d) => pre.setText(d || "\uFF08\u6CA1\u6709\u53EF\u89C1\u5DEE\u5F02\uFF09")).catch((e) => {
+        var _a;
+        return pre.setText("\u53D6\u5DEE\u5F02\u5931\u8D25\uFF1A" + ((_a = e == null ? void 0 : e.message) != null ? _a : e));
+      });
+      return;
+    }
+    const rows = alignLines(a, b);
+    const diffCount = rows.filter((r) => r.kind !== "eq").length;
+    const info = el.createEl("p", {
+      text: diffCount ? `\u6709 ${diffCount} \u884C\u4E0D\u4E00\u6837\uFF08\u5DE6\u8FB9\u7EA2\uFF1D\u53EA\u6709\u670D\u52A1\u5668\u6709\uFF0C\u53F3\u8FB9\u7EFF\uFF1D\u53EA\u6709\u6211\u6709\uFF09` : "\u4E24\u8FB9\u5185\u5BB9\u4E00\u6837"
+    });
+    info.style.fontSize = "12px";
+    info.style.color = "var(--text-muted)";
+    const grid = el.createDiv();
+    grid.style.display = "grid";
+    grid.style.gridTemplateColumns = "1fr 1fr";
+    grid.style.gap = "0 8px";
+    grid.style.fontFamily = "var(--font-monospace)";
+    grid.style.fontSize = "12px";
+    grid.style.maxHeight = "480px";
+    grid.style.overflow = "auto";
+    grid.style.border = "1px solid var(--background-modifier-border)";
+    grid.style.padding = "6px";
+    rows.forEach((r) => {
+      const left = grid.createDiv({ text: r.l === null ? "" : r.l });
+      const right = grid.createDiv({ text: r.r === null ? "" : r.r });
+      left.style.whiteSpace = "pre-wrap";
+      right.style.whiteSpace = "pre-wrap";
+      if (r.kind === "del") left.style.background = "rgba(255,80,80,0.18)";
+      if (r.kind === "add") right.style.background = "rgba(80,200,120,0.18)";
     });
   }
   onClose() {

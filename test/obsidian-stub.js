@@ -26,24 +26,38 @@ class Notice {
 	hide() {}
 }
 
-function fakeEl() {
+function fakeEl(tag) {
 	const el = {
+		tag,
 		style: {},
+		children: [],
 		disabled: false,
 		textContent: "",
-		empty() {},
+		empty() {
+			this.children.length = 0;
+			this.textContent = "";
+		},
 		setText(t) {
 			this.textContent = t;
 		},
 		addClass() {},
-		createEl() {
-			return fakeEl();
+		createEl(t, o) {
+			const c = fakeEl(t);
+			if (o && o.text) c.textContent = o.text;
+			this.children.push(c);
+			return c;
 		},
-		createDiv() {
-			return fakeEl();
+		createDiv(o) {
+			const c = fakeEl("div");
+			if (o && o.text) c.textContent = o.text;
+			this.children.push(c);
+			return c;
 		},
-		createSpan() {
-			return fakeEl();
+		createSpan(o) {
+			const c = fakeEl("span");
+			if (o && o.text) c.textContent = o.text;
+			this.children.push(c);
+			return c;
 		},
 	};
 	return el;

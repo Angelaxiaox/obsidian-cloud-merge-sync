@@ -34,6 +34,16 @@ interface FileRec {
 interface Persisted {
 	settings: SyncSettings;
 	files: Record<string, FileRec>;
+	conflicts?: ConflictRec[];
+}
+
+/** 一次冲突的两份原文，用于并排对比和整份取舍 */
+interface ConflictRec {
+	path: string;
+	oursHash: string; // 服务端当时那一版
+	theirsHash: string; // 我推上去的那一版
+	ts: number;
+	conflictPath?: string;
 }
 
 /* -------------------------- 编解码工具 -------------------------- */
@@ -79,6 +89,7 @@ interface SyncLogEntry {
 export default class CloudMergeSync extends Plugin {
 	settings: SyncSettings = { ...DEFAULTS };
 	files: Record<string, FileRec> = {};
+	conflicts: ConflictRec[] = [];
 	syncing = false;
 	statusEl: any = null;
 	logs: SyncLogEntry[] = [];
@@ -87,6 +98,7 @@ export default class CloudMergeSync extends Plugin {
 		const data: Partial<Persisted> = (await this.loadData()) ?? {};
 		this.settings = { ...DEFAULTS, ...(data.settings ?? {}) };
 		this.files = data.files ?? {};
+		this.conflicts = data.conflicts ?? [];
 
 		this.statusEl = this.addStatusBarItem();
 		this.setStatus("云同步 · 待命");
@@ -114,6 +126,12 @@ export default class CloudMergeSync extends Plugin {
 			id: "cloud-merge-show-log",
 			name: "查看同步日志",
 			callback: () => this.showLog(),
+		});
+
+		this.addCommand({
+			id: "cloud-merge-conflicts",
+			name: "查看未处理的冲突（并排对比）",
+			callback: () => this.showConflicts(),
 		});
 
 		this.addCommand({
@@ -360,6 +378,17 @@ export default class CloudMergeSync extends Plugin {
 		if (res.conflict_path) {
 			this.stats.conflict++;
 			new Notice(`「${f.path}」两边都改了，已保留副本：${res.conflict_path}`, 10000);
+			if (res.ours_hash) {
+				this.conflicts = this.conflicts.filter((c) => c.path !== f.path);
+				this.conflicts.push({
+					path: f.path,
+					oursHash: res.ours_hash,
+					theirsHash: res.theirs_hash ?? "",
+					ts: Date.now(),
+					conflictPath: res.conflict_path,
+				});
+				if (this.conflicts.length > 200) this.conflicts.splice(0, this.conflicts.length - 200);
+			}
 		}
 
 		let mtime = (f as any).stat?.mtime ?? Date.now();
@@ -481,7 +510,7 @@ export default class CloudMergeSync extends Plugin {
 	}
 
 	async persist(): Promise<void> {
-		await this.saveData({ settings: this.settings, files: this.files });
+		await this.saveData({ settings: this.settings, files: this.files, conflicts: this.conflicts });
 	}
 
 	/* ------------------------ 版本历史 ------------------------ */
@@ -513,8 +542,20 @@ export default class CloudMergeSync extends Plugin {
 			device: this.settings.deviceName,
 			hash,
 		});
+		this.conflicts = this.conflicts.filter((c) => c.path !== path);
+		await this.persist();
 		new Notice("已恢复，正在拉取到本地…");
 		await this.sync(true);
+	}
+
+	showConflicts(): void {
+		new ConflictListModal(this).open();
+	}
+
+	async fetchBlob(hash: string): Promise<ArrayBuffer> {
+		return await this.getBin(
+			`/v1/blob?vault=${encodeURIComponent(this.settings.vaultId)}&hash=${encodeURIComponent(hash)}`
+		);
 	}
 
 	showLog(): void {
@@ -617,6 +658,260 @@ class HistoryModal extends Modal {
 					restoreBtn.setText("恢复");
 				}
 			};
+		});
+	}
+
+	onClose() {
+		this.contentEl.empty();
+	}
+}
+
+/* --------------------------- 冲突并排对比 --------------------------- */
+
+/** 按行做 LCS 对齐，返回左右两列该显示什么 */
+function alignLines(
+	a: string[],
+	b: string[]
+): { l: string | null; r: string | null; kind: "eq" | "del" | "add" }[] {
+	const n = a.length;
+	const m = b.length;
+	const W = m + 1;
+	const dp = new Int32Array((n + 1) * W);
+	for (let i = n - 1; i >= 0; i--) {
+		for (let j = m - 1; j >= 0; j--) {
+			dp[i * W + j] =
+				a[i] === b[j]
+					? dp[(i + 1) * W + j + 1] + 1
+					: Math.max(dp[(i + 1) * W + j], dp[i * W + j + 1]);
+		}
+	}
+	const out: { l: string | null; r: string | null; kind: "eq" | "del" | "add" }[] = [];
+	let i = 0;
+	let j = 0;
+	while (i < n && j < m) {
+		if (a[i] === b[j]) {
+			out.push({ l: a[i], r: b[j], kind: "eq" });
+			i++;
+			j++;
+		} else if (dp[(i + 1) * W + j] >= dp[i * W + j + 1]) {
+			out.push({ l: a[i], r: null, kind: "del" });
+			i++;
+		} else {
+			out.push({ l: null, r: b[j], kind: "add" });
+			j++;
+		}
+	}
+	while (i < n) out.push({ l: a[i++], r: null, kind: "del" });
+	while (j < m) out.push({ l: null, r: b[j++], kind: "add" });
+	return out;
+}
+
+function decodeText(buf: ArrayBuffer): { ok: boolean; text: string } {
+	const bytes = new Uint8Array(buf);
+	const n = Math.min(bytes.length, 8192);
+	for (let i = 0; i < n; i++) {
+		if (bytes[i] === 0) return { ok: false, text: "" };
+	}
+	try {
+		return { ok: true, text: new TextDecoder("utf-8", { fatal: true }).decode(bytes) };
+	} catch {
+		return { ok: false, text: "" };
+	}
+}
+
+class ConflictListModal extends Modal {
+	plugin: CloudMergeSync;
+
+	constructor(plugin: CloudMergeSync) {
+		super(plugin.app);
+		this.plugin = plugin;
+	}
+
+	onOpen() {
+		const el = this.contentEl;
+		el.empty();
+		el.createEl("h3", { text: "未处理的冲突" });
+
+		const list = this.plugin.conflicts;
+		if (!list.length) {
+			el.createEl("p", { text: "没有未处理的冲突。同步时两边改同一行才会产生冲突。" });
+			return;
+		}
+
+		el.createEl("p", {
+			text: "这些文件两边都改过同一处，合并结果里带 <<<<<<< 标记。点「并排对比」看两份原文，再决定用哪份。",
+		});
+
+		const box = el.createDiv();
+		list.forEach((rec) => {
+			const row = box.createDiv();
+			row.style.display = "flex";
+			row.style.alignItems = "center";
+			row.style.gap = "8px";
+			row.style.padding = "6px 0";
+			row.style.borderBottom = "1px solid var(--background-modifier-border)";
+
+			const name = row.createEl("span", { text: rec.path });
+			name.style.flex = "1";
+			name.style.fontSize = "13px";
+
+			const when = row.createEl("span", {
+				text: new Date(rec.ts).toLocaleString(),
+			});
+			when.style.fontSize = "11px";
+			when.style.color = "var(--text-muted)";
+
+			const btn = row.createEl("button", { text: "并排对比" });
+			btn.onclick = () => {
+				this.close();
+				new ConflictCompareModal(this.plugin, rec).open();
+			};
+		});
+
+		const clear = el.createEl("button", { text: "清除全部冲突记录" });
+		clear.style.marginTop = "12px";
+		clear.onclick = async () => {
+			this.plugin.conflicts = [];
+			await this.plugin.persist();
+			this.close();
+		};
+	}
+
+	onClose() {
+		this.contentEl.empty();
+	}
+}
+
+class ConflictCompareModal extends Modal {
+	plugin: CloudMergeSync;
+	rec: ConflictRec;
+
+	constructor(plugin: CloudMergeSync, rec: ConflictRec) {
+		super(plugin.app);
+		this.plugin = plugin;
+		this.rec = rec;
+	}
+
+	async onOpen() {
+		const el = this.contentEl;
+		el.empty();
+		el.createEl("h3", { text: "冲突对比：" + this.rec.path });
+		el.style.maxWidth = "min(1100px, 92vw)";
+		const body = el.createDiv();
+		body.setText("加载两份原文…");
+
+		try {
+			const [oursBuf, theirsBuf] = await Promise.all([
+				this.plugin.fetchBlob(this.rec.oursHash),
+				this.rec.theirsHash ? this.plugin.fetchBlob(this.rec.theirsHash) : Promise.resolve(new ArrayBuffer(0)),
+			]);
+			body.empty();
+
+			const ours = decodeText(oursBuf);
+			const theirs = decodeText(theirsBuf);
+			if (!ours.ok || !theirs.ok) {
+				body.createEl("p", {
+					text: `二进制文件，没法逐行对比。服务器那版 ${oursBuf.byteLength} 字节，我推上去的 ${theirsBuf.byteLength} 字节。`,
+				});
+			} else {
+				this.renderSideBySide(body, ours.text, theirs.text);
+			}
+		} catch (e: any) {
+			body.setText("取原文失败：" + (e?.message ?? e));
+		}
+
+		const bar = el.createDiv();
+		bar.style.display = "flex";
+		bar.style.gap = "8px";
+		bar.style.marginTop = "12px";
+		bar.style.flexWrap = "wrap";
+
+		const useServer = bar.createEl("button", { text: "整份用服务器那版" });
+		useServer.onclick = () => this.take("server");
+
+		const useMine = bar.createEl("button", { text: "整份用我这版" });
+		useMine.onclick = () => this.take("mine");
+
+		const edit = bar.createEl("button", { text: "保留合并结果，我去手改" });
+		edit.onclick = async () => {
+			const f = this.plugin.app.vault.getAbstractFileByPath(this.rec.path);
+			const ws: any = this.plugin.app.workspace;
+			if (f) await ws.getLeaf(false).openFile(f);
+			this.close();
+		};
+	}
+
+	private async take(side: "server" | "mine") {
+		const hash = side === "server" ? this.rec.oursHash : this.rec.theirsHash;
+		if (!hash) {
+			new Notice("没有这一版的内容");
+			return;
+		}
+		try {
+			await this.plugin.restoreVersion(this.rec.path, hash);
+			this.close();
+		} catch (e: any) {
+			new Notice("操作失败：" + (e?.message ?? e), 8000);
+		}
+	}
+
+	private renderSideBySide(el: HTMLElement, serverText: string, myText: string) {
+		const a = serverText.split("\n");
+		const b = myText.split("\n");
+
+		const head = el.createDiv();
+		head.style.display = "grid";
+		head.style.gridTemplateColumns = "1fr 1fr";
+		head.style.gap = "8px";
+		head.style.fontSize = "12px";
+		head.style.fontWeight = "600";
+		head.createEl("div", { text: `服务器那版（${a.length} 行）` });
+		head.createEl("div", { text: `我推上去的（${b.length} 行）` });
+
+		if (a.length > 800 || b.length > 800) {
+			el.createEl("p", { text: "文件太长（超过 800 行），改用差异摘要显示。" });
+			const pre = el.createEl("pre");
+			pre.style.whiteSpace = "pre-wrap";
+			pre.style.fontSize = "12px";
+			pre.style.maxHeight = "480px";
+			pre.style.overflow = "auto";
+			pre.style.background = "var(--background-secondary)";
+			pre.style.padding = "8px";
+			pre.setText("加载中…");
+			this.plugin
+				.loadDiff(this.rec.oursHash, this.rec.theirsHash)
+				.then((d) => pre.setText(d || "（没有可见差异）"))
+				.catch((e) => pre.setText("取差异失败：" + (e?.message ?? e)));
+			return;
+		}
+
+		const rows = alignLines(a, b);
+		const diffCount = rows.filter((r) => r.kind !== "eq").length;
+
+		const info = el.createEl("p", {
+			text: diffCount ? `有 ${diffCount} 行不一样（左边红＝只有服务器有，右边绿＝只有我有）` : "两边内容一样",
+		});
+		info.style.fontSize = "12px";
+		info.style.color = "var(--text-muted)";
+
+		const grid = el.createDiv();
+		grid.style.display = "grid";
+		grid.style.gridTemplateColumns = "1fr 1fr";
+		grid.style.gap = "0 8px";
+		grid.style.fontFamily = "var(--font-monospace)";
+		grid.style.fontSize = "12px";
+		grid.style.maxHeight = "480px";
+		grid.style.overflow = "auto";
+		grid.style.border = "1px solid var(--background-modifier-border)";
+		grid.style.padding = "6px";
+
+		rows.forEach((r) => {
+			const left = grid.createDiv({ text: r.l === null ? "" : r.l });
+			const right = grid.createDiv({ text: r.r === null ? "" : r.r });
+			left.style.whiteSpace = "pre-wrap";
+			right.style.whiteSpace = "pre-wrap";
+			if (r.kind === "del") left.style.background = "rgba(255,80,80,0.18)";
+			if (r.kind === "add") right.style.background = "rgba(80,200,120,0.18)";
 		});
 	}
 
@@ -782,3 +1077,6 @@ class SyncSettingTab extends PluginSettingTab {
 		);
 	}
 }
+
+/* 测试用：导出弹窗，方便脱离 Obsidian 跑一遍渲染 */
+export { ConflictListModal, ConflictCompareModal };

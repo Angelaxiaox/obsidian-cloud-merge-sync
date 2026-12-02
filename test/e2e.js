@@ -118,6 +118,23 @@ const tick = () => new Promise((r) => setTimeout(r, 30));
 	await sync(A);
 	check("Windows 拉到了冲突标记", text(dirA, "a.md").includes("<<<<<<<"));
 
+	// 并排对比需要两份原文的哈希
+	const recC = (B.conflicts || []).find((c) => c.path === "a.md");
+	check("记下了冲突两侧的哈希", !!(recC && recC.oursHash && recC.theirsHash), JSON.stringify(recC));
+	if (recC) {
+		const blob = async (h) => {
+			const r = await fetch(`${BASE}/v1/blob?vault=${VAULT}&hash=${h}`, {
+				headers: { "X-Sync-Token": TOKEN },
+			});
+			return Buffer.from(await r.arrayBuffer()).toString("utf8");
+		};
+		const oursTxt = await blob(recC.oursHash);
+		const theirsTxt = await blob(recC.theirsHash);
+		check("服务器那版就是 A 的内容", oursTxt.includes("line2-A"), oursTxt.replace(/\n/g, "|"));
+		check("我这版就是 B 的内容", theirsTxt.includes("line2-B"), theirsTxt.replace(/\n/g, "|"));
+		check("两份确实不一样", oursTxt !== theirsTxt);
+	}
+
 	// ---------- 5. 删除传播 ----------
 	console.log("\n[5] Windows 删除文件 → iPhone 应跟着删");
 	fs.rmSync(path.join(dirA, "folder/b.md"));
@@ -230,6 +247,29 @@ const tick = () => new Promise((r) => setTimeout(r, 30));
 		fs.existsSync(path.join(dirB, "big/续传.bin")) &&
 			Buffer.compare(read(dirA, "big/续传.bin"), read(dirB, "big/续传.bin")) === 0
 	);
+
+	console.log("\n[9] 冲突并排对比弹窗");
+	const { ConflictCompareModal } = require("./plugin.cjs");
+	if (!recC) {
+		check("有冲突记录可测", false);
+	} else {
+		const modal = new ConflictCompareModal(B, recC);
+		modal.open();
+		await new Promise((r) => setTimeout(r, 800));
+		const texts = [];
+		const bg = [];
+		(function walk(el) {
+			if (!el) return;
+			if (el.textContent) texts.push(el.textContent);
+			if (el.style && el.style.background) bg.push(el.style.background);
+			(el.children || []).forEach(walk);
+		})(modal.contentEl);
+		check("标题标出了两边", texts.some((t) => t.includes("服务器那版")) && texts.some((t) => t.includes("我推上去的")), texts.slice(0, 3).join(" / "));
+		check("差异行有高亮", bg.length > 0, `${bg.length} 个高亮块`);
+		check("有两条取舍路径", texts.includes("整份用服务器那版") && texts.includes("整份用我这版"));
+		check("能看到两侧原文", texts.some((t) => t.includes("line2-A")) && texts.some((t) => t.includes("line2-B")));
+		modal.close();
+	}
 
 	console.log(`\n结果：通过 ${pass}，失败 ${fail}   (vault=${VAULT})`);
 	process.exit(fail === 0 ? 0 : 1);
