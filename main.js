@@ -34,6 +34,15 @@ var import_obsidian = require("obsidian");
 // src/changelog.ts
 var CHANGELOG = [
   {
+    version: "0.8.1",
+    date: "2026-12-03",
+    items: ["\u8BBE\u7F6E\u9875\u7248\u672C\u6587\u6848\u6539\u4E3A\u539F\u5730\u5237\u65B0\uFF0C\u68C0\u67E5\u66F4\u65B0\u540E\u4FDD\u6301\u5728\u5F53\u524D\u4F4D\u7F6E"],
+    fixes: [
+      "iPhone \u8BBE\u7F6E\u9875\u9876\u90E8\u7684\u8FD4\u56DE\u3001\u5173\u95ED\u6309\u94AE\u4E0D\u518D\u88AB\u4E3B\u9898\u5957\u4E0A\u767D\u8272\u5E95\u5757\uFF0C\u6062\u590D\u6210\u900F\u660E\u56FE\u6807\u6309\u94AE",
+      "\u70B9\u300C\u68C0\u67E5\u66F4\u65B0\u300D\u4E0D\u518D\u91CD\u5EFA\u6574\u4E2A\u8BBE\u7F6E\u9875\u3001\u6EDA\u56DE\u63D2\u4EF6\u9876\u90E8"
+    ]
+  },
+  {
     version: "0.8.0",
     date: "2026-12-03",
     items: [
@@ -2610,6 +2619,8 @@ var SyncSettingTab = class extends import_obsidian.PluginSettingTab {
     const { containerEl } = this;
     containerEl.empty();
     containerEl.addClass("cms-settings");
+    const modalEl = containerEl.closest(".modal");
+    modalEl == null ? void 0 : modalEl.classList.add("cms-settings-modal");
     new import_obsidian.Setting(containerEl).setName("\u4E00\u952E\u914D\u5BF9").setDesc("\u7C98\u8D34\u670D\u52A1\u5668\u7ED9\u7684\u914D\u5BF9\u4E32\uFF0C\u683C\u5F0F \u5730\u5740#\u4EE4\u724C\u3002\u7C98\u5B8C\u81EA\u52A8\u586B\u597D\u4E0B\u9762\u4E24\u9879").addText(
       (t) => t.setPlaceholder("http://47.111.150.105/obsync#\u4EE4\u724C").onChange(async (v) => {
         const s = v.trim();
@@ -2812,18 +2823,29 @@ var SyncSettingTab = class extends import_obsidian.PluginSettingTab {
     );
     new import_obsidian.Setting(containerEl).setName("\u624B\u52A8\u540C\u6B65").setDesc("\u7ACB\u5373\u6267\u884C\u4E00\u6B21\uFF1A\u5148\u63A8\u672C\u5730\u6539\u52A8\uFF0C\u518D\u62C9\u670D\u52A1\u7AEF\u6539\u52A8").addButton((b) => b.setButtonText("\u7ACB\u5373\u540C\u6B65").setCta().onClick(() => this.plugin.sync(true)));
     const run = this.plugin.runningVersion();
-    const inst = this.plugin.installedVersion();
-    const rem = this.plugin.latestRemote;
-    new import_obsidian.Setting(containerEl).setName(`\u8FD0\u884C\u7248\u672C v${run}`).setDesc(
-      (inst !== run ? `\u5DF2\u5B89\u88C5 v${inst}\uFF0C\u91CD\u542F Obsidian \u540E\u751F\u6548\uFF1B` : "") + (rem.version ? `\u670D\u52A1\u5668\u6700\u65B0 v${rem.version}` + (rem.checkedAt ? `\uFF08${new Date(rem.checkedAt).toLocaleTimeString()} \u68C0\u67E5\uFF09` : "") + (isNewerVersion(rem.version, inst) ? "\uFF0C\u6709\u65B0\u7248\u672C\u53EF\u4EE5\u66F4\u65B0" : "\uFF0C\u5DF2\u662F\u6700\u65B0") : "\u8FD8\u6CA1\u68C0\u67E5\u8FC7\u670D\u52A1\u5668\u7248\u672C")
-    ).addButton(
+    const versionSetting = new import_obsidian.Setting(containerEl).setName(`\u8FD0\u884C\u7248\u672C v${run}`).setDesc(this.versionDescription(run)).addButton(
       (b) => b.setButtonText("\u68C0\u67E5\u66F4\u65B0").onClick(async () => {
         b.setButtonText("\u68C0\u67E5\u4E2D\u2026");
-        await this.plugin.checkUpdate(false);
-        this.display();
+        try {
+          await this.plugin.checkUpdate(false);
+        } finally {
+          b.setButtonText("\u68C0\u67E5\u66F4\u65B0");
+          versionSetting.setDesc(this.versionDescription(run));
+        }
       })
     ).addButton((b) => b.setButtonText("\u66F4\u65B0\u65E5\u5FD7").onClick(() => new ChangelogModal(this.plugin).open()));
     new import_obsidian.Setting(containerEl).setName("\u8BCA\u65AD").setDesc("\u590D\u5236\u7248\u672C\u3001\u5E73\u53F0\u3001\u540C\u6B65\u72B6\u6001\u548C\u6700\u8FD1\u9519\u8BEF\uFF0C\u53CD\u9988\u95EE\u9898\u65F6\u76F4\u63A5\u7C98\u8D34").addButton((b) => b.setButtonText("\u590D\u5236\u8BCA\u65AD\u4FE1\u606F").onClick(() => void this.plugin.copyDiagnostics()));
+  }
+  hide() {
+    const modalEl = this.containerEl.closest(".modal");
+    modalEl == null ? void 0 : modalEl.classList.remove("cms-settings-modal");
+    super.hide();
+  }
+  /** 设置页里的版本文案；检查更新后只刷新这一行，不重建整页 */
+  versionDescription(run) {
+    const inst = this.plugin.installedVersion();
+    const rem = this.plugin.latestRemote;
+    return (inst !== run ? `\u5DF2\u5B89\u88C5 v${inst}\uFF0C\u91CD\u542F Obsidian \u540E\u751F\u6548\uFF1B` : "") + (rem.version ? `\u670D\u52A1\u5668\u6700\u65B0 v${rem.version}` + (rem.checkedAt ? `\uFF08${new Date(rem.checkedAt).toLocaleTimeString()} \u68C0\u67E5\uFF09` : "") + (isNewerVersion(rem.version, inst) ? "\uFF0C\u6709\u65B0\u7248\u672C\u53EF\u4EE5\u66F4\u65B0" : "\uFF0C\u5DF2\u662F\u6700\u65B0") : "\u8FD8\u6CA1\u68C0\u67E5\u8FC7\u670D\u52A1\u5668\u7248\u672C");
   }
 };
 var DuplicateModal = class extends import_obsidian.Modal {
