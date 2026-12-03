@@ -646,6 +646,12 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
           changed = true;
           if (this.syncing) this.pendingSync = true;
           else await this.sync(false);
+        } else if (res.status === 401 || res.status === 403) {
+          this.stopWatch();
+          return;
+        } else if (res.status >= 400) {
+          await sleep(1e4);
+          continue;
         }
       } catch (e) {
         if (!alive()) return;
