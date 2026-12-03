@@ -414,6 +414,7 @@ export default class CloudMergeSync extends Plugin {
 	}
 
 	onunload() {
+		document.body.classList.remove("cms-settings-open");
 		this.stopTimer();
 		this.stopWatch();
 		if (this.editTimer !== null) globalThis.clearTimeout(this.editTimer);
