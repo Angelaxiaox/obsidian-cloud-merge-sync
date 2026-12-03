@@ -2799,8 +2799,7 @@ class SyncSettingTab extends PluginSettingTab {
 		containerEl.addClass("cms-settings");
 
 		// 设置页和别的插件共用同一个设置弹窗，样式只在这个 tab 显示期间生效
-		const modalEl = containerEl.closest(".modal") as HTMLElement | null;
-		modalEl?.classList.add("cms-settings-modal");
+		document.body.classList.add("cms-settings-open");
 
 		// 一个字段搞定配对：粘贴 http://host/obsync#token 即可，省得在手机上输 32 位令牌
 		new Setting(containerEl)
@@ -3119,8 +3118,7 @@ class SyncSettingTab extends PluginSettingTab {
 	}
 
 	hide(): void {
-		const modalEl = this.containerEl.closest(".modal") as HTMLElement | null;
-		modalEl?.classList.remove("cms-settings-modal");
+		document.body.classList.remove("cms-settings-open");
 		super.hide();
 	}
 
