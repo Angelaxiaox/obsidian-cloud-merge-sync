@@ -2802,6 +2802,8 @@ class SyncSettingTab extends PluginSettingTab {
 		document.body.classList.add("cms-settings-open");
 
 		// 一个字段搞定配对：粘贴 http://host/obsync#token 即可，省得在手机上输 32 位令牌
+		let serverInput: any = null;
+		let tokenInput: any = null;
 		new Setting(containerEl)
 			.setName("一键配对")
 			.setDesc("粘贴服务器给的配对串，格式 地址#令牌。粘完自动填好下面两项")
@@ -2813,31 +2815,35 @@ class SyncSettingTab extends PluginSettingTab {
 					this.plugin.settings.serverUrl = s.slice(0, i).replace(/\/+$/, "");
 					this.plugin.settings.token = s.slice(i + 1).trim();
 					await this.plugin.persist();
+					// 直接回填两个输入框；不重建整页，避免又把设置页滚回顶部
+					serverInput?.setValue(this.plugin.settings.serverUrl);
+					tokenInput?.setValue(this.plugin.settings.token);
 					new Notice("配对信息已填入，点下面的「测试连接」验证");
-					this.display();
 				})
 			);
 
 		new Setting(containerEl)
 			.setName("服务器地址")
 			.setDesc("例如 https://sync.example.com ，不带结尾斜杠")
-			.addText((t) =>
+			.addText((t) => {
+				serverInput = t;
 				t.setValue(this.plugin.settings.serverUrl).onChange(async (v) => {
 					this.plugin.settings.serverUrl = v.trim();
 					await this.plugin.persist();
 					this.plugin.startWatch();
-				})
-			);
+				});
+			});
 
 		new Setting(containerEl)
 			.setName("访问令牌")
 			.setDesc("与服务端 -token 参数一致；留空表示服务端未开启校验")
-			.addText((t) =>
+			.addText((t) => {
+				tokenInput = t;
 				t.setValue(this.plugin.settings.token).onChange(async (v) => {
 					this.plugin.settings.token = v.trim();
 					await this.plugin.persist();
-				})
-			);
+				});
+			});
 
 		new Setting(containerEl)
 			.setName("仓库 ID")
