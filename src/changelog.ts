@@ -9,6 +9,15 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
 	{
+		version: "0.8.1",
+		date: "2026-12-03",
+		items: ["设置页版本文案改为原地刷新，检查更新后保持在当前位置"],
+		fixes: [
+			"iPhone 设置页顶部的返回、关闭按钮不再被主题套上白色底块，恢复成透明图标按钮",
+			"点「检查更新」不再重建整个设置页、滚回插件顶部",
+		],
+	},
+	{
 		version: "0.8.0",
 		date: "2026-12-03",
 		items: [
