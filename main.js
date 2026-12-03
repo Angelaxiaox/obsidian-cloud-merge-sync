@@ -34,6 +34,19 @@ var import_obsidian = require("obsidian");
 // src/changelog.ts
 var CHANGELOG = [
   {
+    version: "0.8.2",
+    date: "2026-12-03",
+    items: [
+      "\u65B0\u589E\u300C\u5141\u8BB8\u6279\u91CF\u5220\u9664\uFF08\u5371\u9669\uFF09\u300D\u5F00\u5173\uFF0C\u9ED8\u8BA4\u5173\u95ED\uFF1B\u672C\u5730\u6587\u4EF6\u6570\u9AA4\u964D\u65F6\u5148\u4E2D\u6B62\u540C\u6B65\uFF0C\u4E0D\u518D\u628A\u4E91\u7AEF\u6587\u4EF6\u8BEF\u5224\u6210\u672C\u5730\u5220\u9664",
+      "\u9996\u6B21\u540C\u6B65\u62C9\u53D6\u672A\u5B8C\u6210\u65F6\u4E0D\u518D\u7EE7\u7EED\u4E0A\u4F20\uFF0C\u907F\u514D\u7D22\u5F15\u6CA1\u52A0\u8F7D\u5B8C\u5C31\u628A\u4E91\u7AEF\u5220\u7A7A"
+    ],
+    fixes: [
+      "\u4FEE\u590D iPhone \u66F4\u65B0/\u91CD\u542F\u540E\u540C\u6B65\u53EF\u80FD\u628A\u5927\u91CF\u4E91\u7AEF\u6587\u4EF6\u5F53\u6210\u201C\u672C\u5730\u5DF2\u5220\u9664\u201D\u5E76\u63A8\u9001\u5220\u9664\u7684\u95EE\u9898",
+      "\u626B\u63CF\u540E\u6587\u4EF6\u88AB iOS \u56DE\u6536\u3001\u63D0\u793A\u201C\u6587\u4EF6\u4E0D\u5B58\u5728\u201D\u65F6\u6309\u8DF3\u8FC7\u5904\u7406\uFF0C\u4E0D\u518D\u4E2D\u65AD\u6574\u8F6E\u540C\u6B65",
+      "\u6279\u91CF\u5220\u9664\u4FDD\u62A4\u4F1A\u540C\u65F6\u8986\u76D6\u6587\u4EF6\u548C\u76EE\u5F55\uFF0C\u5E76\u5728\u5220\u9664\u524D\u7ED9\u51FA\u660E\u786E\u63D0\u793A"
+    ]
+  },
+  {
     version: "0.8.1",
     date: "2026-12-03",
     items: [
@@ -258,6 +271,7 @@ var DEFAULTS = {
   autoRetry: true,
   autoUpdate: true,
   maxFileMB: 50,
+  allowBulkDelete: false,
   updateMode: "auto",
   installedVersion: "",
   excluded: ".obsidian, .trash, node_modules",
@@ -716,14 +730,14 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
     }
     throw last;
   }
-  async post(p, payload, timeoutMs = 12e4) {
+  async post(p, payload, timeoutMs = 12e4, extraHeaders = {}) {
     return this.withRetry(async () => {
       var _a;
       const res = await this.req(
         {
           url: this.url(p),
           method: "POST",
-          headers: this.headers(),
+          headers: { ...this.headers(), ...extraHeaders },
           contentType: "application/json",
           body: JSON.stringify(payload),
           throw: false
@@ -821,7 +835,10 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
     let ok = false;
     try {
       if (this.settings.lastRev === 0) {
-        await this.pullChanges();
+        const pulled = await this.pullChanges();
+        if (!pulled) {
+          throw new Error("\u9996\u6B21\u540C\u6B65\u62C9\u53D6\u672A\u5B8C\u6210\uFF0C\u5DF2\u4E2D\u6B62\u4E0A\u4F20\uFF0C\u907F\u514D\u628A\u4E91\u7AEF\u6587\u4EF6\u8BEF\u5224\u4E3A\u672C\u5730\u5220\u9664\uFF1B\u7A0D\u540E\u4F1A\u81EA\u52A8\u91CD\u8BD5");
+        }
         await this.pushChanges(false);
         await this.pullChanges();
       } else {
@@ -881,6 +898,7 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
   /** 返回重试等待毫秒数；0 表示不重试（配置错或已放弃） */
   nextRetryDelay(msg) {
     if (!this.settings.autoRetry) return 0;
+    if (msg.includes("\u5B89\u5168\u68C0\u67E5\uFF1A")) return 0;
     const m = /HTTP (\d{3})/.exec(msg);
     if (m && Number(m[1]) < 500) return 0;
     if (this.failCount >= 8) return 0;
@@ -1337,16 +1355,69 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
   /** 4xx 里有些是单文件问题：跳过它继续传，不要让整轮同步陪葬 */
   isFatal(e) {
     var _a;
-    const m = /HTTP (\d{3})/.exec(String((_a = e == null ? void 0 : e.message) != null ? _a : e));
+    const raw = String((_a = e == null ? void 0 : e.message) != null ? _a : e);
+    if (this.isMissingFileError(e)) return false;
+    const m = /HTTP (\d{3})/.exec(raw);
     if (!m) return true;
     const code = Number(m[1]);
     if (code === 401 || code === 403 || code === 429) return true;
     if (code >= 500) return true;
     return false;
   }
+  /** Obsidian/iOS 在文件被回收、iCloud 未下载完时抛出的“不存在”类错误 */
+  isMissingFileError(e) {
+    var _a;
+    return /doesn'?t exist|does not exist|not found|ENOENT|no such file|不存在|未能打开文件/i.test(
+      String((_a = e == null ? void 0 : e.message) != null ? _a : e)
+    );
+  }
   noteFailure(path, e) {
     this.stats.failed++;
     console.warn("[cloud-merge-sync] \u5355\u6587\u4EF6\u5931\u8D25:", path, e);
+  }
+  bulkDeleteHeaders() {
+    return this.settings.allowBulkDelete ? { "X-Bulk-Delete-Confirm": "1" } : {};
+  }
+  /**
+   * 批量删除保护。手机端 Obsidian 刚更新/刚启动时，vault 的文件索引可能还没加载完，
+   * 这时全量扫描会看到“0 个或明显变少的文件”，旧逻辑会把它们当成用户删除并推到云端。
+   * 这里在发出任何 delete 之前做一次比例检查；确认要批量删除的人可以临时打开设置里的开关。
+   */
+  assertDeleteSafety(localFiles, fileDeletes, folderDeletes = []) {
+    if (this.settings.allowBulkDelete) return;
+    const tracked = Object.keys(this.files).length;
+    const trackedFolders = Object.keys(this.folders).length;
+    const totalDeletes = fileDeletes.length + folderDeletes.length;
+    const fail = (detail) => {
+      throw new Error(
+        `\u5B89\u5168\u68C0\u67E5\uFF1A${detail}\uFF0C\u5DF2\u4E2D\u6B62\u672C\u8F6E\u540C\u6B65\uFF0C\u672A\u5220\u9664\u4EFB\u4F55\u4E91\u7AEF\u6587\u4EF6\u3002\u8BF7\u786E\u8BA4 Obsidian \u5DF2\u5B8C\u6210\u52A0\u8F7D\uFF1B\u5982\u786E\u5B9E\u8981\u6279\u91CF\u5220\u9664\uFF0C\u8BF7\u5728\u63D2\u4EF6\u8BBE\u7F6E\u91CC\u4E34\u65F6\u6253\u5F00\u300C\u5141\u8BB8\u6279\u91CF\u5220\u9664\uFF08\u5371\u9669\uFF09\u300D\u3002`
+      );
+    };
+    if (tracked >= 30 && localFiles === 0 && fileDeletes.length > 0) {
+      fail(`\u672C\u5730\u626B\u63CF\u5230 0 \u4E2A\u6587\u4EF6\uFF0C\u4F46\u8DDF\u8E2A\u8BB0\u5F55\u91CC\u8FD8\u6709 ${tracked} \u4E2A\uFF0C\u7591\u4F3C vault \u7D22\u5F15\u5C1A\u672A\u52A0\u8F7D`);
+    }
+    if (tracked >= 200 && fileDeletes.length >= 50 && localFiles < tracked) {
+      fail(
+        `\u672C\u8F6E\u8981\u5220\u9664 ${fileDeletes.length} \u4E2A\u4E91\u7AEF\u6587\u4EF6\uFF0C\u800C\u672C\u5730\u53EA\u626B\u63CF\u5230 ${localFiles} \u4E2A\uFF08\u8DDF\u8E2A ${tracked} \u4E2A\uFF09\uFF0C\u7591\u4F3C\u6587\u4EF6\u7D22\u5F15\u4E0D\u5B8C\u6574`
+      );
+    }
+    if (tracked >= 50) {
+      const ratio = fileDeletes.length / tracked;
+      if (fileDeletes.length >= 20 && (ratio >= 0.2 || localFiles < tracked * 0.6)) {
+        fail(
+          `\u672C\u8F6E\u8981\u5220\u9664 ${fileDeletes.length} \u4E2A\u4E91\u7AEF\u6587\u4EF6\uFF08\u5360\u8DDF\u8E2A\u6587\u4EF6 ${Math.round(ratio * 100)}%\uFF09\uFF0C\u672C\u5730\u53EA\u626B\u63CF\u5230 ${localFiles} \u4E2A`
+        );
+      }
+      if (totalDeletes >= 30 && totalDeletes / tracked >= 0.25) {
+        fail(`\u672C\u8F6E\u8981\u5220\u9664 ${totalDeletes} \u4E2A\u4E91\u7AEF\u6761\u76EE\uFF08\u6587\u4EF6+\u76EE\u5F55\uFF09\uFF0C\u5360\u8DDF\u8E2A\u6587\u4EF6 ${Math.round(totalDeletes / tracked * 100)}%`);
+      }
+    }
+    if (trackedFolders >= 20) {
+      const ratio = folderDeletes.length / trackedFolders;
+      if (folderDeletes.length >= 10 && ratio >= 0.2) {
+        fail(`\u672C\u8F6E\u8981\u5220\u9664 ${folderDeletes.length} \u4E2A\u4E91\u7AEF\u76EE\u5F55\uFF08\u5360\u8DDF\u8E2A\u76EE\u5F55 ${Math.round(ratio * 100)}%\uFF09`);
+      }
+    }
   }
   /** 同步空目录：服务端只存文件时，新建仓库后空文件夹会消失 */
   async pushFolders(incremental) {
@@ -1376,15 +1447,21 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
         this.noteFailure(p, e);
       }
     }
-    for (const p of Object.keys(this.folders)) {
-      if (present.has(p) || this.isExcluded(p)) continue;
+    const folderDeletes = Object.keys(this.folders).filter((p) => !present.has(p) && !this.isExcluded(p));
+    this.assertDeleteSafety(all.length, [], folderDeletes);
+    for (const p of folderDeletes) {
       try {
-        await this.post("/v1/delete", {
-          vault: this.settings.vaultId,
-          path: p,
-          device: this.settings.deviceName,
-          base: ""
-        });
+        await this.post(
+          "/v1/delete",
+          {
+            vault: this.settings.vaultId,
+            path: p,
+            device: this.settings.deviceName,
+            base: ""
+          },
+          12e4,
+          this.bulkDeleteHeaders()
+        );
         delete this.folders[p];
         this.stats.dirs++;
       } catch (e) {
@@ -1540,6 +1617,7 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
         todo = todo.filter((f) => !moved.news.has(f.path));
       }
     }
+    this.assertDeleteSafety(all.length, deletes);
     this.progress = {
       phase: "push",
       done: 0,
@@ -1555,6 +1633,13 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
       if (token !== this.runToken) throw new Error(SUPERSEDED);
       const rec = this.files[f.path];
       const size = (_c = (_b = f.stat) == null ? void 0 : _b.size) != null ? _c : 0;
+      if (!this.app.vault.getAbstractFileByPath(f.path)) {
+        this.dirty.delete(f.path);
+        this.progress.done++;
+        this.progress.bytesDone += size;
+        this.paint();
+        continue;
+      }
       if (maxBytes > 0 && size > maxBytes) {
         this.stats.skipped++;
         this.dirty.delete(f.path);
@@ -1591,8 +1676,13 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
         await this.applyPushResult(f, res);
         this.dirty.delete(f.path);
       } catch (e) {
-        if (this.isFatal(e)) throw e;
-        this.noteFailure(f.path, e);
+        if (this.isMissingFileError(e)) {
+          this.dirty.delete(f.path);
+        } else if (this.isFatal(e)) {
+          throw e;
+        } else {
+          this.noteFailure(f.path, e);
+        }
       }
       this.progress.done++;
       this.progress.bytesDone += size;
@@ -1609,12 +1699,17 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
         continue;
       }
       try {
-        const res = await this.post("/v1/delete", {
-          vault: this.settings.vaultId,
-          path: p,
-          device: this.settings.deviceName,
-          base: rec.hash
-        });
+        const res = await this.post(
+          "/v1/delete",
+          {
+            vault: this.settings.vaultId,
+            path: p,
+            device: this.settings.deviceName,
+            base: rec.hash
+          },
+          12e4,
+          this.bulkDeleteHeaders()
+        );
         if (res.status === "conflict") {
           new import_obsidian.Notice(`\u300C${p}\u300D\u5728\u522B\u5904\u88AB\u4FEE\u6539\u8FC7\uFF0C\u672C\u6B21\u4E0D\u5220\u9664`, 8e3);
           this.dirtyDeleted.delete(p);
@@ -2728,6 +2823,14 @@ var SyncSettingTab = class extends import_obsidian.PluginSettingTab {
     new import_obsidian.Setting(containerEl).setName("\u65AD\u7EBF\u81EA\u52A8\u7EED\u4F20").setDesc("\u7F51\u7EDC\u4E2D\u65AD\u540E\u81EA\u52A8\u91CD\u8BD5\u5E76\u63A5\u7740\u4F20\uFF0C\u5DF2\u5B8C\u6210\u7684\u6587\u4EF6\u4E0D\u4F1A\u91CD\u4F20\uFF08\u6700\u591A\u91CD\u8BD5 8 \u6B21\uFF09").addToggle(
       (t) => t.setValue(this.plugin.settings.autoRetry).onChange(async (v) => {
         this.plugin.settings.autoRetry = v;
+        await this.plugin.persist();
+      })
+    );
+    new import_obsidian.Setting(containerEl).setName("\u5141\u8BB8\u6279\u91CF\u5220\u9664\uFF08\u5371\u9669\uFF09").setDesc(
+      "\u9ED8\u8BA4\u5173\u95ED\u3002\u5173\u95ED\u65F6\uFF0C\u5982\u679C\u672C\u5730\u626B\u63CF\u5230\u7684\u6587\u4EF6\u6570\u9AA4\u964D\u3001\u4E00\u6B21\u8981\u5220\u5927\u91CF\u4E91\u7AEF\u6587\u4EF6\uFF0C\u63D2\u4EF6\u4F1A\u4E2D\u6B62\u5E76\u63D0\u793A\uFF1B\u53EA\u6709\u786E\u8BA4\u8981\u5728\u4E91\u7AEF\u6279\u91CF\u5220\u9664\u65F6\u624D\u4E34\u65F6\u6253\u5F00\u3002"
+    ).addToggle(
+      (t) => t.setValue(Boolean(this.plugin.settings.allowBulkDelete)).onChange(async (v) => {
+        this.plugin.settings.allowBulkDelete = v;
         await this.plugin.persist();
       })
     );
