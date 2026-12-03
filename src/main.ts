@@ -2798,6 +2798,10 @@ class SyncSettingTab extends PluginSettingTab {
 		containerEl.empty();
 		containerEl.addClass("cms-settings");
 
+		// 设置页和别的插件共用同一个设置弹窗，样式只在这个 tab 显示期间生效
+		const modalEl = containerEl.closest(".modal") as HTMLElement | null;
+		modalEl?.classList.add("cms-settings-modal");
+
 		// 一个字段搞定配对：粘贴 http://host/obsync#token 即可，省得在手机上输 32 位令牌
 		new Setting(containerEl)
 			.setName("一键配对")
@@ -3091,23 +3095,19 @@ class SyncSettingTab extends PluginSettingTab {
 
 		// 版本信息放最下面，和其他插件的习惯一致
 		const run = this.plugin.runningVersion();
-		const inst = this.plugin.installedVersion();
-		const rem = this.plugin.latestRemote;
-		new Setting(containerEl)
+		const versionSetting = new Setting(containerEl)
 			.setName(`运行版本 v${run}`)
-			.setDesc(
-				(inst !== run ? `已安装 v${inst}，重启 Obsidian 后生效；` : "") +
-					(rem.version
-						? `服务器最新 v${rem.version}` +
-						  (rem.checkedAt ? `（${new Date(rem.checkedAt).toLocaleTimeString()} 检查）` : "") +
-						  (isNewerVersion(rem.version, inst) ? "，有新版本可以更新" : "，已是最新")
-						: "还没检查过服务器版本")
-			)
+			.setDesc(this.versionDescription(run))
 			.addButton((b) =>
 				b.setButtonText("检查更新").onClick(async () => {
 					b.setButtonText("检查中…");
-					await this.plugin.checkUpdate(false);
-					this.display();
+					try {
+						await this.plugin.checkUpdate(false);
+					} finally {
+						b.setButtonText("检查更新");
+						// 只刷新版本文案，不调用 display()，否则设置页会滚回顶部
+						versionSetting.setDesc(this.versionDescription(run));
+					}
 				})
 			)
 			.addButton((b) => b.setButtonText("更新日志").onClick(() => new ChangelogModal(this.plugin).open()));
@@ -3116,6 +3116,26 @@ class SyncSettingTab extends PluginSettingTab {
 			.setName("诊断")
 			.setDesc("复制版本、平台、同步状态和最近错误，反馈问题时直接粘贴")
 			.addButton((b) => b.setButtonText("复制诊断信息").onClick(() => void this.plugin.copyDiagnostics()));
+	}
+
+	hide(): void {
+		const modalEl = this.containerEl.closest(".modal") as HTMLElement | null;
+		modalEl?.classList.remove("cms-settings-modal");
+		super.hide();
+	}
+
+	/** 设置页里的版本文案；检查更新后只刷新这一行，不重建整页 */
+	private versionDescription(run: string): string {
+		const inst = this.plugin.installedVersion();
+		const rem = this.plugin.latestRemote;
+		return (
+			(inst !== run ? `已安装 v${inst}，重启 Obsidian 后生效；` : "") +
+			(rem.version
+				? `服务器最新 v${rem.version}` +
+				  (rem.checkedAt ? `（${new Date(rem.checkedAt).toLocaleTimeString()} 检查）` : "") +
+				  (isNewerVersion(rem.version, inst) ? "，有新版本可以更新" : "，已是最新")
+				: "还没检查过服务器版本")
+		);
 	}
 }
 
@@ -3276,3 +3296,8 @@ export {
 	ChangelogModal,
 	parseConflictHunks,
 };
+
+
+
+
+
