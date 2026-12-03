@@ -549,6 +549,13 @@ export default class CloudMergeSync extends Plugin {
 					changed = true;
 					if (this.syncing) this.pendingSync = true;
 					else await this.sync(false);
+				} else if (res.status === 401 || res.status === 403) {
+					// 令牌被吊销/填错：长轮询没有意义，停掉，等用户改设置
+					this.stopWatch();
+					return;
+				} else if (res.status >= 400) {
+					await sleep(10000);
+					continue;
 				}
 			} catch (e) {
 				// 网络断开/服务端重启：等 10 秒再挂，不要刷屏
@@ -3269,8 +3276,3 @@ export {
 	ChangelogModal,
 	parseConflictHunks,
 };
-
-
-
-
-
