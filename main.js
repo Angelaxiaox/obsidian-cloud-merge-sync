@@ -1410,16 +1410,22 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
   }
   async cleanupDeletedDirs() {
     for (const p of Array.from(this.dirDeletes)) {
-      this.dirDeletes.delete(p);
       const af = this.app.vault.getAbstractFileByPath(p);
-      if (!af || !(af instanceof import_obsidian.TFolder) && !Array.isArray(af.children)) continue;
-      if (af.children && af.children.length === 0) {
-        try {
-          this.beginRemoteWrite();
-          await this.app.vault.adapter.rmdir(p, false);
-          this.stats.del++;
-        } catch (e) {
-        }
+      if (!af || !(af instanceof import_obsidian.TFolder) && !Array.isArray(af.children)) {
+        this.dirDeletes.delete(p);
+        continue;
+      }
+      if (af.children && af.children.length > 0) {
+        this.dirDeletes.delete(p);
+        continue;
+      }
+      try {
+        this.beginRemoteWrite();
+        await this.app.vault.adapter.rmdir(p, false);
+        this.dirDeletes.delete(p);
+        this.stats.del++;
+      } catch (e) {
+        console.warn("\u4E91\u540C\u6B65\uFF1A\u5220\u9664\u7A7A\u76EE\u5F55\u5931\u8D25", p, e);
       }
     }
   }
