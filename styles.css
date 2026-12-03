@@ -7,8 +7,10 @@
  */
 body.is-mobile .cms-settings-modal > button:not(.mod-cta),
 body.is-mobile .cms-settings-modal > .clickable-icon,
+body.is-mobile .cms-settings-modal .modal-header > *,
 body.is-mobile .cms-settings-modal .modal-header button,
 body.is-mobile .cms-settings-modal .modal-header .clickable-icon,
+body.is-mobile .cms-settings-modal .modal-nav-buttons,
 body.is-mobile .cms-settings-modal .modal-nav-button,
 body.is-mobile .cms-settings-modal .modal-close-button {
 	background: transparent !important;
