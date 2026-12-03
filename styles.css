@@ -5,14 +5,14 @@
  * 在 iPhone 上看着像两块突兀的矩形。只在本插件设置页显示期间还原成透明图标按钮，
  * 不碰设置项里的普通按钮，也不影响其他插件的设置页。
  */
-body.is-mobile .cms-settings-modal > button:not(.mod-cta),
-body.is-mobile .cms-settings-modal > .clickable-icon,
-body.is-mobile .cms-settings-modal .modal-header > *,
-body.is-mobile .cms-settings-modal .modal-header button,
-body.is-mobile .cms-settings-modal .modal-header .clickable-icon,
-body.is-mobile .cms-settings-modal .modal-nav-buttons,
-body.is-mobile .cms-settings-modal .modal-nav-button,
-body.is-mobile .cms-settings-modal .modal-close-button {
+body.is-mobile.cms-settings-open .modal.mod-settings > button:not(.mod-cta),
+body.is-mobile.cms-settings-open .modal.mod-settings > .clickable-icon,
+body.is-mobile.cms-settings-open .modal.mod-settings .modal-header > *,
+body.is-mobile.cms-settings-open .modal.mod-settings .modal-header button,
+body.is-mobile.cms-settings-open .modal.mod-settings .modal-header .clickable-icon,
+body.is-mobile.cms-settings-open .modal.mod-settings .modal-nav-buttons,
+body.is-mobile.cms-settings-open .modal.mod-settings .modal-nav-button,
+body.is-mobile.cms-settings-open .modal.mod-settings .modal-close-button {
 	background: transparent !important;
 	background-color: transparent !important;
 	border: none !important;
