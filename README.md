@@ -13,6 +13,10 @@ Obsidian 插件：**服务端权威同步**。客户端只上传改动，合并�
 - 只拉增量（`rev > since`），不 list 整个远端
 - 空仓库首次同步自动全量下载，目录结构原样还原
 - 大文件自动分块（>4MB 走 1MB 分片），断在半路下次同步从断点接着传，不用从头上传
+- 桌面端大文件按偏移直接读磁盘，不再先整份读进内存；服务端 blob 按文件流发送，支持 Range
+- 目录改名递归迁移历史，整目录删除可一键恢复；外部工具改名也能自动识别并继承历史
+- 近实时同步：25 秒长轮询 `/v1/watch`，有变更立即拉；可暂停自动同步
+- 冲突默认策略：手动 / 保留本地 / 用服务器 / 谁新用谁
 - 冲突并排对比：命令面板「查看未处理的冲突」，左右两栏看两边原文，一键「整份用我这版 / 用服务器那版」
 - 选择性同步：设置页里维护排除列表，或在文件列表里右键「云同步：不同步这个」
 - 设备令牌：每台设备一个独立令牌，丢设备只吊销那一台
@@ -28,7 +32,7 @@ Obsidian 插件：**服务端权威同步**。客户端只上传改动，合并�
 
 ### 方式二：手动
 
-把 `main.js`、`manifest.json` 放进 `<仓库>/.obsidian/plugins/obsidian-cloud-merge-sync/`。
+把 `main.js`、`manifest.json`、`styles.css` 放进 `<仓库>/.obsidian/plugins/obsidian-cloud-merge-sync/`。
 桌面端可行；iOS 上 `.obsidian` 不可见，做不到。
 
 ### 方式三：官方市场
@@ -55,8 +59,11 @@ Go 单文件，零第三方依赖，常驻内存约 4MB。见 [设计文档](htt
 
 ```bash
 npm install
-npm run build          # 产出 main.js
-node test/e2e.js       # 端到端测试，需要可访问的服务端
+npm run typecheck        # tsc --noEmit
+npm run build            # 产出 main.js
+node test/server-api.js  # 服务端接口（需本地服务端）
+node test/features.js    # 目录改名 / 外部改名 / 冲突策略 / 整目录恢复
+node test/e2e.js         # 端到端测试，需要可访问的服务端
 ```
 
 `test/` 下是 Obsidian 运行时的最小桩，用真实文件系统模拟两个 vault，验证合并、冲突、删除、全量下载。
