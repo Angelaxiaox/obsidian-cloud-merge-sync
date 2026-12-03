@@ -1,9 +1,8 @@
 /* Cloud Merge Sync —— 窄屏适配：设置页留白、弹窗不撑太宽、标题不被状态栏或关闭按钮压住 */
 
 /*
- * Minimal 等主题会给设置弹窗里的所有 button 加底色，顶部返回和关闭也被套成白色胶囊，
- * 在 iPhone 上看着像两块突兀的矩形。只在本插件设置页显示期间还原成透明图标按钮，
- * 不碰设置项里的普通按钮，也不影响其他插件的设置页。
+ * 移动端设置弹窗会把顶部返回/关闭按钮渲染成带底色的胶囊，部分主题下是一块很突兀的白底。
+ * 只在本插件设置页显示期间还原成透明图标按钮，不碰设置项里的普通按钮，也不影响其他插件的设置页。
  */
 body.is-mobile.cms-settings-open .modal.mod-settings > button:not(.mod-cta),
 body.is-mobile.cms-settings-open .modal.mod-settings > .clickable-icon,
