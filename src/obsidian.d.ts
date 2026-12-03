@@ -7,8 +7,10 @@ declare module "obsidian" {
 		addCommand(cmd: any): void;
 		addRibbonIcon(icon: string, title: string, cb: (evt: any) => any): any;
 		addSettingTab(tab: any): void;
+		addStatusBarItem(): any;
 		registerInterval(id: any): any;
 		registerEvent(e: any): any;
+		registerDomEvent(el: any, event: string, cb: (evt: any) => any): any;
 		loadData(): Promise<any>;
 		saveData(data: any): Promise<any>;
 		onload(): Promise<void> | void;
@@ -20,6 +22,7 @@ declare module "obsidian" {
 		plugin: any;
 		containerEl: any;
 		display(): void;
+		hide(): void;
 	}
 	export class Setting {
 		constructor(containerEl: any);
@@ -36,6 +39,16 @@ declare module "obsidian" {
 		setMessage(m: string): this;
 		hide(): void;
 	}
+	export class Modal {
+		constructor(app: any);
+		app: any;
+		modalEl: any;
+		contentEl: any;
+		open(): void;
+		close(): void;
+		onOpen(): void;
+		onClose(): void;
+	}
 	export class TFile {
 		path: string;
 		name: string;
@@ -48,4 +61,15 @@ declare module "obsidian" {
 	export function requestUrl(req: any): Promise<any>;
 	export function normalizePath(p: string): string;
 	export function debounce<T extends (...a: any[]) => any>(fn: T, wait: number, reset?: boolean): T;
+}
+
+declare global {
+	interface HTMLElement {
+		empty(): void;
+		addClass(cls: string): void;
+		removeClass(cls: string): void;
+		createEl(tag: string, opt?: any): any;
+		createDiv(opt?: any): any;
+		setText(text: string): void;
+	}
 }
