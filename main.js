@@ -2619,8 +2619,7 @@ var SyncSettingTab = class extends import_obsidian.PluginSettingTab {
     const { containerEl } = this;
     containerEl.empty();
     containerEl.addClass("cms-settings");
-    const modalEl = containerEl.closest(".modal");
-    modalEl == null ? void 0 : modalEl.classList.add("cms-settings-modal");
+    document.body.classList.add("cms-settings-open");
     new import_obsidian.Setting(containerEl).setName("\u4E00\u952E\u914D\u5BF9").setDesc("\u7C98\u8D34\u670D\u52A1\u5668\u7ED9\u7684\u914D\u5BF9\u4E32\uFF0C\u683C\u5F0F \u5730\u5740#\u4EE4\u724C\u3002\u7C98\u5B8C\u81EA\u52A8\u586B\u597D\u4E0B\u9762\u4E24\u9879").addText(
       (t) => t.setPlaceholder("http://47.111.150.105/obsync#\u4EE4\u724C").onChange(async (v) => {
         const s = v.trim();
@@ -2837,8 +2836,7 @@ var SyncSettingTab = class extends import_obsidian.PluginSettingTab {
     new import_obsidian.Setting(containerEl).setName("\u8BCA\u65AD").setDesc("\u590D\u5236\u7248\u672C\u3001\u5E73\u53F0\u3001\u540C\u6B65\u72B6\u6001\u548C\u6700\u8FD1\u9519\u8BEF\uFF0C\u53CD\u9988\u95EE\u9898\u65F6\u76F4\u63A5\u7C98\u8D34").addButton((b) => b.setButtonText("\u590D\u5236\u8BCA\u65AD\u4FE1\u606F").onClick(() => void this.plugin.copyDiagnostics()));
   }
   hide() {
-    const modalEl = this.containerEl.closest(".modal");
-    modalEl == null ? void 0 : modalEl.classList.remove("cms-settings-modal");
+    document.body.classList.remove("cms-settings-open");
     super.hide();
   }
   /** 设置页里的版本文案；检查更新后只刷新这一行，不重建整页 */
