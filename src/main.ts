@@ -20,6 +20,8 @@ interface SyncSettings {
 	autoUpdate: boolean;
 	/** 单文件上限（MB），超过就跳过并在同步结果里提示，避免手机内存被打爆 */
 	maxFileMB: number;
+	/** 允许一次同步删除大量云端文件；默认关闭，防止手机端索引未加载完时误删 */
+	allowBulkDelete?: boolean;
 	/** auto=自动装、notify=只提示、off=不检查 */
 	updateMode?: UpdateMode;
 	/** 已经落盘过的最新版本，防止热更新后 manifest 版本没刷新导致重复下载 */
@@ -56,6 +58,7 @@ const DEFAULTS: SyncSettings = {
 	autoRetry: true,
 	autoUpdate: true,
 	maxFileMB: 50,
+	allowBulkDelete: false,
 	updateMode: "auto",
 	installedVersion: "",
 	excluded: ".obsidian, .trash, node_modules",
@@ -618,13 +621,18 @@ export default class CloudMergeSync extends Plugin {
 		throw last;
 	}
 
-	private async post(p: string, payload: any, timeoutMs = 120000): Promise<any> {
+	private async post(
+		p: string,
+		payload: any,
+		timeoutMs = 120000,
+		extraHeaders: Record<string, string> = {}
+	): Promise<any> {
 		return this.withRetry(async () => {
 			const res = await this.req(
 				{
 					url: this.url(p),
 					method: "POST",
-					headers: this.headers(),
+					headers: { ...this.headers(), ...extraHeaders },
 					contentType: "application/json",
 					body: JSON.stringify(payload),
 					throw: false,
@@ -744,7 +752,13 @@ export default class CloudMergeSync extends Plugin {
 			// 首次同步必须先拉一遍建立基线，否则每个文件都会因为 base 为空被当成并发新建，
 			// 服务端会给你刷出一堆冲突副本
 			if (this.settings.lastRev === 0) {
-				await this.pullChanges();
+				// 首次同步必须先完整拉到基线。拉取有任何一个文件失败都不能继续上传：
+				// 手机端文件索引没加载完时，继续上传会把“本地没看到”误判成“用户删了”，
+				// 从而把云端文件批量删掉。
+				const pulled = await this.pullChanges();
+				if (!pulled) {
+					throw new Error("首次同步拉取未完成，已中止上传，避免把云端文件误判为本地删除；稍后会自动重试");
+				}
 				await this.pushChanges(false);
 				// 首轮是“先拉基线再推”，推完必须再拉一次把 lastRev 前移，
 				// 否则下一轮仍会被当成首次同步，先拉旧清单把刚改名的旧路径又建回来。
@@ -831,6 +845,8 @@ export default class CloudMergeSync extends Plugin {
 	/** 返回重试等待毫秒数；0 表示不重试（配置错或已放弃） */
 	private nextRetryDelay(msg: string): number {
 		if (!this.settings.autoRetry) return 0;
+		// 批量删除保护是“等用户确认”的终止态，自动重试只会反复弹窗。
+		if (msg.includes("安全检查：")) return 0;
 		// 4xx 是配置/权限问题，重试只会一直错
 		const m = /HTTP (\d{3})/.exec(msg);
 		if (m && Number(m[1]) < 500) return 0;
@@ -1355,7 +1371,9 @@ export default class CloudMergeSync extends Plugin {
 
 	/** 4xx 里有些是单文件问题：跳过它继续传，不要让整轮同步陪葬 */
 	private isFatal(e: any): boolean {
-		const m = /HTTP (\d{3})/.exec(String(e?.message ?? e));
+		const raw = String(e?.message ?? e);
+		if (this.isMissingFileError(e)) return false;
+		const m = /HTTP (\d{3})/.exec(raw);
 		if (!m) return true; // 网络错误/超时：整轮停下来重试更稳
 		const code = Number(m[1]);
 		if (code === 401 || code === 403 || code === 429) return true;
@@ -1363,9 +1381,66 @@ export default class CloudMergeSync extends Plugin {
 		return false;
 	}
 
+	/** Obsidian/iOS 在文件被回收、iCloud 未下载完时抛出的“不存在”类错误 */
+	private isMissingFileError(e: any): boolean {
+		return /doesn'?t exist|does not exist|not found|ENOENT|no such file|不存在|未能打开文件/i.test(
+			String(e?.message ?? e)
+		);
+	}
+
 	private noteFailure(path: string, e: any): void {
 		this.stats.failed++;
 		console.warn("[cloud-merge-sync] 单文件失败:", path, e);
+	}
+
+	private bulkDeleteHeaders(): Record<string, string> {
+		return this.settings.allowBulkDelete ? { "X-Bulk-Delete-Confirm": "1" } : {};
+	}
+
+	/**
+	 * 批量删除保护。手机端 Obsidian 刚更新/刚启动时，vault 的文件索引可能还没加载完，
+	 * 这时全量扫描会看到“0 个或明显变少的文件”，旧逻辑会把它们当成用户删除并推到云端。
+	 * 这里在发出任何 delete 之前做一次比例检查；确认要批量删除的人可以临时打开设置里的开关。
+	 */
+	private assertDeleteSafety(localFiles: number, fileDeletes: string[], folderDeletes: string[] = []): void {
+		if (this.settings.allowBulkDelete) return;
+		const tracked = Object.keys(this.files).length;
+		const trackedFolders = Object.keys(this.folders).length;
+		const totalDeletes = fileDeletes.length + folderDeletes.length;
+		const fail = (detail: string) => {
+			throw new Error(
+				`安全检查：${detail}，已中止本轮同步，未删除任何云端文件。` +
+					`请确认 Obsidian 已完成加载；如确实要批量删除，请在插件设置里临时打开「允许批量删除（危险）」。`
+			);
+		};
+
+		if (tracked >= 30 && localFiles === 0 && fileDeletes.length > 0) {
+			fail(`本地扫描到 0 个文件，但跟踪记录里还有 ${tracked} 个，疑似 vault 索引尚未加载`);
+		}
+		if (tracked >= 200 && fileDeletes.length >= 50 && localFiles < tracked) {
+			fail(
+				`本轮要删除 ${fileDeletes.length} 个云端文件，而本地只扫描到 ${localFiles} 个（跟踪 ${tracked} 个），` +
+					`疑似文件索引不完整`
+			);
+		}
+		if (tracked >= 50) {
+			const ratio = fileDeletes.length / tracked;
+			if (fileDeletes.length >= 20 && (ratio >= 0.2 || localFiles < tracked * 0.6)) {
+				fail(
+					`本轮要删除 ${fileDeletes.length} 个云端文件（占跟踪文件 ${Math.round(ratio * 100)}%），` +
+						`本地只扫描到 ${localFiles} 个`
+				);
+			}
+			if (totalDeletes >= 30 && totalDeletes / tracked >= 0.25) {
+				fail(`本轮要删除 ${totalDeletes} 个云端条目（文件+目录），占跟踪文件 ${Math.round((totalDeletes / tracked) * 100)}%`);
+			}
+		}
+		if (trackedFolders >= 20) {
+			const ratio = folderDeletes.length / trackedFolders;
+			if (folderDeletes.length >= 10 && ratio >= 0.2) {
+				fail(`本轮要删除 ${folderDeletes.length} 个云端目录（占跟踪目录 ${Math.round(ratio * 100)}%）`);
+			}
+		}
 	}
 
 	/** 同步空目录：服务端只存文件时，新建仓库后空文件夹会消失 */
@@ -1396,15 +1471,21 @@ export default class CloudMergeSync extends Plugin {
 				this.noteFailure(p, e);
 			}
 		}
-		for (const p of Object.keys(this.folders)) {
-			if (present.has(p) || this.isExcluded(p)) continue;
+		const folderDeletes = Object.keys(this.folders).filter((p) => !present.has(p) && !this.isExcluded(p));
+		this.assertDeleteSafety(all.length, [], folderDeletes);
+		for (const p of folderDeletes) {
 			try {
-				await this.post("/v1/delete", {
-					vault: this.settings.vaultId,
-					path: p,
-					device: this.settings.deviceName,
-					base: "",
-				});
+				await this.post(
+					"/v1/delete",
+					{
+						vault: this.settings.vaultId,
+						path: p,
+						device: this.settings.deviceName,
+						base: "",
+					},
+					120000,
+					this.bulkDeleteHeaders()
+				);
 				delete this.folders[p];
 				this.stats.dirs++;
 			} catch (e) {
@@ -1572,6 +1653,8 @@ export default class CloudMergeSync extends Plugin {
 			}
 		}
 
+		this.assertDeleteSafety(all.length, deletes);
+
 		this.progress = {
 			phase: "push",
 			done: 0,
@@ -1585,6 +1668,14 @@ export default class CloudMergeSync extends Plugin {
 			if (token !== this.runToken) throw new Error(SUPERSEDED);
 			const rec = this.files[f.path];
 			const size = f.stat?.size ?? 0;
+			if (!this.app.vault.getAbstractFileByPath(f.path)) {
+				// 扫描后文件被系统回收/iCloud 暂时下架：这一轮跳过，不要把整轮同步打断。
+				this.dirty.delete(f.path);
+				this.progress.done++;
+				this.progress.bytesDone += size;
+				this.paint();
+				continue;
+			}
 			if (maxBytes > 0 && size > maxBytes) {
 				// 手机内存装不下：跳过并在结果里提示，别让整个同步卡死
 				this.stats.skipped++;
@@ -1624,8 +1715,14 @@ export default class CloudMergeSync extends Plugin {
 				await this.applyPushResult(f, res);
 				this.dirty.delete(f.path);
 			} catch (e) {
-				if (this.isFatal(e)) throw e;
-				this.noteFailure(f.path, e);
+				if (this.isMissingFileError(e)) {
+					// 文件在扫描之后消失（多半是 iOS 文件提供方临时回收），下轮重新扫描即可。
+					this.dirty.delete(f.path);
+				} else if (this.isFatal(e)) {
+					throw e;
+				} else {
+					this.noteFailure(f.path, e);
+				}
 			}
 			this.progress.done++;
 			this.progress.bytesDone += size;
@@ -1645,12 +1742,17 @@ export default class CloudMergeSync extends Plugin {
 				continue;
 			}
 			try {
-				const res = await this.post("/v1/delete", {
-					vault: this.settings.vaultId,
-					path: p,
-					device: this.settings.deviceName,
-					base: rec.hash,
-				});
+				const res = await this.post(
+					"/v1/delete",
+					{
+						vault: this.settings.vaultId,
+						path: p,
+						device: this.settings.deviceName,
+						base: rec.hash,
+					},
+					120000,
+					this.bulkDeleteHeaders()
+				);
 				if (res.status === "conflict") {
 					// 别处改过，拒绝删除；下一轮拉取会把文件恢复回来
 					new Notice(`「${p}」在别处被修改过，本次不删除`, 8000);
@@ -2960,6 +3062,19 @@ class SyncSettingTab extends PluginSettingTab {
 			.addToggle((t) =>
 				t.setValue(this.plugin.settings.autoRetry).onChange(async (v) => {
 					this.plugin.settings.autoRetry = v;
+					await this.plugin.persist();
+				})
+			);
+
+		new Setting(containerEl)
+			.setName("允许批量删除（危险）")
+			.setDesc(
+				"默认关闭。关闭时，如果本地扫描到的文件数骤降、一次要删大量云端文件，插件会中止并提示；" +
+					"只有确认要在云端批量删除时才临时打开。"
+			)
+			.addToggle((t) =>
+				t.setValue(Boolean(this.plugin.settings.allowBulkDelete)).onChange(async (v) => {
+					this.plugin.settings.allowBulkDelete = v;
 					await this.plugin.persist();
 				})
 			);
