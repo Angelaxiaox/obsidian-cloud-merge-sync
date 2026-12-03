@@ -2620,6 +2620,8 @@ var SyncSettingTab = class extends import_obsidian.PluginSettingTab {
     containerEl.empty();
     containerEl.addClass("cms-settings");
     document.body.classList.add("cms-settings-open");
+    let serverInput = null;
+    let tokenInput = null;
     new import_obsidian.Setting(containerEl).setName("\u4E00\u952E\u914D\u5BF9").setDesc("\u7C98\u8D34\u670D\u52A1\u5668\u7ED9\u7684\u914D\u5BF9\u4E32\uFF0C\u683C\u5F0F \u5730\u5740#\u4EE4\u724C\u3002\u7C98\u5B8C\u81EA\u52A8\u586B\u597D\u4E0B\u9762\u4E24\u9879").addText(
       (t) => t.setPlaceholder("http://47.111.150.105/obsync#\u4EE4\u724C").onChange(async (v) => {
         const s = v.trim();
@@ -2628,23 +2630,26 @@ var SyncSettingTab = class extends import_obsidian.PluginSettingTab {
         this.plugin.settings.serverUrl = s.slice(0, i).replace(/\/+$/, "");
         this.plugin.settings.token = s.slice(i + 1).trim();
         await this.plugin.persist();
+        serverInput == null ? void 0 : serverInput.setValue(this.plugin.settings.serverUrl);
+        tokenInput == null ? void 0 : tokenInput.setValue(this.plugin.settings.token);
         new import_obsidian.Notice("\u914D\u5BF9\u4FE1\u606F\u5DF2\u586B\u5165\uFF0C\u70B9\u4E0B\u9762\u7684\u300C\u6D4B\u8BD5\u8FDE\u63A5\u300D\u9A8C\u8BC1");
-        this.display();
       })
     );
-    new import_obsidian.Setting(containerEl).setName("\u670D\u52A1\u5668\u5730\u5740").setDesc("\u4F8B\u5982 https://sync.example.com \uFF0C\u4E0D\u5E26\u7ED3\u5C3E\u659C\u6760").addText(
-      (t) => t.setValue(this.plugin.settings.serverUrl).onChange(async (v) => {
+    new import_obsidian.Setting(containerEl).setName("\u670D\u52A1\u5668\u5730\u5740").setDesc("\u4F8B\u5982 https://sync.example.com \uFF0C\u4E0D\u5E26\u7ED3\u5C3E\u659C\u6760").addText((t) => {
+      serverInput = t;
+      t.setValue(this.plugin.settings.serverUrl).onChange(async (v) => {
         this.plugin.settings.serverUrl = v.trim();
         await this.plugin.persist();
         this.plugin.startWatch();
-      })
-    );
-    new import_obsidian.Setting(containerEl).setName("\u8BBF\u95EE\u4EE4\u724C").setDesc("\u4E0E\u670D\u52A1\u7AEF -token \u53C2\u6570\u4E00\u81F4\uFF1B\u7559\u7A7A\u8868\u793A\u670D\u52A1\u7AEF\u672A\u5F00\u542F\u6821\u9A8C").addText(
-      (t) => t.setValue(this.plugin.settings.token).onChange(async (v) => {
+      });
+    });
+    new import_obsidian.Setting(containerEl).setName("\u8BBF\u95EE\u4EE4\u724C").setDesc("\u4E0E\u670D\u52A1\u7AEF -token \u53C2\u6570\u4E00\u81F4\uFF1B\u7559\u7A7A\u8868\u793A\u670D\u52A1\u7AEF\u672A\u5F00\u542F\u6821\u9A8C").addText((t) => {
+      tokenInput = t;
+      t.setValue(this.plugin.settings.token).onChange(async (v) => {
         this.plugin.settings.token = v.trim();
         await this.plugin.persist();
-      })
-    );
+      });
+    });
     new import_obsidian.Setting(containerEl).setName("\u4ED3\u5E93 ID").setDesc("\u540C\u4E00\u4E2A vault \u7684\u6240\u6709\u8BBE\u5907\u5FC5\u987B\u586B\u4E00\u6837\u7684\u503C").addText(
       (t) => t.setValue(this.plugin.settings.vaultId).onChange(async (v) => {
         this.plugin.settings.vaultId = v.trim() || "main";
