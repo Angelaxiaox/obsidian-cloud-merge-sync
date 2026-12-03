@@ -1415,6 +1415,7 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
       if (!af || !(af instanceof import_obsidian.TFolder) && !Array.isArray(af.children)) continue;
       if (af.children && af.children.length === 0) {
         try {
+          this.beginRemoteWrite();
           await this.app.vault.adapter.rmdir(p, false);
           this.stats.del++;
         } catch (e) {
