@@ -430,10 +430,27 @@ async function sha256Hex(buf) {
   try {
     const subtle = (_a = globalThis.crypto) == null ? void 0 : _a.subtle;
     if (!subtle) return "";
-    const d = await subtle.digest("SHA-256", buf);
+    const data = buf instanceof Uint8Array ? buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) : buf;
+    const d = await subtle.digest("SHA-256", data);
     return Array.from(new Uint8Array(d)).map((b) => b.toString(16).padStart(2, "0")).join("");
   } catch (e) {
     return "";
+  }
+}
+function isLikelyText(bytes) {
+  const n = Math.min(bytes.length, 8192);
+  for (let i = 0; i < n; i++) if (bytes[i] === 0) return false;
+  return true;
+}
+async function hashForCompare(path, buf) {
+  const bytes = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+  if (!isLikelyText(bytes)) return sha256Hex(buf);
+  try {
+    const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    const normalized = text.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
+    return sha256Hex(new TextEncoder().encode(normalized));
+  } catch (e) {
+    return sha256Hex(buf);
   }
 }
 var CONFLICT_START = /^<{7}( |$)/;
@@ -529,6 +546,10 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
     this.editTimer = null;
     /** 同步中又被要求同步一次：结束后自动再跑一轮 */
     this.pendingSync = false;
+    /** 排队的那一轮是否是手动同步；手动排队要跑全量，不能降级成增量 */
+    this.pendingManual = false;
+    /** 本轮拉取里因本地脏/读不到而跳过的文件数；有跳过就不前移 lastRev */
+    this.pullSkipped = 0;
     /** 补跑那一轮的 600ms 定时器，卸载时要能清掉 */
     this.pendingSyncTimer = null;
     /** 排除项改了要重扫一遍：pull since=0 + 全量 push；不碰 lastRev，避免误走“首次同步”把本地删掉的文件拉回来 */
@@ -1046,6 +1067,7 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
     if (this.settings.paused && !manual) return;
     if (this.syncing) {
       this.pendingSync = true;
+      this.pendingManual = this.pendingManual || manual;
       if (manual) new import_obsidian.Notice("\u6B63\u5728\u540C\u6B65\u4E2D\uFF0C\u5B8C\u6210\u540E\u518D\u8DD1\u4E00\u8F6E");
       return;
     }
@@ -1076,6 +1098,10 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
         await this.pullChanges();
         this.fullRescan = false;
       } else {
+        const pulled = await this.pullChanges();
+        if (!pulled) {
+          throw new Error("\u62C9\u53D6\u672A\u5B8C\u6210\uFF0C\u5DF2\u4E2D\u6B62\u4E0A\u4F20\uFF0C\u907F\u514D\u5728\u65E7 base \u4E0A\u76F2\u76EE\u5408\u5E76\uFF1B\u7A0D\u540E\u4F1A\u81EA\u52A8\u91CD\u8BD5");
+        }
         await this.pushChanges(incremental);
         await this.pullChanges();
       }
@@ -1118,11 +1144,13 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
         notice == null ? void 0 : notice.hide();
         this.kickQueuedUpdate();
         if (this.pendingSync || ok && this.stats.failed === 0 && (this.dirty.size || this.dirtyDeleted.size || this.renames.length)) {
+          const runManual = this.pendingManual;
           this.pendingSync = false;
+          this.pendingManual = false;
           if (this.pendingSyncTimer !== null) globalThis.clearTimeout(this.pendingSyncTimer);
           this.pendingSyncTimer = globalThis.setTimeout(() => {
             this.pendingSyncTimer = null;
-            void this.sync(false, true);
+            void this.sync(runManual, !runManual);
           }, 600);
         }
       }
@@ -1260,12 +1288,6 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
       if (manual) {
         this.updateQueued = true;
         new import_obsidian.Notice("\u6B63\u5728\u540C\u6B65\uFF0C\u7ED3\u675F\u540E\u81EA\u52A8\u68C0\u67E5\u66F4\u65B0", 5e3);
-        globalThis.setTimeout(() => {
-          if (this.updateQueued && this.syncing) {
-            this.updateQueued = false;
-            new import_obsidian.Notice("\u540C\u6B65\u8FD8\u6CA1\u7ED3\u675F\uFF0C\u7A0D\u540E\u518D\u70B9\u300C\u68C0\u67E5\u66F4\u65B0\u300D", 6e3);
-          }
-        }, 3e4);
       } else {
         globalThis.setTimeout(() => void this.checkUpdate(silent, manual), 6e4);
       }
@@ -1424,8 +1446,13 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
     return this.getExcludeList().some((x) => p === x || p.startsWith(x + "/"));
   }
   async mtimeOf(path) {
-    const st = await this.app.vault.adapter.stat(path);
-    return st ? st.mtime : Date.now();
+    var _a;
+    try {
+      const st = await this.app.vault.adapter.stat(path);
+      return st ? Number((_a = st.mtime) != null ? _a : 0) : 0;
+    } catch (e) {
+      return 0;
+    }
   }
   /** 索引里看不到不代表文件没了：删除前直接问文件系统 */
   async pathExists(p) {
@@ -1977,7 +2004,7 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
     return "";
   }
   async pushChanges(incremental) {
-    var _a, _b, _c, _d, _e, _f, _g;
+    var _a, _b, _c, _d, _e, _f, _g, _h, _i;
     const token = this.runToken;
     await this.pushRenames();
     const tree = this.localFolders();
@@ -1991,8 +2018,35 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
       seen.add(f.path);
       if (incremental && !this.dirty.has(f.path)) continue;
       const rec = this.files[f.path];
-      if (rec && typeof rec.size === "number" && Math.abs(f.stat.mtime - rec.mtime) < 1 && rec.size === f.stat.size && !this.dirty.has(f.path)) {
-        continue;
+      const size = (_c = (_b = f.stat) == null ? void 0 : _b.size) != null ? _c : 0;
+      if (rec && !this.dirty.has(f.path)) {
+        if (typeof rec.size === "number" && Math.abs(f.stat.mtime - rec.mtime) < 1 && rec.size === f.stat.size) {
+          continue;
+        }
+        if (size <= BIG_THRESHOLD) {
+          try {
+            const buf = await this.app.vault.readBinary(f);
+            const h = await hashForCompare(f.path, buf);
+            if (h && h === rec.hash) {
+              rec.mtime = f.stat.mtime;
+              rec.size = f.stat.size;
+              continue;
+            }
+          } catch (e) {
+          }
+        }
+      } else if (rec && this.dirty.has(f.path) && size <= BIG_THRESHOLD) {
+        try {
+          const buf = await this.app.vault.readBinary(f);
+          const h = await hashForCompare(f.path, buf);
+          if (h && h === rec.hash) {
+            rec.mtime = f.stat.mtime;
+            rec.size = f.stat.size;
+            this.dirty.delete(f.path);
+            continue;
+          }
+        } catch (e) {
+        }
       }
       todo.push(f);
     }
@@ -2047,7 +2101,7 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
     for (const f of todo) {
       if (token !== this.runToken) throw new Error(SUPERSEDED);
       const rec = this.files[f.path];
-      const size = (_c = (_b = f.stat) == null ? void 0 : _b.size) != null ? _c : 0;
+      const size = (_e = (_d = f.stat) == null ? void 0 : _d.size) != null ? _e : 0;
       if (!this.app.vault.getAbstractFileByPath(f.path)) {
         this.dirty.delete(f.path);
         this.progress.done++;
@@ -2065,8 +2119,8 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
       }
       try {
         let res;
-        const beforeMtime = Number((_e = (_d = f.stat) == null ? void 0 : _d.mtime) != null ? _e : 0);
-        const beforeSize = Number((_g = (_f = f.stat) == null ? void 0 : _f.size) != null ? _g : 0);
+        const beforeMtime = Number((_g = (_f = f.stat) == null ? void 0 : _f.mtime) != null ? _g : 0);
+        const beforeSize = Number((_i = (_h = f.stat) == null ? void 0 : _h.size) != null ? _i : 0);
         if (size >= BIG_THRESHOLD) {
           const reader = this.desktopReader(f.path);
           if (reader) {
@@ -2179,6 +2233,7 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
     const entries = man.entries.filter((e) => !this.isExcluded(e.path));
     const live = entries.filter((e) => !e.deleted && !e.dir);
     const failedBefore = this.stats.failed;
+    this.pullSkipped = 0;
     this.progress = {
       phase: "pull",
       done: 0,
@@ -2206,7 +2261,7 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
     }
     await this.cleanupDeletedDirs();
     if (this.stats.failed === failedBefore) {
-      this.settings.lastRev = man.rev;
+      if (this.pullSkipped === 0) this.settings.lastRev = man.rev;
       return true;
     }
     return false;
@@ -2226,7 +2281,8 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
         if (i >= list.length) return;
         const e = list[i];
         try {
-          await this.pullOne(e);
+          const r = await this.pullOne(e);
+          if (r === "skipped") this.pullSkipped++;
         } catch (err) {
           if (this.isFatal(err)) {
             fatal = err;
@@ -2266,6 +2322,46 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
       }
     }
   }
+  /** 从 `note (conflict iphone 20261206-221256).md` 反推主文件路径；不是冲突副本返回空串 */
+  conflictMainPath(copyPath) {
+    var _a;
+    const slash = copyPath.lastIndexOf("/");
+    const dir = slash >= 0 ? copyPath.slice(0, slash + 1) : "";
+    const name = slash >= 0 ? copyPath.slice(slash + 1) : copyPath;
+    const m = /^(.*) \(conflict [^/]+ \d{8}-\d{6}(?:-\d+)?\)(\.[^.]+)?$/.exec(name);
+    if (!m) return "";
+    return dir + m[1] + ((_a = m[2]) != null ? _a : "");
+  }
+  /** 拉到冲突副本时补一条冲突记录，保证另一台设备也能在「未处理的冲突」里看到 */
+  notePulledConflict(copyPath, copyHash) {
+    var _a, _b;
+    const mainPath = this.conflictMainPath(copyPath);
+    if (!mainPath) return;
+    if (this.conflicts.some((c) => c.conflictPath === copyPath)) return;
+    const mainRec = this.files[mainPath];
+    const existing = this.conflicts.find((c) => c.path === mainPath);
+    if (existing) {
+      existing.conflictPath = copyPath;
+      existing.theirsHash = copyHash;
+      existing.oursHash = (_a = mainRec == null ? void 0 : mainRec.hash) != null ? _a : existing.oursHash;
+      existing.ts = Date.now();
+      return;
+    }
+    this.conflicts.push({
+      path: mainPath,
+      oursHash: (_b = mainRec == null ? void 0 : mainRec.hash) != null ? _b : "",
+      theirsHash: copyHash,
+      ts: Date.now(),
+      conflictPath: copyPath
+    });
+    if (this.conflicts.length > 200) this.conflicts.splice(0, this.conflicts.length - 200);
+  }
+  /** 主文件后到/后更新时，把冲突记录里的服务端版本补齐，避免对比弹窗取不到 ours */
+  refreshConflictOursHash(path, hash) {
+    for (const c of this.conflicts) {
+      if (c.path === path && !c.oursHash) c.oursHash = hash;
+    }
+  }
   /** 同目录备份名：名称 (local 设备 yyyyMMdd-HHmmss).扩展名 */
   backupPathFor(path) {
     const slash = path.lastIndexOf("/");
@@ -2297,46 +2393,64 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
     await this.writeBinary(target, buf);
     return target;
   }
-  /** 本地内容是否和服务端一致：大小 + sha256 双确认；任何一步读不到都算“不一致”（会备份） */
+  /** 本地内容是否和服务端一致：文本走归一化哈希；读不到时退回 mtime，宁可少覆盖 */
+  async localMatchesRecord(af, path, rec) {
+    var _a, _b;
+    if (!af || !rec) return false;
+    const size = Number((_b = (_a = af.stat) == null ? void 0 : _a.size) != null ? _b : 0);
+    if (size <= BIG_THRESHOLD) {
+      try {
+        const buf = await this.app.vault.readBinary(af);
+        const h = await hashForCompare(path, buf);
+        if (h) return h === rec.hash;
+      } catch (e) {
+      }
+    }
+    const cur = await this.mtimeOf(path);
+    return Math.abs(cur - rec.mtime) <= 1;
+  }
+  /** 本地内容是否和服务端下发的这一版一致：文本走归一化哈希；任何一步读不到都算“不一致”（会备份） */
   async localMatchesRemote(af, path, buf) {
     try {
-      const st = await this.app.vault.adapter.stat(path);
-      if (!st || Number(st.size) !== buf.byteLength) return false;
-      const lh = await sha256Hex(await this.app.vault.readBinary(af));
+      const lh = await hashForCompare(path, await this.app.vault.readBinary(af));
       if (!lh) return false;
-      const rh = await sha256Hex(buf);
+      const rh = await hashForCompare(path, buf);
       return !!rh && lh === rh;
     } catch (e) {
       return false;
     }
   }
   async pullOne(e) {
-    var _a, _b, _c;
+    var _a, _b;
     if (e.dir) {
       if (e.deleted) {
         this.dirDeletes.add(e.path);
         delete this.folders[e.path];
-        return;
+        return "applied";
       }
       await this.ensureFolderPath(e.path);
       this.folders[e.path] = true;
       this.stats.dirs++;
-      return;
+      return "applied";
     }
     if (e.deleted) {
       const af2 = this.app.vault.getAbstractFileByPath(e.path);
       const rec2 = this.files[e.path];
       let localChanged = false;
       if (af2 && rec2) {
-        const st2 = await this.app.vault.adapter.stat(e.path);
-        const cur = st2 ? Number((_a = st2.mtime) != null ? _a : 0) : 0;
-        localChanged = !st2 || Math.abs(cur - rec2.mtime) > 1 || !!e.hash && rec2.hash !== e.hash;
+        localChanged = !await this.localMatchesRecord(af2, e.path, rec2);
       }
       if (af2 && rec2 && localChanged) {
         this.stats.kept++;
         this.dirty.add(e.path);
         console.warn("[cloud-merge-sync] \u4E91\u7AEF\u5DF2\u5220\u9664\u4F46\u672C\u5730\u6709\u6539\u52A8\uFF0C\u5DF2\u4FDD\u7559\u672C\u5730\u6587\u4EF6:", e.path);
-        return;
+        return "skipped";
+      }
+      if (af2 && !rec2) {
+        this.stats.kept++;
+        this.dirty.add(e.path);
+        console.warn("[cloud-merge-sync] \u4E91\u7AEF\u5DF2\u5220\u9664\u4F46\u672C\u5730\u6709\u540C\u540D\u6587\u4EF6\u4E14\u65E0\u540C\u6B65\u8BB0\u5F55\uFF0C\u5DF2\u4FDD\u7559\u672C\u5730\u6587\u4EF6:", e.path);
+        return "skipped";
       }
       if (af2) {
         this.beginRemoteWrite();
@@ -2344,14 +2458,14 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
         this.stats.del++;
       }
       delete this.files[e.path];
-      return;
+      return "applied";
     }
     const rec = this.files[e.path];
     const af = this.app.vault.getAbstractFileByPath(e.path);
-    if (rec && rec.hash === e.hash && af) return;
-    if (af && rec) {
-      const cur = await this.mtimeOf(e.path);
-      if (Math.abs(cur - rec.mtime) > 1) return;
+    if (rec && rec.hash === e.hash && af) return "noop";
+    if (af && rec && !await this.localMatchesRecord(af, e.path, rec)) {
+      this.dirty.add(e.path);
+      return "skipped";
     }
     let buf = await this.getBin(
       `/v1/blob?vault=${encodeURIComponent(this.settings.vaultId)}&hash=${e.hash}`
@@ -2370,9 +2484,9 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
       }
     }
     const localAf = this.app.vault.getAbstractFileByPath(e.path);
-    if (localAf && rec) {
-      const cur = await this.mtimeOf(e.path);
-      if (Math.abs(cur - rec.mtime) > 1) return;
+    if (localAf && rec && !await this.localMatchesRecord(localAf, e.path, rec)) {
+      this.dirty.add(e.path);
+      return "skipped";
     }
     if (localAf && !rec) {
       if (await this.localMatchesRemote(localAf, e.path, buf)) {
@@ -2383,14 +2497,16 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
           size: st2 ? st2.size : buf.byteLength
         };
         this.stats.pull++;
-        return;
+        this.notePulledConflict(e.path, e.hash);
+        this.refreshConflictOursHash(e.path, e.hash);
+        return "applied";
       }
       let backup = "";
       try {
         this.beginRemoteWrite();
         backup = await this.backupLocalFile(e.path, localAf);
       } catch (err) {
-        throw new Error(`\u672C\u5730\u540C\u540D\u6587\u4EF6\u5907\u4EFD\u5931\u8D25\uFF0C\u5DF2\u8DF3\u8FC7\u8986\u76D6\uFF1A${(_b = err == null ? void 0 : err.message) != null ? _b : err}`);
+        throw new Error(`\u672C\u5730\u540C\u540D\u6587\u4EF6\u5907\u4EFD\u5931\u8D25\uFF0C\u5DF2\u8DF3\u8FC7\u8986\u76D6\uFF1A${(_a = err == null ? void 0 : err.message) != null ? _a : err}`);
       }
       new import_obsidian.Notice(`\u300C${e.path}\u300D\u672C\u5730\u5DF2\u6709\u540C\u540D\u6587\u4EF6\uFF0C\u5DF2\u5907\u4EFD\u4E3A\u300C${backup}\u300D\uFF0C\u6B63\u5728\u7528\u670D\u52A1\u7AEF\u7248\u672C\u8986\u76D6`, 1e4);
     }
@@ -2400,9 +2516,12 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
     this.files[e.path] = {
       hash: e.hash,
       mtime: st ? st.mtime : await this.mtimeOf(e.path),
-      size: st ? st.size : Number((_c = e.size) != null ? _c : buf.byteLength)
+      size: st ? st.size : Number((_b = e.size) != null ? _b : buf.byteLength)
     };
     this.stats.pull++;
+    this.notePulledConflict(e.path, e.hash);
+    this.refreshConflictOursHash(e.path, e.hash);
+    return "applied";
   }
   async ensureFolderPath(path) {
     const parts = path.split("/").filter(Boolean);
@@ -2778,7 +2897,7 @@ var ConflictListModal = class extends import_obsidian.Modal {
       return;
     }
     el.createEl("p", {
-      text: "\u8FD9\u4E9B\u6587\u4EF6\u4E24\u8FB9\u90FD\u6539\u8FC7\u540C\u4E00\u5904\uFF0C\u5408\u5E76\u7ED3\u679C\u91CC\u5E26 <<<<<<< \u6807\u8BB0\u3002\u70B9\u300C\u5E76\u6392\u5BF9\u6BD4\u300D\u770B\u4E24\u4EFD\u539F\u6587\uFF0C\u518D\u51B3\u5B9A\u7528\u54EA\u4EFD\u3002"
+      text: "\u8FD9\u4E9B\u6587\u4EF6\u4E24\u8FB9\u90FD\u6539\u8FC7\u540C\u4E00\u5904\u3002\u4E3B\u6587\u4EF6\u4FDD\u7559\u670D\u52A1\u7AEF\u5E72\u51C0\u7248\uFF0C\u672C\u5730\u6539\u52A8\u5728 (conflict \u2026) \u526F\u672C\u91CC\uFF1B\u70B9\u300C\u5E76\u6392\u5BF9\u6BD4\u300D\u770B\u4E24\u4EFD\u539F\u6587\uFF0C\u518D\u51B3\u5B9A\u7528\u54EA\u4EFD\u3002"
     });
     const box = el.createDiv();
     list.forEach((rec) => {
@@ -2879,7 +2998,7 @@ var ConflictCompareModal = class extends import_obsidian.Modal {
     useServer.onclick = () => this.take("server");
     const useMine = bar.createEl("button", { text: "\u6574\u4EFD\u7528\u672C\u5730\u7248" });
     useMine.onclick = () => this.take("mine");
-    const edit = bar.createEl("button", { text: "\u4FDD\u7559\u5408\u5E76\u7ED3\u679C\uFF0C\u624B\u52A8\u4FEE\u6539" });
+    const edit = bar.createEl("button", { text: "\u4FDD\u7559\u5F53\u524D\u4E3B\u6587\u4EF6\uFF0C\u624B\u52A8\u4FEE\u6539" });
     edit.onclick = async () => {
       const f = this.plugin.app.vault.getAbstractFileByPath(this.rec.path);
       const ws = this.plugin.app.workspace;

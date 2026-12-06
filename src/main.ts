@@ -105,16 +105,40 @@ function b64ToAb(b64: string): ArrayBuffer {
 }
 
 /** 用 WebCrypto 算 SHA-256；环境不支持时返回空串，调用方跳过校验而不是报错 */
-async function sha256Hex(buf: ArrayBuffer): Promise<string> {
+async function sha256Hex(buf: ArrayBuffer | Uint8Array): Promise<string> {
 	try {
 		const subtle = (globalThis as any).crypto?.subtle;
 		if (!subtle) return "";
-		const d = await subtle.digest("SHA-256", buf);
+		const data: ArrayBuffer =
+			buf instanceof Uint8Array
+				? (buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) as ArrayBuffer)
+				: buf;
+		const d = await subtle.digest("SHA-256", data);
 		return Array.from(new Uint8Array(d))
 			.map((b) => b.toString(16).padStart(2, "0"))
 			.join("");
 	} catch {
 		return "";
+	}
+}
+
+/** 和服务端 isBinary 对齐：前 8KB 有 NUL 就当二进制，不做换行归一化 */
+function isLikelyText(bytes: Uint8Array): boolean {
+	const n = Math.min(bytes.length, 8192);
+	for (let i = 0; i < n; i++) if (bytes[i] === 0) return false;
+	return true;
+}
+
+/** 服务端会把合法 UTF-8 文本的 BOM/CRLF 归一化；客户端比较时用同一套规则，否则换行差异会被当成修改 */
+async function hashForCompare(path: string, buf: ArrayBuffer | Uint8Array): Promise<string> {
+	const bytes = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+	if (!isLikelyText(bytes)) return sha256Hex(buf);
+	try {
+		const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+		const normalized = text.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
+		return sha256Hex(new TextEncoder().encode(normalized));
+	} catch {
+		return sha256Hex(buf);
 	}
 }
 
@@ -245,6 +269,10 @@ export default class CloudMergeSync extends Plugin {
 	private editTimer: number | null = null;
 	/** 同步中又被要求同步一次：结束后自动再跑一轮 */
 	private pendingSync = false;
+	/** 排队的那一轮是否是手动同步；手动排队要跑全量，不能降级成增量 */
+	private pendingManual = false;
+	/** 本轮拉取里因本地脏/读不到而跳过的文件数；有跳过就不前移 lastRev */
+	private pullSkipped = 0;
 	/** 补跑那一轮的 600ms 定时器，卸载时要能清掉 */
 	private pendingSyncTimer: number | null = null;
 	/** 排除项改了要重扫一遍：pull since=0 + 全量 push；不碰 lastRev，避免误走“首次同步”把本地删掉的文件拉回来 */
@@ -832,6 +860,7 @@ export default class CloudMergeSync extends Plugin {
 		if (this.settings.paused && !manual) return;
 		if (this.syncing) {
 			this.pendingSync = true;
+			this.pendingManual = this.pendingManual || manual;
 			if (manual) new Notice("正在同步中，完成后再跑一轮");
 			return;
 		}
@@ -870,7 +899,14 @@ export default class CloudMergeSync extends Plugin {
 				await this.pullChanges();
 				this.fullRescan = false;
 			} else {
+				// 先拉后推：本地没改的文件先拿到远端新稿，避免旧稿先上云再合并。
+				// 拉取失败就中止上传，别在旧 base 上盲目推。
+				const pulled = await this.pullChanges();
+				if (!pulled) {
+					throw new Error("拉取未完成，已中止上传，避免在旧 base 上盲目合并；稍后会自动重试");
+				}
 				await this.pushChanges(incremental);
+				// 推送后必须再拉一次：服务端可能刚生成了合并结果或冲突副本。
 				await this.pullChanges();
 			}
 			this.settings.lastSync = Date.now();
@@ -931,11 +967,14 @@ export default class CloudMergeSync extends Plugin {
 					this.pendingSync ||
 					(ok && this.stats.failed === 0 && (this.dirty.size || this.dirtyDeleted.size || this.renames.length))
 				) {
+					const runManual = this.pendingManual;
 					this.pendingSync = false;
+					this.pendingManual = false;
 					if (this.pendingSyncTimer !== null) globalThis.clearTimeout(this.pendingSyncTimer);
 					this.pendingSyncTimer = globalThis.setTimeout(() => {
 						this.pendingSyncTimer = null;
-						void this.sync(false, true);
+						// 手动排队跑全量；只有 dirty 补跑才走增量，避免“点立即同步”被降级。
+						void this.sync(runManual, !runManual);
 					}, 600);
 				}
 			}
@@ -1105,12 +1144,6 @@ export default class CloudMergeSync extends Plugin {
 			if (manual) {
 				this.updateQueued = true;
 				new Notice("正在同步，结束后自动检查更新", 5000);
-				globalThis.setTimeout(() => {
-					if (this.updateQueued && this.syncing) {
-						this.updateQueued = false;
-						new Notice("同步还没结束，稍后再点「检查更新」", 6000);
-					}
-				}, 30000);
 			} else {
 				globalThis.setTimeout(() => void this.checkUpdate(silent, manual), 60000);
 			}
@@ -1301,8 +1334,13 @@ export default class CloudMergeSync extends Plugin {
 	}
 
 	private async mtimeOf(path: string): Promise<number> {
-		const st = await this.app.vault.adapter.stat(path);
-		return st ? st.mtime : Date.now();
+		try {
+			const st = await this.app.vault.adapter.stat(path);
+			return st ? Number(st.mtime ?? 0) : 0;
+		} catch {
+			// 读不到就是读不到，不能返回 Date.now()；否则一次临时失败会被当成“本地刚改过”，永久跳过拉取。
+			return 0;
+		}
 	}
 
 	/** 索引里看不到不代表文件没了：删除前直接问文件系统 */
@@ -1933,15 +1971,45 @@ export default class CloudMergeSync extends Plugin {
 			seen.add(f.path);
 			if (incremental && !this.dirty.has(f.path)) continue;
 			const rec = this.files[f.path];
-			// 时间没动且大小一致才跳过；老记录没有 size 时视为不一致，宁可多传一次
-			if (
-				rec &&
-				typeof rec.size === "number" &&
-				Math.abs(f.stat.mtime - rec.mtime) < 1 &&
-				rec.size === f.stat.size &&
-				!this.dirty.has(f.path)
-			) {
-				continue;
+			const size = f.stat?.size ?? 0;
+			if (rec && !this.dirty.has(f.path)) {
+				// 快速路径：mtime + size 都没变，直接跳过，不算哈希
+				if (
+					typeof rec.size === "number" &&
+					Math.abs(f.stat.mtime - rec.mtime) < 1 &&
+					rec.size === f.stat.size
+				) {
+					continue;
+				}
+				// 慢路径：mtime 漂移（iOS 常见）但内容没变时，用原始哈希确认；
+				// 只对 4MB 以下文件做，避免在手机上整份读大附件。
+				if (size <= BIG_THRESHOLD) {
+					try {
+						const buf = await this.app.vault.readBinary(f);
+						const h = await hashForCompare(f.path, buf);
+						if (h && h === rec.hash) {
+							rec.mtime = f.stat.mtime;
+							rec.size = f.stat.size;
+							continue;
+						}
+					} catch {
+						// 读不到就按“可能改了”处理，交给上传路径重试/报错
+					}
+				}
+			} else if (rec && this.dirty.has(f.path) && size <= BIG_THRESHOLD) {
+				// 被标脏但内容与服务端记录一致：清掉脏标记，避免每轮重复上传
+				try {
+					const buf = await this.app.vault.readBinary(f);
+					const h = await hashForCompare(f.path, buf);
+					if (h && h === rec.hash) {
+						rec.mtime = f.stat.mtime;
+						rec.size = f.stat.size;
+						this.dirty.delete(f.path);
+						continue;
+					}
+				} catch {
+					// 读不到就继续按修改处理
+				}
 			}
 			todo.push(f);
 		}
@@ -2164,6 +2232,7 @@ export default class CloudMergeSync extends Plugin {
 		const entries = (man.entries as any[]).filter((e) => !this.isExcluded(e.path));
 		const live = entries.filter((e) => !e.deleted && !e.dir);
 		const failedBefore = this.stats.failed;
+		this.pullSkipped = 0;
 
 		this.progress = {
 			phase: "pull",
@@ -2186,9 +2255,10 @@ export default class CloudMergeSync extends Plugin {
 		}
 
 		await this.cleanupDeletedDirs();
-		// 有文件拉失败时不前移 rev：下一轮重新取这份清单，已成功的会按哈希跳过
+		// 有文件拉失败时不前移 rev：下一轮重新取这份清单，已成功的会按哈希跳过。
+		// 有 skipped（本地脏/暂时读不到）时也不前移，否则会“同步成功但文件没更新”。
 		if (this.stats.failed === failedBefore) {
-			this.settings.lastRev = man.rev;
+			if (this.pullSkipped === 0) this.settings.lastRev = man.rev;
 			return true;
 		}
 		return false;
@@ -2209,7 +2279,8 @@ export default class CloudMergeSync extends Plugin {
 				if (i >= list.length) return;
 				const e = list[i];
 				try {
-					await this.pullOne(e);
+					const r = await this.pullOne(e);
+					if (r === "skipped") this.pullSkipped++;
 				} catch (err) {
 					if (this.isFatal(err)) {
 						fatal = err;
@@ -2256,6 +2327,48 @@ export default class CloudMergeSync extends Plugin {
 		}
 	}
 
+	/** 从 `note (conflict iphone 20261206-221256).md` 反推主文件路径；不是冲突副本返回空串 */
+	private conflictMainPath(copyPath: string): string {
+		const slash = copyPath.lastIndexOf("/");
+		const dir = slash >= 0 ? copyPath.slice(0, slash + 1) : "";
+		const name = slash >= 0 ? copyPath.slice(slash + 1) : copyPath;
+		const m = /^(.*) \(conflict [^/]+ \d{8}-\d{6}(?:-\d+)?\)(\.[^.]+)?$/.exec(name);
+		if (!m) return "";
+		return dir + m[1] + (m[2] ?? "");
+	}
+
+	/** 拉到冲突副本时补一条冲突记录，保证另一台设备也能在「未处理的冲突」里看到 */
+	private notePulledConflict(copyPath: string, copyHash: string): void {
+		const mainPath = this.conflictMainPath(copyPath);
+		if (!mainPath) return;
+		if (this.conflicts.some((c) => c.conflictPath === copyPath)) return;
+		const mainRec = this.files[mainPath];
+		const existing = this.conflicts.find((c) => c.path === mainPath);
+		if (existing) {
+			// 同一主文件又出现新副本：记录更新到最新一份，别让对比弹窗拿旧副本
+			existing.conflictPath = copyPath;
+			existing.theirsHash = copyHash;
+			existing.oursHash = mainRec?.hash ?? existing.oursHash;
+			existing.ts = Date.now();
+			return;
+		}
+		this.conflicts.push({
+			path: mainPath,
+			oursHash: mainRec?.hash ?? "",
+			theirsHash: copyHash,
+			ts: Date.now(),
+			conflictPath: copyPath,
+		});
+		if (this.conflicts.length > 200) this.conflicts.splice(0, this.conflicts.length - 200);
+	}
+
+	/** 主文件后到/后更新时，把冲突记录里的服务端版本补齐，避免对比弹窗取不到 ours */
+	private refreshConflictOursHash(path: string, hash: string): void {
+		for (const c of this.conflicts) {
+			if (c.path === path && !c.oursHash) c.oursHash = hash;
+		}
+	}
+
 	/** 同目录备份名：名称 (local 设备 yyyyMMdd-HHmmss).扩展名 */
 	private backupPathFor(path: string): string {
 		const slash = path.lastIndexOf("/");
@@ -2291,31 +2404,46 @@ export default class CloudMergeSync extends Plugin {
 		return target;
 	}
 
-	/** 本地内容是否和服务端一致：大小 + sha256 双确认；任何一步读不到都算“不一致”（会备份） */
+	/** 本地内容是否和服务端一致：文本走归一化哈希；读不到时退回 mtime，宁可少覆盖 */
+	private async localMatchesRecord(af: any, path: string, rec: FileRec): Promise<boolean> {
+		if (!af || !rec) return false;
+		const size = Number(af.stat?.size ?? 0);
+		if (size <= BIG_THRESHOLD) {
+			try {
+				const buf = await this.app.vault.readBinary(af);
+				const h = await hashForCompare(path, buf);
+				if (h) return h === rec.hash;
+			} catch {
+				// 读不到时用 mtime 兜底
+			}
+		}
+		const cur = await this.mtimeOf(path);
+		return Math.abs(cur - rec.mtime) <= 1;
+	}
+
+	/** 本地内容是否和服务端下发的这一版一致：文本走归一化哈希；任何一步读不到都算“不一致”（会备份） */
 	private async localMatchesRemote(af: any, path: string, buf: ArrayBuffer): Promise<boolean> {
 		try {
-			const st = await (this.app.vault.adapter as any).stat(path);
-			if (!st || Number(st.size) !== buf.byteLength) return false;
-			const lh = await sha256Hex(await this.app.vault.readBinary(af));
+			const lh = await hashForCompare(path, await this.app.vault.readBinary(af));
 			if (!lh) return false;
-			const rh = await sha256Hex(buf);
+			const rh = await hashForCompare(path, buf);
 			return !!rh && lh === rh;
 		} catch {
 			return false;
 		}
 	}
 
-	private async pullOne(e: any): Promise<void> {
+	private async pullOne(e: any): Promise<"applied" | "noop" | "skipped"> {
 		if (e.dir) {
 			if (e.deleted) {
 				this.dirDeletes.add(e.path);
 				delete this.folders[e.path];
-				return;
+				return "applied";
 			}
 			await this.ensureFolderPath(e.path);
 			this.folders[e.path] = true;
 			this.stats.dirs++;
-			return;
+			return "applied";
 		}
 
 		if (e.deleted) {
@@ -2323,17 +2451,23 @@ export default class CloudMergeSync extends Plugin {
 			const rec = this.files[e.path];
 			let localChanged = false;
 			if (af && rec) {
-				const st = await (this.app.vault.adapter as any).stat(e.path);
-				const cur = st ? Number(st.mtime ?? 0) : 0;
-				// 本地在上次同步后改过（mtime 变了，或服务端删除时的那版本来就不是本地同步过的）
-				localChanged = !st || Math.abs(cur - rec.mtime) > 1 || (!!e.hash && rec.hash !== e.hash);
+				// 先比内容：mtime 漂移/时钟偏差都不算改动；只有内容真的和上次同步不同才保留
+				localChanged = !(await this.localMatchesRecord(af, e.path, rec));
 			}
 			if (af && rec && localChanged) {
 				// 不 trash、也不删 rec：保留本地文件，下一轮 push 会以 base=rec.hash 把它恢复回服务端
 				this.stats.kept++;
 				this.dirty.add(e.path);
 				console.warn("[cloud-merge-sync] 云端已删除但本地有改动，已保留本地文件:", e.path);
-				return;
+				return "skipped";
+			}
+			if (af && !rec) {
+				// 没有同步记录却同名：可能是新设备上的本地稿，也可能是服务端墓碑。
+				// 删除是不可逆的，先保留，下一轮 push 会决定是恢复还是由用户手动删。
+				this.stats.kept++;
+				this.dirty.add(e.path);
+				console.warn("[cloud-merge-sync] 云端已删除但本地有同名文件且无同步记录，已保留本地文件:", e.path);
+				return "skipped";
 			}
 			if (af) {
 				this.beginRemoteWrite();
@@ -2341,17 +2475,19 @@ export default class CloudMergeSync extends Plugin {
 				this.stats.del++;
 			}
 			delete this.files[e.path];
-			return;
+			return "applied";
 		}
 
 		const rec = this.files[e.path];
 		const af = this.app.vault.getAbstractFileByPath(e.path);
 		// 本地文件被别人删了（比如排除期间手动删的）也要补回来，所以还要看文件在不在
-		if (rec && rec.hash === e.hash && af) return;
+		if (rec && rec.hash === e.hash && af) return "noop";
 
-		if (af && rec) {
-			const cur = await this.mtimeOf(e.path);
-			if (Math.abs(cur - rec.mtime) > 1) return; // 拉取期间本地又改了，下轮再推
+		if (af && rec && !(await this.localMatchesRecord(af, e.path, rec))) {
+			// 本地内容确实改过：不要覆盖，标记 dirty 让下一轮 push 合并；
+			// 同时告诉 pullChanges 本轮有跳过，不能前移 lastRev。
+			this.dirty.add(e.path);
+			return "skipped";
 		}
 
 		let buf = await this.getBin(
@@ -2375,9 +2511,9 @@ export default class CloudMergeSync extends Plugin {
 
 		// 下载可能持续很久，落盘前再看一眼本地：期间又改了就不覆盖，留给下一轮推送
 		const localAf = this.app.vault.getAbstractFileByPath(e.path);
-		if (localAf && rec) {
-			const cur = await this.mtimeOf(e.path);
-			if (Math.abs(cur - rec.mtime) > 1) return;
+		if (localAf && rec && !(await this.localMatchesRecord(localAf, e.path, rec))) {
+			this.dirty.add(e.path);
+			return "skipped";
 		}
 
 		// 没有跟踪记录、本地却有同名文件：这是“首拉会静默覆盖别人的本地文件”的高危场景。
@@ -2391,7 +2527,9 @@ export default class CloudMergeSync extends Plugin {
 					size: st ? st.size : buf.byteLength,
 				};
 				this.stats.pull++;
-				return;
+				this.notePulledConflict(e.path, e.hash);
+				this.refreshConflictOursHash(e.path, e.hash);
+				return "applied";
 			}
 			let backup = "";
 			try {
@@ -2412,6 +2550,9 @@ export default class CloudMergeSync extends Plugin {
 			size: st ? st.size : Number(e.size ?? buf.byteLength),
 		};
 		this.stats.pull++;
+		this.notePulledConflict(e.path, e.hash);
+		this.refreshConflictOursHash(e.path, e.hash);
+		return "applied";
 	}
 
 	private async ensureFolderPath(path: string): Promise<void> {
@@ -2849,7 +2990,7 @@ class ConflictListModal extends Modal {
 		}
 
 		el.createEl("p", {
-			text: "这些文件两边都改过同一处，合并结果里带 <<<<<<< 标记。点「并排对比」看两份原文，再决定用哪份。",
+			text: "这些文件两边都改过同一处。主文件保留服务端干净版，本地改动在 (conflict …) 副本里；点「并排对比」看两份原文，再决定用哪份。",
 		});
 
 		const box = el.createDiv();
@@ -2967,7 +3108,7 @@ class ConflictCompareModal extends Modal {
 		const useMine = bar.createEl("button", { text: "整份用本地版" });
 		useMine.onclick = () => this.take("mine");
 
-		const edit = bar.createEl("button", { text: "保留合并结果，手动修改" });
+		const edit = bar.createEl("button", { text: "保留当前主文件，手动修改" });
 		edit.onclick = async () => {
 			const f = this.plugin.app.vault.getAbstractFileByPath(this.rec.path);
 			const ws: any = this.plugin.app.workspace;
