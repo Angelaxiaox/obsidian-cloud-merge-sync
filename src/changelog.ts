@@ -9,6 +9,13 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
 	{
+		version: "0.9.11",
+		date: "2026-12-06",
+		items: [
+			"修复同步进行中点「检查更新」只闪一下、没有结果的问题；同步结束后会自动再检查，最新版本会直接提示",
+		],
+	},
+	{
 		version: "0.9.10",
 		date: "2026-12-06",
 		items: [

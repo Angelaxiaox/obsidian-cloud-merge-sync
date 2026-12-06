@@ -924,6 +924,7 @@ export default class CloudMergeSync extends Plugin {
 				this.syncing = false;
 				this.progressNotice = null;
 				notice?.hide();
+				this.kickQueuedUpdate();
 				// 同步过程中又有新改动 / 又被点了一次：结束后补一轮增量，不丢。
 				// 有失败文件时不要自动重排，否则一个坏文件会变成死循环。
 				if (
@@ -1076,6 +1077,15 @@ export default class CloudMergeSync extends Plugin {
 		}
 	}
 
+	/** 把排队的手动检查放出去；同步和更新检查共用 */
+	private kickQueuedUpdate(): void {
+		if (!this.updateQueued) return;
+		// 同步还没结束就留着，等 sync 的 finally 再放
+		if (this.syncing) return;
+		this.updateQueued = false;
+		globalThis.setTimeout(() => void this.checkUpdate(false, true), 100);
+	}
+
 	/** 从服务器或 GitHub 拿新版本。manual=true 表示用户主动点了「检查更新」 */
 	async checkUpdate(silent: boolean, manual = false): Promise<void> {
 		if (this.updateBusy) {
@@ -1090,9 +1100,20 @@ export default class CloudMergeSync extends Plugin {
 		// 一分钟内重复触发（启动检查 + 手动点击）只算一次，避免两轮下载叠在一起
 		if (silent && Date.now() - this.lastCheckAt < 60000) return;
 		this.lastCheckAt = Date.now();
-		// 同步途中不折腾，等一分钟再来
+		// 同步途中不折腾：手动检查排到同步结束后，别只闪一下加载提示
 		if (this.syncing) {
-			globalThis.setTimeout(() => void this.checkUpdate(silent, manual), 60000);
+			if (manual) {
+				this.updateQueued = true;
+				new Notice("正在同步，结束后自动检查更新", 5000);
+				globalThis.setTimeout(() => {
+					if (this.updateQueued && this.syncing) {
+						this.updateQueued = false;
+						new Notice("同步还没结束，稍后再点「检查更新」", 6000);
+					}
+				}, 30000);
+			} else {
+				globalThis.setTimeout(() => void this.checkUpdate(silent, manual), 60000);
+			}
 			return;
 		}
 		this.updateBusy = true;
@@ -1221,10 +1242,7 @@ export default class CloudMergeSync extends Plugin {
 			}
 		} finally {
 			this.updateBusy = false;
-			if (this.updateQueued) {
-				this.updateQueued = false;
-				globalThis.setTimeout(() => void this.checkUpdate(false, true), 100);
-			}
+			this.kickQueuedUpdate();
 		}
 	}
 

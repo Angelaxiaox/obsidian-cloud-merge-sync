@@ -34,6 +34,13 @@ var import_obsidian = require("obsidian");
 // src/changelog.ts
 var CHANGELOG = [
   {
+    version: "0.9.11",
+    date: "2026-12-06",
+    items: [
+      "\u4FEE\u590D\u540C\u6B65\u8FDB\u884C\u4E2D\u70B9\u300C\u68C0\u67E5\u66F4\u65B0\u300D\u53EA\u95EA\u4E00\u4E0B\u3001\u6CA1\u6709\u7ED3\u679C\u7684\u95EE\u9898\uFF1B\u540C\u6B65\u7ED3\u675F\u540E\u4F1A\u81EA\u52A8\u518D\u68C0\u67E5\uFF0C\u6700\u65B0\u7248\u672C\u4F1A\u76F4\u63A5\u63D0\u793A"
+    ]
+  },
+  {
     version: "0.9.10",
     date: "2026-12-06",
     items: [
@@ -1109,6 +1116,7 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
         this.syncing = false;
         this.progressNotice = null;
         notice == null ? void 0 : notice.hide();
+        this.kickQueuedUpdate();
         if (this.pendingSync || ok && this.stats.failed === 0 && (this.dirty.size || this.dirtyDeleted.size || this.renames.length)) {
           this.pendingSync = false;
           if (this.pendingSyncTimer !== null) globalThis.clearTimeout(this.pendingSyncTimer);
@@ -1228,6 +1236,13 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
       return null;
     }
   }
+  /** 把排队的手动检查放出去；同步和更新检查共用 */
+  kickQueuedUpdate() {
+    if (!this.updateQueued) return;
+    if (this.syncing) return;
+    this.updateQueued = false;
+    globalThis.setTimeout(() => void this.checkUpdate(false, true), 100);
+  }
   /** 从服务器或 GitHub 拿新版本。manual=true 表示用户主动点了「检查更新」 */
   async checkUpdate(silent, manual = false) {
     var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j, _k, _l;
@@ -1242,7 +1257,18 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
     if (silent && Date.now() - this.lastCheckAt < 6e4) return;
     this.lastCheckAt = Date.now();
     if (this.syncing) {
-      globalThis.setTimeout(() => void this.checkUpdate(silent, manual), 6e4);
+      if (manual) {
+        this.updateQueued = true;
+        new import_obsidian.Notice("\u6B63\u5728\u540C\u6B65\uFF0C\u7ED3\u675F\u540E\u81EA\u52A8\u68C0\u67E5\u66F4\u65B0", 5e3);
+        globalThis.setTimeout(() => {
+          if (this.updateQueued && this.syncing) {
+            this.updateQueued = false;
+            new import_obsidian.Notice("\u540C\u6B65\u8FD8\u6CA1\u7ED3\u675F\uFF0C\u7A0D\u540E\u518D\u70B9\u300C\u68C0\u67E5\u66F4\u65B0\u300D", 6e3);
+          }
+        }, 3e4);
+      } else {
+        globalThis.setTimeout(() => void this.checkUpdate(silent, manual), 6e4);
+      }
       return;
     }
     this.updateBusy = true;
@@ -1352,10 +1378,7 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
       }
     } finally {
       this.updateBusy = false;
-      if (this.updateQueued) {
-        this.updateQueued = false;
-        globalThis.setTimeout(() => void this.checkUpdate(false, true), 100);
-      }
+      this.kickQueuedUpdate();
     }
   }
   /** 合并内置说明与服务器给的最新说明 */
