@@ -1,0 +1,3948 @@
+import { Plugin, PluginSettingTab, Setting, Notice, TFile, TFolder, Modal, requestUrl } from "obsidian";import { CHANGELOG, ChangelogEntry } from "./changelog";
+
+/* ---------------------------- 配置 ---------------------------- */
+
+interface SyncSettings {
+	serverUrl: string;
+	token: string;
+	vaultId: string;
+	deviceName: string;
+	/** 插件生成的设备标识，服务端用它区分同名设备（MAC 在 iOS/浏览器里拿不到） */
+	deviceId: string;
+	autoSyncMinutes: number;
+	syncOnFocus: boolean;
+	syncOnEdit: boolean;
+	/** 长轮询监听服务端 rev，其他设备一改就能尽快拉下来 */
+	realtime: boolean;
+	/** 暂停自动同步；手动“立即同步”仍然可用 */
+	paused: boolean;
+	/** 冲突默认怎么处理：manual=弹窗逐段，local=保留本地，remote=保留服务端，newer=按修改时间 */
+	conflictPolicy: ConflictPolicy;
+	autoRetry: boolean;
+	autoUpdate: boolean;
+	/** 单文件上限（MB），超过就跳过并在同步结果里提示，避免手机内存被打爆 */
+	maxFileMB: number;
+	/** 允许一次同步删除大量云端文件；默认关闭，防止手机端索引未加载完时误删 */
+	allowBulkDelete?: boolean;
+	/** auto=自动装、notify=只提示、off=不检查 */
+	updateMode?: UpdateMode;
+	/** 已经落盘过的最新版本，防止热更新后 manifest 版本没刷新导致重复下载 */
+	installedVersion?: string;
+	excluded: string;
+	lastRev: number;
+	lastSync: number;
+}
+
+type UpdateMode = "auto" | "notify" | "off";
+type ConflictPolicy = "manual" | "local" | "remote" | "newer";
+
+const DEFAULTS: SyncSettings = {
+	serverUrl: "",
+	token: "",
+	vaultId: "main",
+	deviceName: "device",
+	deviceId: "",
+	autoSyncMinutes: 5,
+	syncOnFocus: true,
+	syncOnEdit: true,
+	realtime: true,
+	paused: false,
+	conflictPolicy: "manual",
+	autoRetry: true,
+	autoUpdate: true,
+	maxFileMB: 50,
+	allowBulkDelete: false,
+	updateMode: "auto",
+	installedVersion: "",
+	excluded: ".git, .obsidian, .trash, node_modules",
+	lastRev: 0,
+	lastSync: 0,
+};
+
+interface FileRec {
+	hash: string;
+	mtime: number;
+	/** 文件字节数，用于外部改名时按大小粗筛；老记录可能没有 */
+	size?: number;
+}
+
+interface Persisted {
+	settings: SyncSettings;
+	files: Record<string, FileRec>;
+	conflicts?: ConflictRec[];
+	/** 最近 50 条同步记录，落盘后重启还能看 */
+	logs?: SyncLogEntry[];
+	/** 已同步的空目录，键是路径 */
+	folders?: Record<string, true>;
+}
+
+/** 一次冲突的两份原文，用于并排对比和整份取舍 */
+interface ConflictRec {
+	path: string;
+	oursHash: string; // 服务端当时那一版
+	theirsHash: string; // 本地推上去的那一版
+	ts: number;
+	conflictPath?: string;
+}
+
+/* -------------------------- 编解码工具 -------------------------- */
+
+function abToB64(buf: ArrayBuffer): string {
+	const bytes = new Uint8Array(buf);
+	let bin = "";
+	const chunk = 0x8000;
+	for (let i = 0; i < bytes.length; i += chunk) {
+		bin += String.fromCharCode.apply(null, Array.from(bytes.subarray(i, i + chunk)) as any);
+	}
+	return btoa(bin);
+}
+
+function b64ToAb(b64: string): ArrayBuffer {
+	const bin = atob(b64);
+	const bytes = new Uint8Array(bin.length);
+	for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+	return bytes.buffer;
+}
+
+/** 用 WebCrypto 算 SHA-256；环境不支持时返回空串，调用方跳过校验而不是报错 */
+async function sha256Hex(buf: ArrayBuffer): Promise<string> {
+	try {
+		const subtle = (globalThis as any).crypto?.subtle;
+		if (!subtle) return "";
+		const d = await subtle.digest("SHA-256", buf);
+		return Array.from(new Uint8Array(d))
+			.map((b) => b.toString(16).padStart(2, "0"))
+			.join("");
+	} catch {
+		return "";
+	}
+}
+
+/** 冲突标记的一段：git merge-file --diff3 会带 base 段 */
+interface ConflictHunk {
+	start: number;
+	end: number;
+	ours: string[];
+	base: string[];
+	theirs: string[];
+}
+
+/** 冲突标记必须整行匹配：行首 7 个符号后只能是空格或行尾，避免 Markdown 的 ======= 下划线被误判 */
+const CONFLICT_START = /^<{7}( |$)/;
+const CONFLICT_BASE = /^\|{7}( |$)/;
+const CONFLICT_SEP = /^={7}( |$)/;
+const CONFLICT_END = /^>{7}( |$)/;
+
+/** 按行解析 <<<<<<< / ||||||| / ======= / >>>>>>>；解析不了就原样留着 */
+function parseConflictHunks(text: string): ConflictHunk[] {
+	const lines = text.split("\n");
+	const out: ConflictHunk[] = [];
+	for (let i = 0; i < lines.length; i++) {
+		if (!CONFLICT_START.test(lines[i])) continue;
+		let baseAt = -1;
+		let sepAt = -1;
+		let endAt = -1;
+		for (let j = i + 1; j < lines.length; j++) {
+			if (baseAt < 0 && sepAt < 0 && CONFLICT_BASE.test(lines[j])) {
+				baseAt = j;
+				continue;
+			}
+			if (sepAt < 0 && CONFLICT_SEP.test(lines[j])) {
+				sepAt = j;
+				continue;
+			}
+			if (sepAt >= 0 && CONFLICT_END.test(lines[j])) {
+				endAt = j;
+				break;
+			}
+		}
+		if (endAt < 0 || sepAt < 0) continue;
+		out.push({
+			start: i,
+			end: endAt,
+			ours: lines.slice(i + 1, baseAt >= 0 ? baseAt : sepAt),
+			base: baseAt >= 0 ? lines.slice(baseAt + 1, sepAt) : [],
+			theirs: lines.slice(sepAt + 1, endAt),
+		});
+		i = endAt;
+	}
+	return out;
+}
+
+/* 超过这个大小就走分块上传，断了能续 */
+const BIG_THRESHOLD = 4 * 1024 * 1024;
+const CHUNK_SIZE = 1024 * 1024;
+/** 这一轮同步被新一轮接管时的内部信号 */
+const SUPERSEDED = "__superseded__";
+/** 插件发布在 GitHub：服务器没放新包时，用它兜底检查更新 */
+const GITHUB_REPO = "Angelaxiaox/obsidian-cloud-merge-sync";
+const GITHUB_DL_LATEST = `https://github.com/${GITHUB_REPO}/releases/latest/download`;
+
+function sleep(ms: number): Promise<void> {
+	return new Promise((r) => setTimeout(r, ms));
+}
+
+/** 生成一个稳定的设备标识；没有 randomUUID 的老环境用时间 + 随机数兜底 */
+function makeDeviceId(): string {
+	const g: any = globalThis as any;
+	try {
+		if (g.crypto?.randomUUID) return String(g.crypto.randomUUID());
+	} catch {
+		/* 忽略 */
+	}
+	return "dev-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10);
+}
+
+/** a/b/c = 3；目录删除要先子后父，按深度倒序 */
+function pathDepth(p: string): number {
+	return p.split("/").filter(Boolean).length;
+}
+
+/** a 比 b 新返回 true */
+function isNewerVersion(a: string, b: string): boolean {
+	const pa = a.split(".").map((x) => parseInt(x, 10) || 0);
+	const pb = b.split(".").map((x) => parseInt(x, 10) || 0);
+	for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+		const x = pa[i] ?? 0;
+		const y = pb[i] ?? 0;
+		if (x !== y) return x > y;
+	}
+	return false;
+}
+
+/* ---------------------------- 主体 ---------------------------- */
+
+interface SyncLogEntry {
+	ts: number;
+	push: number;
+	pull: number;
+	del: number;
+	conflict: number;
+	rev: number;
+	ok: boolean;
+	msg?: string;
+}
+
+export default class CloudMergeSync extends Plugin {
+	settings: SyncSettings = { ...DEFAULTS };
+	files: Record<string, FileRec> = {};
+	conflicts: ConflictRec[] = [];
+	syncing = false;
+	/** 每次同步自增；老的一轮发现变了就自己退出，避免两轮同时改文件 */
+	runToken = 0;
+	/** 服务器上的最新版本，设置页和更新日志用 */
+	latestRemote: { version: string; checkedAt: number } = { version: "", checkedAt: 0 };
+	/** 服务器给的新版本说明，用于本地还没有这版时显示改了什么 */
+	remoteNotes: string[] = [];
+	statusEl: any = null;
+	ribbonEl: any = null;
+	logs: SyncLogEntry[] = [];
+	folders: Record<string, true> = {};
+	/** 编辑后待推送的路径；增量同步只处理它们 */
+	private dirty = new Set<string>();
+	private dirtyDeleted = new Set<string>();
+	private renames: { from: string; to: string }[] = [];
+	private editTimer: number | null = null;
+	/** 同步中又被要求同步一次：结束后自动再跑一轮 */
+	private pendingSync = false;
+	/** 补跑那一轮的 600ms 定时器，卸载时要能清掉 */
+	private pendingSyncTimer: number | null = null;
+	/** 排除项改了要重扫一遍：pull since=0 + 全量 push；不碰 lastRev，避免误走“首次同步”把本地删掉的文件拉回来 */
+	private fullRescan = false;
+	/** 本会话里反复失败的文件；换服务器/令牌后清空，别一直躲着它们 */
+	private failedPaths = new Set<string>();
+	/** 收到 409 need-children 的目录：同一轮只提示一次，避免刷屏 */
+	private folderNeedChildrenNotified = new Set<string>();
+	/** 正在把远端内容写回本地时，忽略自己触发的事件 */
+	private suppressEventsUntil = 0;
+	private conflictNoticeAt: Record<string, number> = {};
+	private watchStopped = true;
+	private watchGen = 0;
+	private watchTimer: number | null = null;
+
+	async onload() {
+		const data: Partial<Persisted> = (await this.loadData()) ?? {};
+		this.settings = { ...DEFAULTS, ...(data.settings ?? {}) };
+		if (!this.settings.deviceId) {
+			this.settings.deviceId = makeDeviceId();
+			void this.persist();
+		}
+		this.files = data.files ?? {};
+		this.conflicts = data.conflicts ?? [];
+		this.logs = data.logs ?? [];
+		this.folders = data.folders ?? {};
+		// 内存里的 manifest 可能是热更新前的旧版本，读一眼磁盘上的
+		void this.readDiskVersion();
+		this.statusEl = this.addStatusBarItem();
+		this.setStatus(this.settings.paused ? "云同步 · 已暂停" : "云同步 · 待命");
+
+		this.ribbonEl = this.addRibbonIcon("refresh-cw", "云同步：立即同步", () => this.sync(true));
+
+		this.addCommand({
+			id: "cloud-merge-sync-now",
+			name: "立即同步",
+			callback: () => this.sync(true),
+		});
+
+		this.addCommand({
+			id: "cloud-merge-file-history",
+			name: "查看当前文件的历史版本",
+			checkCallback: (checking: boolean) => {
+				const f = this.app.workspace.getActiveFile();
+				if (!f) return false;
+				if (!checking) this.showHistory(f);
+				return true;
+			},
+		});
+
+		this.addCommand({
+			id: "cloud-merge-show-log",
+			name: "查看同步日志",
+			callback: () => this.showLog(),
+		});
+
+		this.addCommand({
+			id: "cloud-merge-conflicts",
+			name: "查看未处理的冲突（并排对比）",
+			callback: () => this.showConflicts(),
+		});
+
+		this.addCommand({
+			id: "cloud-merge-resolve",
+			name: "解决当前文件的冲突",
+			checkCallback: (checking: boolean) => {
+				const f = this.app.workspace.getActiveFile();
+				if (!f) return false;
+				if (!checking) void this.openConflictResolver(f);
+				return true;
+			},
+		});
+
+		this.addCommand({
+			id: "cloud-merge-deleted",
+			name: "最近删除的文件（可恢复）",
+			callback: () => void this.showDeleted(),
+		});
+
+		this.addCommand({
+			id: "cloud-merge-pause",
+			name: "暂停 / 继续自动同步",
+			callback: async () => {
+				this.settings.paused = !this.settings.paused;
+				await this.persist();
+				this.setStatus(this.settings.paused ? "云同步 · 已暂停" : "云同步 · 待命");
+				new Notice(this.settings.paused ? "已暂停自动同步；手动「立即同步」仍然可用" : "已恢复自动同步");
+				this.startWatch();
+				this.restartTimer();
+			},
+		});
+
+		// 右键文件/文件夹：一键排除或恢复同步
+		try {
+			this.registerEvent(
+				(this.app.workspace as any).on("file-menu", (menu: any, file: any) => {
+					const p: string = file?.path;
+					if (!p) return;
+					const list = this.getExcludeList();
+					const covered = list.some((x) => p === x || p.startsWith(x + "/"));
+					menu.addItem((item: any) =>
+						item
+							.setTitle(covered ? "云同步：恢复同步" : "云同步：不同步这个")
+							.setIcon(covered ? "refresh-cw" : "eye-off")
+							.onClick(async () => {
+								if (covered) {
+									// 去掉覆盖它的那一条（可能是它的上级目录）
+									await this.setExcludeList(list.filter((x) => !(p === x || p.startsWith(x + "/"))));
+									new Notice(`「${p}」已恢复同步`);
+								} else {
+									await this.setExcludeList([...list, p]);
+									new Notice(`「${p}」已排除，不再上传下载`);
+								}
+							})
+					);
+				})
+			);
+		} catch {
+			/* 极老版本没有 file-menu，忽略 */
+		}
+
+		this.addCommand({
+			id: "cloud-merge-sync-status",
+			name: "查看同步状态",
+			callback: () => {
+				const n = Object.keys(this.files).length;
+				new Notice(
+					`rev=${this.settings.lastRev}｜跟踪 ${n} 个文件｜上次同步 ${
+						this.settings.lastSync ? new Date(this.settings.lastSync).toLocaleString() : "从未"
+					}`
+				);
+			},
+		});
+
+		this.addCommand({
+			id: "cloud-merge-check-update",
+			name: "检查插件更新",
+			callback: () => void this.checkUpdate(false, true),
+		});
+
+		this.addSettingTab(new SyncSettingTab(this.app, this));
+
+		// 切回窗口/前台就同步一次 —— 观感上接近实时，且不依赖长连接
+		if (typeof window !== "undefined") {
+			this.registerDomEvent(window, "focus", () => this.resumeFromBackground());
+			this.registerDomEvent(window, "online", () => {
+				if (this.settings.autoRetry && !this.syncing) void this.sync(false);
+			});
+		}
+		if (typeof document !== "undefined") {
+			this.registerDomEvent(document, "visibilitychange", () => {
+				if (!document.hidden) this.resumeFromBackground();
+			});
+		}
+		// iOS 上 visibilitychange 不一定触发，Obsidian 自己的 resumed 更可靠
+		try {
+			this.registerEvent((this.app.workspace as any).on("resumed", () => this.resumeFromBackground()));
+		} catch {
+			/* 老版本没有这个事件 */
+		}
+
+		this.registerVaultEvents();
+		try {
+			this.registerEvent(
+				(this.app.workspace as any).on("file-open", (f: any) => {
+					if (f instanceof TFile) void this.checkOpenFileConflict(f);
+				})
+			);
+		} catch {
+			/* 老版本没有 file-open */
+		}
+
+		this.app.workspace.onLayoutReady(() => {
+			if (this.settings.serverUrl) void this.sync(false);
+			this.restartTimer();
+			this.startWatch();
+			// 启动后 10 秒查一次更新，之后每 6 小时一次
+			globalThis.setTimeout(() => void this.checkUpdate(true), 10000);
+			this.registerInterval(globalThis.setInterval(() => void this.checkUpdate(true), 6 * 3600 * 1000));
+		});
+	}
+
+	async onunload(): Promise<void> {
+		try {
+			if (typeof document !== "undefined") document.body.classList.remove("cms-settings-open");
+		} catch {
+			/* 没有 DOM 的环境（测试）忽略 */
+		}
+		this.stopTimer();
+		this.stopWatch();
+		this.clearRetry();
+		if (this.editTimer !== null) {
+			globalThis.clearTimeout(this.editTimer);
+			this.editTimer = null;
+		}
+		if (this.pendingSyncTimer !== null) {
+			globalThis.clearTimeout(this.pendingSyncTimer);
+			this.pendingSyncTimer = null;
+		}
+		try {
+			this.progressNotice?.hide?.();
+		} catch {
+			/* 浮窗可能已经没了 */
+		}
+		this.progressNotice = null;
+		try {
+			await this.persist();
+		} catch {
+			/* 卸载时落盘失败不阻止退出 */
+		}
+	}
+
+	/** 监听仓库改动：停笔 4 秒后只把改动过的文件推上去 */
+	private registerVaultEvents(): void {
+		const vault: any = this.app.vault;
+		const watch = (evt: string, fn: (...args: any[]) => void) => {
+			try {
+				this.registerEvent(vault.on(evt, fn));
+			} catch {
+				/* 老版本没有这个事件 */
+			}
+		};
+
+		watch("modify", (f: any) => {
+			if (f instanceof TFile) this.noteChange(f.path);
+		});
+		watch("create", (f: any) => {
+			if (f instanceof TFile) this.noteChange(f.path);
+		});
+		watch("delete", (f: any) => {
+			if (f?.path) this.noteDeleted(f.path);
+		});
+		watch("rename", (f: any, oldPath: string) => {
+			// 真机里是 TFile / TFolder；测试桩跨模块时 instanceof 会失效，按 children/extension 兜底
+			if (f instanceof TFolder || Array.isArray(f?.children)) this.noteFolderRename(String(f?.path ?? ""), oldPath);
+			else if (f instanceof TFile || typeof f?.extension === "string") this.noteRename(String(f?.path ?? ""), oldPath);
+		});
+	}
+
+	private isSelfEvent(): boolean {
+		return Date.now() < this.suppressEventsUntil;
+	}
+
+	/** 远端写盘会触发 modify/create，别把它当成用户编辑 */
+	private beginRemoteWrite(): void {
+		this.suppressEventsUntil = Date.now() + 1500;
+	}
+
+	private noteChange(path: string): void {
+		if (this.isSelfEvent() || this.isExcluded(path)) return;
+		this.dirty.add(path);
+		this.scheduleEditSync();
+	}
+
+	private noteDeleted(path: string): void {
+		if (this.isSelfEvent() || this.isExcluded(path)) return;
+		this.dirtyDeleted.add(path);
+		this.dirty.delete(path);
+		this.scheduleEditSync();
+	}
+
+	private noteRename(to: string, from: string): void {
+		if (this.isSelfEvent() || !to || !from) return;
+		if (this.isExcluded(to) || this.isExcluded(from)) return;
+		this.renames.push({ from, to });
+		this.dirty.add(to);
+		// 改名接口失败时还要靠普通的“建新 + 删旧”兜底，所以旧路径先记着
+		this.dirtyDeleted.add(from);
+		this.scheduleEditSync();
+	}
+
+	/** 目录改名：复用 /v1/rename，服务端会递归迁移子路径和历史；文件/目录前缀的记录由 pushRenames 搬 */
+	private noteFolderRename(to: string, from: string): void {
+		if (this.isSelfEvent() || !to || !from) return;
+		if (this.isExcluded(to) || this.isExcluded(from)) return;
+		this.renames.push({ from, to });
+		this.scheduleEditSync();
+	}
+
+	private scheduleEditSync(): void {
+		if (!this.settings.syncOnEdit || !this.settings.serverUrl) return;
+		if (this.editTimer !== null) globalThis.clearTimeout(this.editTimer);
+		this.editTimer = globalThis.setTimeout(() => {
+			this.editTimer = null;
+			void this.sync(false, true);
+		}, 4000);
+	}
+
+	/* -------------------------- 定时器 -------------------------- */
+
+	private timer: number | null = null;
+
+	restartTimer() {
+		this.stopTimer();
+		if (this.settings.paused) return;
+		const mins = Number(this.settings.autoSyncMinutes);
+		if (!mins || mins <= 0) return;
+		this.timer = globalThis.setInterval(() => {
+			if (!this.syncing) void this.sync(false);
+		}, mins * 60 * 1000);
+		this.registerInterval(this.timer);
+	}
+
+	stopTimer() {
+		if (this.timer !== null) {
+			globalThis.clearInterval(this.timer);
+			this.timer = null;
+		}
+	}
+
+	/**
+	 * 长轮询监听：服务端最多挂 25 秒，有变化立刻返回。
+	 * 比 WebSocket 简单，requestUrl 和手机端都能用；失败就退回定时同步。
+	 */
+	startWatch(): void {
+		this.stopWatch();
+		if (!this.settings.realtime || !this.settings.serverUrl || this.settings.paused) return;
+		this.watchStopped = false;
+		const gen = ++this.watchGen;
+		void this.watchLoop(gen);
+	}
+
+	stopWatch(): void {
+		this.watchStopped = true;
+		this.watchGen++;
+		if (this.watchTimer !== null) {
+			globalThis.clearTimeout(this.watchTimer);
+			this.watchTimer = null;
+		}
+	}
+
+	private async watchLoop(gen: number): Promise<void> {
+		const alive = () => !this.watchStopped && gen === this.watchGen;
+		while (alive()) {
+			let changed = false;
+			try {
+				const res = await this.req(
+					{
+						url: this.url(
+							`/v1/watch?vault=${encodeURIComponent(this.settings.vaultId)}` +
+								`&since=${this.settings.lastRev}&timeout=25`
+						),
+						method: "GET",
+						headers: this.headers(),
+						throw: false,
+					},
+					35000
+				);
+				if (!alive()) return;
+				if (res.status === 200 && res.json?.changed) {
+					changed = true;
+					if (this.syncing) this.pendingSync = true;
+					else await this.sync(false);
+				} else if (res.status === 401 || res.status === 403) {
+					// 令牌被吊销/填错：长轮询没有意义，停掉，等用户改设置
+					this.stopWatch();
+					return;
+				} else if (res.status >= 400) {
+					await sleep(10000);
+					continue;
+				}
+			} catch (e) {
+				// 网络断开/服务端重启：等 10 秒再挂，不要刷屏
+				if (!alive()) return;
+				await sleep(10000);
+				continue;
+			}
+			if (!alive()) return;
+			// 变化处理完/超时返回后稍等一下，避免服务端出错时打成死循环
+			await sleep(changed ? 800 : 1200);
+		}
+	}
+
+	/* --------------------------- 请求 --------------------------- */
+
+	private url(p: string): string {
+		// 更新包可能来自 GitHub 的绝对地址
+		if (/^https?:\/\//i.test(p)) return p;
+		return this.settings.serverUrl.replace(/\/+$/, "") + p;
+	}
+
+	private headers(): Record<string, string> {
+		const h: Record<string, string> = {};
+		if (this.settings.token) h["X-Sync-Token"] = this.settings.token;
+		if (this.settings.deviceId) h["X-Device-Id"] = this.settings.deviceId;
+		if (this.settings.deviceName) h["X-Device-Name"] = this.settings.deviceName;
+		const platform = this.platformName();
+		if (platform) h["X-Device-Platform"] = platform;
+		return h;
+	}
+
+	/** 服务器用来显示“什么设备”，不追求精确 */
+	private platformName(): string {
+		const ua = String((globalThis as any).navigator?.userAgent ?? "");
+		if (/iPad/i.test(ua)) return "iPadOS";
+		if (/iPhone|iPod/i.test(ua)) return "iOS";
+		if (/Android/i.test(ua)) return "Android";
+		if (/Macintosh|Mac OS X/i.test(ua)) return "macOS";
+		if (/Windows/i.test(ua)) return "Windows";
+		if (/Linux/i.test(ua)) return "Linux";
+		return "";
+	}
+
+	/** 绝对地址（GitHub）不带同步令牌，避免把令牌发给第三方 */
+	private headersFor(p: string): Record<string, string> {
+		if (/^https?:\/\//i.test(p)) return {};
+		return this.headers();
+	}
+
+	/** 最近一次有网络活动的时刻：判活用，iOS 挂起后靠它识别“假死” */
+	lastTick = Date.now();
+
+	/**
+	 * 带超时的请求。iOS 切后台会把 JS 冻住，请求既不返回也不报错，
+	 * 没有超时的话 syncing 会永远卡在 true，回前台就再也不同步了。
+	 */
+	private async req(opt: any, timeoutMs: number): Promise<any> {
+		let timer: any = null;
+		const timeout = new Promise<never>((_, reject) => {
+			timer = globalThis.setTimeout(() => reject(new Error("网络超时（连接被挂起）")), timeoutMs);
+		});
+		try {
+			return await Promise.race([requestUrl(opt), timeout]);
+		} finally {
+			globalThis.clearTimeout(timer);
+			this.lastTick = Date.now();
+		}
+	}
+
+	/** 网络抖动重试 3 次；4xx 是逻辑错误，重试没意义，直接抛。429 例外：它是限流，等一会儿再来。 */
+	private async withRetry<T>(fn: () => Promise<T>): Promise<T> {
+		let last: any = null;
+		for (let i = 0; i < 3; i++) {
+			try {
+				return await fn();
+			} catch (e: any) {
+				last = e;
+				const m = /HTTP (\d{3})/.exec(String(e?.message ?? e));
+				const code = m ? Number(m[1]) : 0;
+				if (code === 429) {
+					// 服务端按 IP 限流：优先按 Retry-After 等，别立刻重试把配额打得更狠
+					const h = e?.headers ?? {};
+					const ra = Number(h["retry-after"] ?? h["Retry-After"] ?? 0);
+					if (i < 2) {
+						await sleep(Math.min(30000, ra > 0 ? ra * 1000 : 5000 * (i + 1)));
+						continue;
+					}
+				}
+				if (code && code < 500 && code !== 429) throw e;
+				if (i < 2) await sleep(500 * (i + 1));
+			}
+		}
+		throw last;
+	}
+
+	private async post(
+		p: string,
+		payload: any,
+		timeoutMs = 120000,
+		extraHeaders: Record<string, string> = {}
+	): Promise<any> {
+		return this.withRetry(async () => {
+			const res = await this.req(
+				{
+					url: this.url(p),
+					method: "POST",
+					headers: { ...this.headers(), ...extraHeaders },
+					contentType: "application/json",
+					body: JSON.stringify(payload),
+					throw: false,
+				},
+				timeoutMs
+			);
+			if (res.status >= 400) {
+				// 把状态码和 JSON 挂在错误上：409 need-children / 批量删除保护 / 类型冲突要分开处理
+				const err: any = new Error(`${p} -> HTTP ${res.status} ${res.text ?? ""}`);
+				err.status = res.status;
+				err.json = res.json;
+				err.text = res.text;
+				err.headers = res.headers ?? {};
+				throw err;
+			}
+			return res.json;
+		});
+	}
+
+	/** 不重试的一次性 GET；更新检查用，失败就失败，不能拖住一轮 */
+	private async getJsonOnce(p: string, timeoutMs: number): Promise<any | null> {
+		try {
+			const res = await this.req(
+				{ url: this.url(p), method: "GET", headers: this.headersFor(p), throw: false },
+				timeoutMs
+			);
+			if (res.status >= 400) return null;
+			return res.json;
+		} catch {
+			return null;
+		}
+	}
+
+	private async getJson(p: string, timeoutMs = 30000): Promise<any> {
+		return this.withRetry(async () => {
+			const res = await this.req({ url: this.url(p), method: "GET", headers: this.headersFor(p), throw: false }, timeoutMs);
+			if (res.status >= 400) throw new Error(`${p} -> HTTP ${res.status}`);
+			return res.json;
+		});
+	}
+
+	private async getBin(p: string, timeoutMs = 120000): Promise<ArrayBuffer> {
+		return this.withRetry(async () => {
+			const res = await this.req({ url: this.url(p), method: "GET", headers: this.headersFor(p), throw: false }, timeoutMs);
+			if (res.status >= 400) throw new Error(`${p} -> HTTP ${res.status}`);
+			return res.arrayBuffer;
+		});
+	}
+
+	private async getText(p: string, timeoutMs = 60000): Promise<string> {
+		return this.withRetry(async () => {
+			const res = await this.req({ url: this.url(p), method: "GET", headers: this.headersFor(p), throw: false }, timeoutMs);
+			if (res.status >= 400) throw new Error(`${p} -> HTTP ${res.status}`);
+			return String(res.text ?? "");
+		});
+	}
+
+	/* --------------------------- 同步 --------------------------- */
+
+	stats = { push: 0, pull: 0, del: 0, conflict: 0, moved: 0, dirs: 0, failed: 0, skipped: 0, kept: 0 };
+
+	/** 当前同步进度：阶段、已完成/总数、已完成字节/总字节 */
+	progress = { phase: "" as "" | "push" | "pull", done: 0, total: 0, bytesDone: 0, bytesTotal: 0 };
+	private lastPaint = 0;
+	private progressNotice: any = null;
+
+	private fmtBytes(n: number): string {
+		if (n >= 1048576) return (n / 1048576).toFixed(1) + "MB";
+		if (n >= 1024) return Math.round(n / 1024) + "KB";
+		return Math.max(0, Math.round(n)) + "B";
+	}
+
+	/** 「同步中 · 下载 已完成 1234 / 未完成 614 · 7.2MB/94.6MB」 */
+	progressText(): string {
+		const p = this.progress;
+		if (!p.phase) return "";
+		const label = p.phase === "push" ? "上传" : "下载";
+		const left = Math.max(0, p.total - p.done);
+		return (
+			`同步中 · ${label} 已完成 ${p.done} / 未完成 ${left}` +
+			` · ${this.fmtBytes(p.bytesDone)}/${this.fmtBytes(p.bytesTotal)}`
+		);
+	}
+
+	/** 状态栏和手动同步的浮窗一起刷新，200ms 节流，避免刷屏拖慢同步 */
+	private paint(force = false): void {
+		if (!this.progress.phase) return;
+		const now = Date.now();
+		if (!force && now - this.lastPaint < 200) return;
+		this.lastPaint = now;
+		const text = this.progressText();
+		this.setStatus("云同步 · " + text);
+		try {
+			this.progressNotice?.noticeEl?.setText?.(text);
+		} catch {
+			/* 浮窗在手机上可能拿不到 DOM，忽略 */
+		}
+	}
+
+	private setStatus(text: string): void {
+		try {
+			this.statusEl?.setText(text);
+		} catch {
+			/* 状态栏不可用就算了 */
+		}
+		// 手机端没有状态栏，丝带图标的提示和呼吸灯就是唯一可见的进度
+		try {
+			this.ribbonEl?.setAttribute?.("aria-label", text);
+			this.ribbonEl?.setAttribute?.("title", text);
+			if (text.includes("同步中")) this.ribbonEl?.addClass?.("cms-ribbon-busy");
+			else this.ribbonEl?.removeClass?.("cms-ribbon-busy");
+		} catch {
+			/* 忽略 */
+		}
+	}
+
+	async sync(manual: boolean, incremental = false): Promise<void> {
+		if (this.settings.paused && !manual) return;
+		if (this.syncing) {
+			this.pendingSync = true;
+			if (manual) new Notice("正在同步中，完成后再跑一轮");
+			return;
+		}
+		if (!this.settings.serverUrl) {
+			if (manual) new Notice("先到插件设置里填服务器地址");
+			return;
+		}
+		this.syncing = true;
+		this.lastTick = Date.now();
+		this.clearRetry();
+		const token = ++this.runToken;
+		this.stats = { push: 0, pull: 0, del: 0, conflict: 0, moved: 0, dirs: 0, failed: 0, skipped: 0, kept: 0 };
+		this.progress = { phase: "", done: 0, total: 0, bytesDone: 0, bytesTotal: 0 };
+		this.setStatus("云同步 · 同步中…");
+		const notice = manual ? new Notice("云同步中…", 0) : null;
+		this.progressNotice = manual ? notice : null;
+		let ok = false;
+		try {
+			// 首次同步必须先拉一遍建立基线，否则每个文件都会因为 base 为空被当成并发新建，
+			// 服务端会给你刷出一堆冲突副本。排除项变更后的全量重扫也走同样流程，
+			// 但用的是 fullRescan 这个内存标志，不会把 lastRev 清零、误触“首次同步”分支。
+			if (this.settings.lastRev === 0 || this.fullRescan) {
+				const first = this.settings.lastRev === 0;
+				// 首轮拉取有任何一个文件失败都不能继续上传：
+				// 手机端文件索引没加载完时，继续上传会把“本地没看到”误判成“用户删了”，
+				// 从而把云端文件批量删掉。
+				const pulled = await this.pullChanges(this.fullRescan);
+				if (!pulled) {
+					throw new Error(
+						`${first ? "首次同步" : "全量重扫"}拉取未完成，已中止上传，避免把云端文件误判为本地删除；稍后会自动重试`
+					);
+				}
+				await this.pushChanges(false);
+				// 首轮是“先拉基线再推”，推完必须再拉一次把 lastRev 前移，
+				// 否则下一轮仍会被当成首次同步，先拉旧清单把刚改名的旧路径又建回来。
+				await this.pullChanges();
+				this.fullRescan = false;
+			} else {
+				await this.pushChanges(incremental);
+				await this.pullChanges();
+			}
+			this.settings.lastSync = Date.now();
+			await this.persist();
+			this.failCount = 0;
+			ok = true;
+			const s = this.stats;
+			let msg =
+				`上传 ${s.push}｜下载 ${s.pull}｜删除 ${s.del}` +
+				(s.dirs ? `｜目录 ${s.dirs}` : "") +
+				(s.conflict ? `｜冲突 ${s.conflict}` : "") +
+				(s.moved ? `｜重命名 ${s.moved}` : "") +
+				(s.skipped ? `｜跳过 ${s.skipped}` : "") +
+				(s.kept ? `｜保留本地 ${s.kept}` : "") +
+				(s.failed ? `｜失败 ${s.failed}` : "");
+			this.recordLog(s.failed === 0, msg);
+			this.progress = { phase: "", done: 0, total: 0, bytesDone: 0, bytesTotal: 0 };
+			this.setStatus(
+				s.failed
+					? `云同步 · 部分完成，${s.failed} 个失败`
+					: s.conflict
+					? `云同步 · 冲突 ${s.conflict}`
+					: `云同步 · ${new Date().toLocaleTimeString().slice(0, 5)}`
+			);
+			if (manual || s.conflict || s.failed || s.push + s.pull + s.del + s.dirs > 0) {
+				if (s.failed) msg += "；失败的文件下次同步会自动重试";
+				new Notice(msg, s.conflict || s.failed ? 8000 : 4000);
+			}
+		} catch (e: any) {
+			const msg = String(e?.message ?? e);
+			// 这一轮已经被新一轮接管（多半是后台回来强行续传），静默退出
+			if (msg === SUPERSEDED) return;
+			console.error("[cloud-merge-sync]", e);
+			// 先把这一轮已经成功的进度落盘，重试时不用从头再来
+			try {
+				await this.persist();
+			} catch {
+				/* 落盘失败不掩盖原始错误 */
+			}
+			this.recordLog(false, msg);
+			this.progress = { phase: "", done: 0, total: 0, bytesDone: 0, bytesTotal: 0 };
+			this.setStatus("云同步 · 失败");
+			const wait = this.nextRetryDelay(msg);
+			if (wait > 0) {
+				new Notice(`同步中断：${msg}；${Math.round(wait / 1000)} 秒后自动续传`, 8000);
+			} else {
+				new Notice("同步失败：" + msg, 10000);
+			}
+		} finally {
+			if (token === this.runToken) {
+				this.syncing = false;
+				this.progressNotice = null;
+				notice?.hide();
+				// 同步过程中又有新改动 / 又被点了一次：结束后补一轮增量，不丢。
+				// 有失败文件时不要自动重排，否则一个坏文件会变成死循环。
+				if (
+					this.pendingSync ||
+					(ok && this.stats.failed === 0 && (this.dirty.size || this.dirtyDeleted.size || this.renames.length))
+				) {
+					this.pendingSync = false;
+					if (this.pendingSyncTimer !== null) globalThis.clearTimeout(this.pendingSyncTimer);
+					this.pendingSyncTimer = globalThis.setTimeout(() => {
+						this.pendingSyncTimer = null;
+						void this.sync(false, true);
+					}, 600);
+				}
+			}
+		}
+	}
+
+	/* ---------------------- 断线自动续传 ---------------------- */
+
+	private retryTimer: number | null = null;
+	private failCount = 0;
+
+	clearRetry(): void {
+		if (this.retryTimer !== null) {
+			globalThis.clearTimeout(this.retryTimer);
+			this.retryTimer = null;
+		}
+	}
+
+	/** 返回重试等待毫秒数；0 表示不重试（配置错或已放弃） */
+	private nextRetryDelay(msg: string): number {
+		if (!this.settings.autoRetry) return 0;
+		// 批量删除保护是“等用户确认”的终止态，自动重试只会反复弹窗。
+		if (msg.includes("安全检查：")) return 0;
+		// 4xx 是配置/权限问题，重试只会一直错；429 是限流，稍后必须再来
+		const m = /HTTP (\d{3})/.exec(msg);
+		if (m && Number(m[1]) === 429) {
+			if (this.failCount >= 8) return 0;
+			this.failCount++;
+			this.clearRetry();
+			const delay = Math.min(60000, 10000 * this.failCount);
+			this.setStatus(`云同步 · 被限流，${Math.round(delay / 1000)} 秒后重试`);
+			this.retryTimer = globalThis.setTimeout(() => {
+				this.retryTimer = null;
+				void this.sync(false);
+			}, delay);
+			return delay;
+		}
+		if (m && Number(m[1]) < 500) return 0;
+		if (this.failCount >= 8) return 0;
+		const delay = Math.min(30000, 3000 * Math.pow(2, this.failCount));
+		this.failCount++;
+		this.clearRetry();
+		this.setStatus(`云同步 · ${Math.round(delay / 1000)} 秒后重试`);
+		this.retryTimer = globalThis.setTimeout(() => {
+			this.retryTimer = null;
+			void this.sync(false);
+		}, delay);
+		return delay;
+	}
+
+	/** 从后台回来时，判断上次是不是“假死”，是就强行解锁 */
+	resumeFromBackground(): void {
+		if (this.syncing && Date.now() - this.lastTick > 90000) {
+			// 先让旧轮次作废，再清 syncing：旧轮次醒来后会在下一个检查点自行退出，不会和新轮抢着写
+			this.runToken++;
+			this.syncing = false;
+			this.setStatus("云同步 · 连接已断开，准备续传");
+		}
+		if (this.retryTimer !== null) {
+			this.clearRetry();
+			if (!this.syncing) void this.sync(false);
+			return;
+		}
+		if (this.settings.syncOnFocus && !this.syncing) void this.sync(false);
+	}
+
+	/* ------------------------ 自动热更新 ------------------------ */
+
+	private updateBusy = false;
+	private updateQueued = false;
+	private lastCheckAt = 0;
+	/** 磁盘上 manifest.json 的版本。热更新后就地重载时，内存里的 manifest 还是旧的，只能自己读盘 */
+	private diskVersion = "";
+
+	/** 正在跑的代码版本（热更新写盘后重启前，这个版本不会变） */
+	runningVersion(): string {
+		return this.manifest.version;
+	}
+
+	/** 磁盘上已安装的版本：热更新后会比 runningVersion 新，提示“重启生效” */
+	installedVersion(): string {
+		return this.diskVersion && isNewerVersion(this.diskVersion, this.manifest.version)
+			? this.diskVersion
+			: this.manifest.version;
+	}
+
+	/** 兼容旧调用：更新基线看的是磁盘版本，不是正在跑的版本 */
+	currentVersion(): string {
+		return this.installedVersion();
+	}
+
+	/** 插件自己所在的目录。manifest.dir 可能是空的，这时按 configDir 推一个，绝不写到别处 */
+	pluginDir(): string {
+		const cfg = (this.app.vault as any).configDir || ".obsidian";
+		const id = this.manifest.id;
+		const own = (this.manifest.dir || "").replace(/\/+$/, "");
+		if (own && own.endsWith(`/plugins/${id}`)) return own;
+		return `${cfg}/plugins/${id}`;
+	}
+
+	/** 热更新会改写 manifest.json，但 Obsidian 不会刷新内存里的 manifest，这里补一刀 */
+	async readDiskVersion(): Promise<string> {
+		try {
+			const raw: string = await (this.app.vault.adapter as any).read(`${this.pluginDir()}/manifest.json`);
+			const v = JSON.parse(raw)?.version;
+			if (typeof v === "string" && v) this.diskVersion = v;
+		} catch {
+			/* 读不到就沿用内存里的 */
+		}
+		return this.currentVersion();
+	}
+
+	/** auto=自动装、notify=只提示、off=不检查；老配置里的 autoUpdate 布尔值照样认 */
+	updateMode(): UpdateMode {
+		if (this.settings.updateMode === "auto" || this.settings.updateMode === "notify" || this.settings.updateMode === "off") {
+			return this.settings.updateMode;
+		}
+		return this.settings.autoUpdate === false ? "off" : "auto";
+	}
+
+	/** 从 GitHub Release 取最新版本；只走 github.com 的 release 直链，不依赖 api.github.com */
+	private async githubRelease(): Promise<any | null> {
+		const manifestUrl = `${GITHUB_DL_LATEST}/manifest.json`;
+		try {
+			const man = await this.getJsonOnce(manifestUrl, 6000);
+			const ver = String(man?.version ?? "");
+			if (!ver) return null;
+			return {
+				source: "github",
+				version: ver,
+				manifest: man,
+				mainUrl: `${GITHUB_DL_LATEST}/main.js`,
+				stylesUrl: `${GITHUB_DL_LATEST}/styles.css`,
+				size: 0,
+				sha256: "",
+			};
+		} catch {
+			return null;
+		}
+	}
+
+	/** 从服务器或 GitHub 拿新版本。manual=true 表示用户主动点了「检查更新」 */
+	async checkUpdate(silent: boolean, manual = false): Promise<void> {
+		if (this.updateBusy) {
+			if (manual) {
+				this.updateQueued = true;
+				new Notice("正在检查更新，完成后再跑一轮", 4000);
+			}
+			return;
+		}
+		// 手动检查不受「自动检查更新」开关影响，否则点了按钮会毫无反应
+		if (!manual && this.updateMode() === "off") return;
+		// 一分钟内重复触发（启动检查 + 手动点击）只算一次，避免两轮下载叠在一起
+		if (silent && Date.now() - this.lastCheckAt < 60000) return;
+		this.lastCheckAt = Date.now();
+		// 同步途中不折腾，等一分钟再来
+		if (this.syncing) {
+			globalThis.setTimeout(() => void this.checkUpdate(silent, manual), 60000);
+			return;
+		}
+		this.updateBusy = true;
+		try {
+			// 服务器和 GitHub 同时问，任何一个慢都不拖住另一个
+			const [info, gh] = await Promise.all([
+				this.getJsonOnce("/v1/plugin/latest", 6000),
+				this.githubRelease(),
+			]);
+			const srvVer = String(info?.version ?? "");
+			const ghVer = String(gh?.version ?? "");
+			let remote = "";
+			let pack: any = null;
+			if (srvVer) {
+				remote = srvVer;
+				pack = {
+					source: "server",
+					version: srvVer,
+					manifest: info?.manifest ?? null,
+					mainUrl: "/v1/plugin/main.js",
+					stylesUrl: "/v1/plugin/styles.css",
+					size: Number(info?.size ?? 0),
+					sha256: String(info?.sha256 ?? ""),
+				};
+			}
+			if (ghVer && (!remote || isNewerVersion(ghVer, remote))) {
+				remote = ghVer;
+				pack = gh;
+			}
+			if (remote) {
+				this.latestRemote = { version: remote, checkedAt: Date.now() };
+				this.remoteNotes =
+					pack?.source === "server" && Array.isArray(info?.notes) ? info.notes.map((x: any) => String(x)) : [];
+			}
+			if (!remote) {
+				if (!silent) new Notice("检查更新失败：服务器和 GitHub 都连不上", 6000);
+				return;
+			}
+			const cur = await this.readDiskVersion();
+			// 已经落盘过的版本就不再下载。热更新后内存里的 manifest 版本没变，
+			// 只比对 manifest 会造成"下完又发现有新版"的死循环。
+			const done = this.settings.installedVersion ?? "";
+			const baseline = isNewerVersion(done, cur) ? done : cur;
+			if (!remote || !isNewerVersion(remote, baseline)) {
+				if (!silent) new Notice(`已是最新版本 ${cur}`);
+				return;
+			}
+			if (this.updateMode() === "notify" && !manual) {
+				new Notice(`发现新版本 ${remote}，可在设置里手动更新`, 8000);
+				return;
+			}
+
+			// 新版本要求的 Obsidian 比当前还高：装上去重启就加载不了，宁可不更新
+			const needApp = String(pack?.manifest?.minAppVersion ?? "");
+			const haveApp = String((this.app as any).appVersion ?? "");
+			if (needApp && haveApp && isNewerVersion(needApp, haveApp)) {
+				new Notice(`新版本需要 Obsidian ${needApp}，当前是 ${haveApp}，已跳过`, 10000);
+				return;
+			}
+
+			// 全程只用一条提示，避免一次更新弹四五个浮窗
+			const n = new Notice(`正在更新到 ${remote}…`, 0);
+			const expected = String(pack?.sha256 ?? "");
+			const expectSize = Number(pack?.size ?? 0);
+			const buf = await this.getBin(pack.mainUrl, 180000);
+			// 服务器已经把 sha256/size 算好了：截断的响应绝不能写进 main.js，
+			// 否则重启后插件加载失败，坏代码也没法再执行自动更新。
+			if (expectSize > 0 && buf.byteLength !== expectSize) {
+				throw new Error(`下载不完整：${buf.byteLength}/${expectSize} 字节`);
+			}
+			if (expected) {
+				const got = await sha256Hex(buf);
+				if (!got) {
+					console.warn("[cloud-merge-sync] 当前环境没有 WebCrypto，跳过插件包哈希校验");
+				} else if (got !== expected) {
+					throw new Error(`插件包校验失败：sha256 ${got.slice(0, 12)}… != ${expected.slice(0, 12)}…`);
+				}
+			}
+			const dir = this.pluginDir();
+			const adapter: any = this.app.vault.adapter;
+			// 先写临时文件，校验通过的内容再换上去；中途失败最多留下一个 .new
+			await adapter.writeBinary(`${dir}/main.js.new`, buf);
+			try {
+				await adapter.rename(`${dir}/main.js.new`, `${dir}/main.js`);
+			} catch {
+				await adapter.writeBinary(`${dir}/main.js`, buf);
+				try {
+					await adapter.remove(`${dir}/main.js.new`);
+				} catch {
+					/* 临时文件删不掉不影响使用 */
+				}
+			}
+			const manOk = pack?.manifest && pack.manifest.id === this.manifest.id ? pack.manifest : null;
+			await adapter.write(
+				`${dir}/manifest.json`,
+				JSON.stringify(manOk ?? { ...this.manifest, version: remote }, null, "\t")
+			);
+			// 样式表一起更新，否则手机端排版还是旧样式
+			try {
+				const css = await this.getText(pack.stylesUrl);
+				if (css.trim()) await adapter.write(`${dir}/styles.css`, css);
+			} catch {
+				/* 老服务端没有这个文件就算了 */
+			}
+
+			// 先记下落盘版本：就算 Obsidian 没刷新内存里的 manifest，也不会反复下载
+			this.settings.installedVersion = remote;
+			this.diskVersion = remote;
+			await this.persist();
+
+			// 只写盘，不自动重载。从插件自己的回调里 disable/enable 会把设置页顶掉，
+			// 移动端还会在插件列表里留下重复条目，并把自己再触发一遍。
+			n.hide();
+			if (!silent) {
+				try {
+					new UpdateReadyModal(this, remote).open();
+				} catch {
+					new Notice(`插件已更新到 ${remote}，重启 Obsidian 后生效`, 10000);
+				}
+			} else {
+				new Notice(`插件已更新到 ${remote}，重启 Obsidian 后生效`, 10000);
+			}
+		} catch (e: any) {
+			if (!silent) {
+				new Notice(`更新失败：${e?.message ?? e}；可以在 BRAT 里点 Check for updates 更新`, 12000);
+			}
+		} finally {
+			this.updateBusy = false;
+			if (this.updateQueued) {
+				this.updateQueued = false;
+				globalThis.setTimeout(() => void this.checkUpdate(false, true), 100);
+			}
+		}
+	}
+
+	/** 合并内置说明与服务器给的最新说明 */
+	changelogEntries(): ChangelogEntry[] {
+		const list = CHANGELOG.map((e) => ({ ...e, items: [...e.items] }));
+		const remoteVer = this.latestRemote.version;
+		if (remoteVer && this.remoteNotes.length) {
+			const hit = list.find((e) => e.version === remoteVer);
+			if (hit) hit.items = [...this.remoteNotes];
+			else list.unshift({ version: remoteVer, date: "", items: [...this.remoteNotes] });
+		}
+		return list;
+	}
+
+	private recordLog(ok: boolean, msg: string): void {
+		const s = this.stats;
+		this.logs.unshift({
+			ts: Date.now(),
+			push: s.push,
+			pull: s.pull,
+			del: s.del,
+			conflict: s.conflict,
+			rev: this.settings.lastRev,
+			ok,
+			msg,
+		});
+		if (this.logs.length > 50) this.logs.length = 50;
+		void this.persist();
+	}
+
+	getExcludeList(): string[] {
+		return this.settings.excluded
+			.split(",")
+			.map((s) => s.trim())
+			.filter(Boolean);
+	}
+
+	async setExcludeList(list: string[]): Promise<void> {
+		const uniq = Array.from(
+			new Set(list.map((s) => s.trim().replace(/^\/+|\/+$/g, "")).filter(Boolean))
+		);
+		this.settings.excluded = uniq.join(", ");
+		// 排除项变了就从头对一遍清单，否则被跳过的文件永远补不回来。
+		// 这里不能把 lastRev 清零：那会误走“首次同步”分支，把本地已经删掉的文件又从云端拉回来。
+		this.fullRescan = true;
+		await this.persist();
+	}
+
+	isExcluded(p: string): boolean {
+		// .git / .obsidian / .trash 不管在第几层都不同步：服务端也会拒绝这些目录，
+		// 而且嵌套仓库的 .git 里全是对象文件，传上去只会刷失败。
+		const segs = p.split("/");
+		if (segs.includes(".git") || segs.includes(".obsidian") || segs.includes(".trash")) return true;
+		return this.getExcludeList().some((x) => p === x || p.startsWith(x + "/"));
+	}
+
+	private async mtimeOf(path: string): Promise<number> {
+		const st = await this.app.vault.adapter.stat(path);
+		return st ? st.mtime : Date.now();
+	}
+
+	/** 索引里看不到不代表文件没了：删除前直接问文件系统 */
+	private async pathExists(p: string): Promise<boolean> {
+		if (this.app.vault.getAbstractFileByPath(p)) return true;
+		try {
+			const st = await this.app.vault.adapter.stat(p);
+			if (st) return true;
+		} catch {
+			/* 文件不存在 */
+		}
+		try {
+			const listed = await (this.app.vault.adapter as any).list(p);
+			return !!listed;
+		} catch {
+			return false;
+		}
+	}
+
+	/* ---------- 上传：只送改动，服务端负责合并 ---------- */
+
+	/* ---------- 大文件分块上传 ---------- */
+
+	private async uploadChunked(
+		f: TFile,
+		rec: any,
+		size: number,
+		readChunk: (start: number, end: number) => Promise<ArrayBuffer>,
+		sha256 = ""
+	): Promise<any> {
+		const init = await this.post("/v1/upload/init", {
+			vault: this.settings.vaultId,
+			path: f.path,
+			device: this.settings.deviceName,
+			base: rec ? rec.hash : "",
+			size,
+			mtime: Math.round(f.stat.mtime),
+			// 整个文件的 sha256；服务端 finish 时会拿它校验拼接结果，旧服务端会忽略
+			sha256: sha256 || undefined,
+		});
+		const id: string = init.upload_id;
+		let offset: number = init.offset || 0;
+		if (init.resumed && offset > 0) {
+			this.setStatus(`云同步 · 续传 ${f.name} ${Math.floor((offset / size) * 100)}%`);
+		}
+
+		while (offset < size) {
+			const end = Math.min(offset + CHUNK_SIZE, size);
+			const slice = await readChunk(offset, end);
+			let attempt = 0;
+			for (;;) {
+				let res: any;
+				try {
+					// 必须走 this.req：iOS 切后台时裸 requestUrl 会永远不返回，syncing 就卡死了
+					res = await this.req(
+						{
+							url: this.url(
+								`/v1/upload/chunk?vault=${encodeURIComponent(this.settings.vaultId)}` +
+									`&id=${id}&offset=${offset}`
+							),
+							method: "POST",
+							headers: this.headers(),
+							contentType: "application/octet-stream",
+							body: slice,
+							throw: false,
+						},
+						120000
+					);
+				} catch (e) {
+					if (++attempt >= 3) throw e;
+					await sleep(1000 * attempt);
+					continue;
+				}
+				if (res.status === 409) {
+					// 服务端已收到的偏移和本地不一致（多半是上次断在半路），对齐后重传。
+					// 如果服务端反复给同一个 offset，说明不是断点问题，直接失败，别在这里空转。
+					const n = Number(res.json?.offset);
+					if (!Number.isFinite(n) || n < 0) {
+						throw new Error("分块上传对不上偏移（HTTP 409 且没有 offset），下次同步会续传");
+					}
+					if (n === offset && ++attempt >= 3) {
+						throw new Error(`分块上传偏移无法对齐（${offset}/${size}），下次同步会续传`);
+					}
+					offset = n;
+					break;
+				}
+				if (res.status < 400) {
+					offset = Number(res.json.offset);
+					break;
+				}
+				if (++attempt >= 3) {
+					throw new Error(`分块上传失败（HTTP ${res.status}），已传 ${offset}/${size}，下次同步会续传`);
+				}
+				await sleep(1000 * attempt);
+			}
+			this.setStatus(`云同步 · ${f.name} ${Math.floor((offset / size) * 100)}%`);
+		}
+
+		return await this.post("/v1/upload/finish", { vault: this.settings.vaultId, id });
+	}
+
+	/**
+	 * 桌面端直接按偏移读磁盘，避免为了分块上传先把整个大文件 readBinary 进内存。
+	 * 手机端没有 Node fs，返回 null，调用方退回原来的整份读取（受 maxFileMB 保护）。
+	 */
+	private desktopReader(path: string): { read: (start: number, end: number) => Promise<ArrayBuffer>; close: () => void } | null {
+		try {
+			const g: any = globalThis as any;
+			const req = g.require ?? g.window?.require;
+			if (!req) return null;
+			const fs = req("fs");
+			const base = (this.app.vault.adapter as any)?.getBasePath?.();
+			if (!fs || !base) return null;
+			const full = String(base).replace(/[\\/]+$/, "") + "/" + path;
+			if (!fs.existsSync(full)) return null;
+			const fd = fs.openSync(full, "r");
+			const B = g.Buffer ?? g.window?.Buffer ?? req("buffer")?.Buffer;
+			if (!B || typeof fs.readSync !== "function") {
+				fs.closeSync(fd);
+				return null;
+			}
+			return {
+				read: async (start: number, end: number) => {
+					const len = end - start;
+					const b = B.allocUnsafe(len);
+					let off = 0;
+					while (off < len) {
+						const n = fs.readSync(fd, b, off, len - off, start + off);
+						if (!n) throw new Error("读取本地文件提前结束");
+						off += n;
+					}
+					return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength);
+				},
+				close: () => {
+					try {
+						fs.closeSync(fd);
+					} catch {
+						/* 忽略 */
+					}
+				},
+			};
+		} catch {
+			return null;
+		}
+	}
+
+	/** 流式算整个文件的 sha256：桌面端有 Node crypto；算不出来就返回空串，不带字段 */
+	private async hashReader(
+		reader: { read: (start: number, end: number) => Promise<ArrayBuffer> },
+		size: number
+	): Promise<string> {
+		try {
+			const g: any = globalThis as any;
+			const req = g.require ?? g.window?.require;
+			const crypto = req?.("crypto");
+			if (!crypto?.createHash) return "";
+			const h = crypto.createHash("sha256");
+			for (let off = 0; off < size; off += CHUNK_SIZE) {
+				h.update(new Uint8Array(await reader.read(off, Math.min(off + CHUNK_SIZE, size))));
+			}
+			return String(h.digest("hex"));
+		} catch {
+			return "";
+		}
+	}
+
+	/** 当前本地状态；读不到返回 null（按“已变化”处理，宁可下轮重推也不覆盖新编辑） */
+	private async currentStat(path: string): Promise<{ mtime: number; size: number } | null> {
+		try {
+			const st = await (this.app.vault.adapter as any).stat(path);
+			return st ? { mtime: Number(st.mtime ?? 0), size: Number(st.size ?? 0) } : null;
+		} catch {
+			return null;
+		}
+	}
+
+	/**
+	 * 应用上传结果。beforeMtime/beforeSize 是上传前记下的本地状态：
+	 * 上传期间用户又改了文件时不要覆写本地，也不要清 dirty，下一轮重新推送。
+	 * 返回 true 表示结果已应用到本地；false 表示本地在传输期间又变了。
+	 */
+	private async applyPushResult(f: TFile, res: any, beforeMtime?: number, beforeSize?: number): Promise<boolean> {
+		// status 为 ok/created/restored/merged/kept/recovered 都按成功处理：
+		// 只有带 conflict_path 的响应需要裁决，recovered（head blob 丢失后自愈）直接记新 hash。
+		this.stats.push++;
+		if (res.status === "moved" && res.moved_from) {
+			this.stats.moved++;
+		}
+		const start = await this.currentStat(f.path);
+		const raced =
+			beforeMtime !== undefined &&
+			(!start || Math.abs(start.mtime - beforeMtime) > 1 || start.size !== beforeSize);
+		if (res.conflict_path) {
+			this.stats.conflict++;
+			// 自动策略：local=保留本地，remote=保留服务端，newer=按 mtime
+			const policy = this.settings.conflictPolicy ?? "manual";
+			let decision: "manual" | "local" | "remote" = "manual";
+			if (policy === "local") decision = "local";
+			else if (policy === "remote") decision = "remote";
+			else if (policy === "newer") {
+				const localMs = Number(f.stat?.mtime ?? 0);
+				// 新服务端统一毫秒；旧服务端给的是秒，这里兼容一下
+				const remoteMs = Number(res.mtime ?? 0);
+				const rms = remoteMs > 0 && remoteMs < 1e12 ? remoteMs * 1000 : remoteMs;
+				decision = localMs > rms ? "local" : "remote";
+			}
+			if (decision !== "manual") {
+				// local=本地推上去的那版；remote=服务端合并前的干净版本（ours_hash），没有才退回 hash
+				const chosen = decision === "local" ? res.theirs_hash : res.ours_hash || res.hash;
+				if (chosen) {
+					try {
+						// 先把干净的服务端正文取到再改 head：取不到就退回手工，不会出现“服务端已裁决、本地还是合并版”
+						let remoteBuf: ArrayBuffer | null = null;
+						if (decision === "remote" && !raced) {
+							// 必须取 ours_hash 的干净正文：res.content_b64 是带冲突标记的合并结果
+							remoteBuf = await this.fetchBlob(chosen);
+						}
+						await this.post("/v1/resolve", {
+							vault: this.settings.vaultId,
+							path: f.path,
+							device: this.settings.deviceName,
+							hash: chosen,
+							conflict_path: res.conflict_path,
+						});
+						if (remoteBuf) {
+							this.beginRemoteWrite();
+							await this.app.vault.modifyBinary(f, remoteBuf);
+						}
+						const now = raced ? start : await this.currentStat(f.path);
+						this.files[f.path] = {
+							hash: chosen,
+							mtime: now ? now.mtime : Date.now(),
+							size: now ? now.size : Number(f.stat?.size ?? 0),
+						};
+						new Notice(
+							`「${f.path}」冲突已按${decision === "local" ? "本地" : "服务端（干净版）"}自动解决`
+						);
+						return !raced;
+					} catch (e) {
+						// 自动裁决失败就退回手工，不丢内容
+						console.warn("云同步：自动解决冲突失败", e);
+					}
+				}
+			}
+			new Notice(`「${f.path}」两边都改了，已保留副本：${res.conflict_path}`, 10000);
+			if (res.ours_hash) {
+				this.conflicts = this.conflicts.filter((c) => c.path !== f.path);
+				this.conflicts.push({
+					path: f.path,
+					oursHash: res.ours_hash,
+					theirsHash: res.theirs_hash ?? "",
+					ts: Date.now(),
+					conflictPath: res.conflict_path,
+				});
+				if (this.conflicts.length > 200) this.conflicts.splice(0, this.conflicts.length - 200);
+			}
+		}
+
+		if (res.content_b64 && !raced) {
+			// 服务端合并结果比本地新：以服务端为准写回本地；上传期间本地又被编辑过就留到下一轮
+			this.beginRemoteWrite();
+			await this.app.vault.modifyBinary(f, b64ToAb(res.content_b64));
+		}
+		const now = raced ? start : await this.currentStat(f.path);
+		this.files[f.path] = {
+			hash: res.hash,
+			mtime: now ? now.mtime : (f as any).stat?.mtime ?? Date.now(),
+			size: now ? now.size : Number(f.stat?.size ?? 0),
+		};
+		return !raced;
+	}
+
+	/** 只有网络/超时、鉴权失败和 5xx 才值得中断整轮；4xx 和本地写盘错误都只影响单个文件 */
+	private isFatal(e: any): boolean {
+		const raw = String(e?.message ?? e);
+		if (this.isMissingFileError(e)) return false;
+		if (this.isLocalError(e)) return false;
+		const m = /HTTP (\d{3})/.exec(raw);
+		if (!m) return true; // 网络错误/超时/协议异常：整轮停下来重试更稳
+		const code = Number(m[1]);
+		if (code === 401 || code === 403) return true;
+		if (code >= 500) return true; // 507 磁盘满也走这里
+		// 其余 4xx（400 坏路径、409 类型冲突/need-children、429 限流）都按单文件失败处理
+		return false;
+	}
+
+	/** 本地磁盘/文件名/文件提供者错误：只跳过这个文件，不要中断整轮 */
+	private isLocalError(e: any): boolean {
+		const raw = String(e?.message ?? e);
+		// 网络/超时类单独归类：不能因为文本里带 timeout / net:: 就误判成本地写盘错误
+		if (/已超时|网络超时|net::|timeout|timed out|ETIMEDOUT|ECONNRESET|ECONNREFUSED|ENETUNREACH|EHOSTUNREACH|EAI_AGAIN|EPIPE|socket hang up|fetch failed/i.test(raw)) {
+			return false;
+		}
+		return /ENOSPC|EACCES|EPERM|EROFS|EBUSY|EINVAL|ENAMETOOLONG|EILSEQ|ENOTDIR|EISDIR|EEXIST|invalid (?:file|path|name)|filename|文件名|非法|路径不合法|file provider|NSFileProvider|iCloud|文件提供者/i.test(
+			raw
+		);
+	}
+
+	/** Obsidian/iOS 在文件被回收、iCloud 未下载完时抛出的“不存在”类错误 */
+	private isMissingFileError(e: any): boolean {
+		return /doesn'?t exist|does not exist|not found|ENOENT|no such file|不存在|未能打开文件/i.test(
+			String(e?.message ?? e)
+		);
+	}
+
+	private noteFailure(path: string, e: any): void {
+		this.stats.failed++;
+		this.failedPaths.add(path);
+		console.warn("[cloud-merge-sync] 单文件失败:", path, e);
+	}
+
+	private bulkDeleteHeaders(): Record<string, string> {
+		return this.settings.allowBulkDelete ? { "X-Bulk-Delete-Confirm": "1" } : {};
+	}
+
+	/** 服务端批量删除保护：收到就中止本轮剩余 delete，展示服务端原文 */
+	private isBulkDeleteBlocked(e: any): boolean {
+		return (
+			Number(e?.status) === 409 &&
+			/批量删除保护/.test(String(e?.json?.error ?? e?.text ?? e?.message ?? ""))
+		);
+	}
+
+	/** 尽量取服务端 JSON 里的 error 文案，取不到再退回整条消息 */
+	private serverErrorText(e: any): string {
+		const j = e?.json;
+		if (j && typeof j === "object") return String(j.error ?? j.message ?? JSON.stringify(j));
+		if (e?.text) return String(e.text);
+		return String(e?.message ?? e);
+	}
+
+	/**
+	 * 批量删除保护。手机端 Obsidian 刚更新/刚启动时，vault 的文件索引可能还没加载完，
+	 * 这时全量扫描会看到“0 个或明显变少的文件”，旧逻辑会把它们当成用户删除并推到云端。
+	 * 这里在发出任何 delete 之前做一次比例检查；文件和目录合并计算，分母是跟踪文件数 + 目录数。
+	 * 确认要批量删除的人可以临时打开设置里的开关。
+	 */
+	private assertDeleteSafety(
+		localFiles: number,
+		localEntries: number,
+		fileDeletes: string[],
+		folderDeletes: string[] = []
+	): void {
+		if (this.settings.allowBulkDelete) return;
+		const trackedFiles = Object.keys(this.files).length;
+		const trackedFolders = Object.keys(this.folders).length;
+		const tracked = trackedFiles + trackedFolders;
+		const totalDeletes = fileDeletes.length + folderDeletes.length;
+		const fail = (detail: string) => {
+			throw new Error(
+				`安全检查：${detail}，已中止本轮同步，未删除任何云端文件。` +
+					`请确认 Obsidian 已完成加载；如确实要批量删除，请在插件设置里临时打开「允许批量删除（危险）」。`
+			);
+		};
+
+		// 已经同步过、却一个本地文件/目录都扫不到：十有八九是索引没加载完，整轮直接中止
+		if (this.settings.lastRev > 0 && tracked > 0 && localEntries === 0) {
+			fail(`本地扫描到 0 个文件/目录，但跟踪记录里还有 ${tracked} 个，疑似 vault 索引尚未加载`);
+		}
+		if (tracked >= 30 && localFiles === 0 && totalDeletes > 0) {
+			fail(`本地扫描到 0 个文件，但跟踪记录里还有 ${tracked} 个，疑似 vault 索引尚未加载`);
+		}
+		if (tracked >= 200 && totalDeletes >= 50 && localFiles < trackedFiles) {
+			fail(
+				`本轮要删除 ${totalDeletes} 个云端条目，而本地只扫描到 ${localFiles} 个（跟踪 ${tracked} 个），` +
+					`疑似文件索引不完整`
+			);
+		}
+		if (tracked >= 50) {
+			const ratio = totalDeletes / tracked;
+			if (totalDeletes >= 20 && (ratio >= 0.2 || localFiles < trackedFiles * 0.6)) {
+				fail(
+					`本轮要删除 ${totalDeletes} 个云端条目（文件+目录，占跟踪条目 ${Math.round(ratio * 100)}%），` +
+						`本地只扫描到 ${localFiles} 个`
+				);
+			}
+			if (totalDeletes >= 30 && ratio >= 0.25) {
+				fail(
+					`本轮要删除 ${totalDeletes} 个云端条目（文件+目录），占跟踪条目 ${Math.round(ratio * 100)}%`
+				);
+			}
+		}
+		if (trackedFolders >= 20) {
+			const ratio = folderDeletes.length / trackedFolders;
+			if (folderDeletes.length >= 10 && ratio >= 0.2) {
+				fail(`本轮要删除 ${folderDeletes.length} 个云端目录（占跟踪目录 ${Math.round(ratio * 100)}%）`);
+			}
+		}
+	}
+
+	/** 本地目录树：目录集合 + getAllLoadedFiles 数量，供建目录和删除闸门共用 */
+	private localFolders(): { dirs: Set<string>; loaded: number } {
+		const vault: any = this.app.vault;
+		const all: any[] = typeof vault.getAllLoadedFiles === "function" ? vault.getAllLoadedFiles() : [];
+		const dirs = new Set<string>();
+		for (const f of all) {
+			// 真机里是 TFolder；测试桩跨模块时 instanceof 会失效，用 children 兜底
+			if (!(f instanceof TFolder) && !Array.isArray((f as any).children)) continue;
+			const p = String(f.path ?? "");
+			if (!p || p === "/" || this.isExcluded(p)) continue;
+			dirs.add(p);
+		}
+		return { dirs, loaded: all.length };
+	}
+
+	/** 同步空目录：服务端只存文件时，新建仓库后空文件夹会消失 */
+	private async pushFolders(incremental: boolean, dirs: Set<string>): Promise<void> {
+		if (incremental) return; // 增量轮不做全量目录扫描，留给定时/手动轮
+		for (const p of dirs) {
+			if (this.folders[p]) continue;
+			try {
+				await this.post("/v1/folder", {
+					vault: this.settings.vaultId,
+					path: p,
+					device: this.settings.deviceName,
+				});
+				this.folders[p] = true;
+				this.stats.dirs++;
+			} catch (e) {
+				if (this.isFatal(e)) throw e;
+				this.noteFailure(p, e);
+			}
+		}
+	}
+
+	/**
+	 * 删除本地已不存在的目录：必须放在文件删除之后，且先子后父。
+	 * 目录下还有跟踪文件（删除失败、被改动、冲突）时保留目录，下一轮再试；
+	 * 服务端返回 409 need-children 说明里面还有存活子项，同样保留、不要循环重试。
+	 */
+	private async pushFolderDeletes(folderDeletes: string[]): Promise<void> {
+		let aborted = false;
+		for (const p of folderDeletes) {
+			if (aborted) break;
+			if (!this.folders[p]) continue;
+			// 扫描后本地又建回来了：不删
+			if (this.app.vault.getAbstractFileByPath(p)) continue;
+			const prefix = p + "/";
+			if (Object.keys(this.files).some((f) => f === p || f.startsWith(prefix))) continue;
+			try {
+				await this.post(
+					"/v1/delete",
+					{
+						vault: this.settings.vaultId,
+						path: p,
+						device: this.settings.deviceName,
+						base: "",
+					},
+					120000,
+					this.bulkDeleteHeaders()
+				);
+				delete this.folders[p];
+				this.folderNeedChildrenNotified.delete(p);
+				this.stats.dirs++;
+			} catch (e: any) {
+				if (this.isBulkDeleteBlocked(e)) {
+					this.stats.failed++;
+					new Notice(`服务端拒绝批量删除：${this.serverErrorText(e)}`, 10000);
+					aborted = true;
+					break;
+				}
+				if (Number(e?.status) === 409 && e?.json?.status === "need-children") {
+					// 服务端还有存活子项：保留目录，交给下一轮的文件删除/拉取处理。
+					// 这不是失败：不记 noteFailure、不进失败重试队列，只把服务端的 error 原文给用户看。
+					const info = e.json ?? {};
+					const children: string[] = Array.isArray(info.children) ? info.children.map((x: any) => String(x)) : [];
+					const childCount = Number(info.child_count ?? children.length);
+					console.warn("[cloud-merge-sync] 目录已保留（need-children）:", p, {
+						child_count: childCount,
+						children,
+					});
+					if (!this.folderNeedChildrenNotified.has(p)) {
+						this.folderNeedChildrenNotified.add(p);
+						const err = String(
+							info.error ?? "目录里还有未同步或已被改动的文件，已保留；请先处理这些文件"
+						);
+						new Notice(`「${p}」${err}${childCount > 0 ? `（服务端还有 ${childCount} 个存活子项）` : ""}`, 10000);
+					}
+					continue;
+				}
+				if (this.isFatal(e)) throw e;
+				this.noteFailure(p, e);
+			}
+		}
+	}
+
+	/** 先把改名前后的对应关系告诉服务端，历史才不会在新路径上从零开始 */
+	private async pushRenames(): Promise<void> {
+		if (!this.renames.length) return;
+		const list = this.renames;
+		// 无论结果如何都从队列里移除：not-found / 网络失败交给普通的“建新 + 删旧”兜底，
+		// 留在 left 里会被每 600ms 的补跑无限重发，形成自激循环。
+		this.renames = [];
+		for (const r of list) {
+			if (this.isExcluded(r.from) || this.isExcluded(r.to)) continue;
+			try {
+				const res = await this.post("/v1/rename", {
+					vault: this.settings.vaultId,
+					from: r.from,
+					to: r.to,
+					device: this.settings.deviceName,
+				});
+				if (res?.status === "moved" || res?.status === "kept") {
+					// 目录改名：服务端会递归迁移，客户端也要把前缀下的跟踪记录一起搬
+					const fromPrefix = r.from + "/";
+					for (const p of Object.keys(this.files)) {
+						if (p === r.from || p.startsWith(fromPrefix)) {
+							const np = p === r.from ? r.to : r.to + p.slice(r.from.length);
+							this.files[np] = this.files[p];
+							delete this.files[p];
+							this.dirty.delete(np);
+							this.dirtyDeleted.delete(p);
+						}
+					}
+					for (const p of Object.keys(this.folders)) {
+						if (p === r.from || p.startsWith(fromPrefix)) {
+							const np = p === r.from ? r.to : r.to + p.slice(r.from.length);
+							this.folders[np] = true;
+							delete this.folders[p];
+						}
+					}
+					if (this.folders[r.from]) {
+						delete this.folders[r.from];
+						this.folders[r.to] = true;
+					}
+					this.dirty.delete(r.to);
+					this.dirtyDeleted.delete(r.from);
+					this.stats.moved++;
+				} else {
+					// 服务端没有旧路径（比如新建后立刻改名）：丢弃改名请求，退回普通建新+删旧
+					console.warn("[cloud-merge-sync] 服务端没有旧路径，改名按新建+删除处理:", r.from, "→", r.to);
+				}
+			} catch (e) {
+				if (this.isFatal(e)) throw e;
+				console.warn("[cloud-merge-sync] 改名失败，按新建+删除处理:", r.from, "→", r.to, e);
+			}
+		}
+	}
+
+	/** 全量轮里识别外部改名：旧路径已消失、新路径内容哈希相同，就走服务端 rename 迁移历史。 */
+	private async detectExternalMoves(
+		all: TFile[],
+		deletes: string[]
+	): Promise<{ deletes: Set<string>; news: Set<string> }> {
+		const out = { deletes: new Set<string>(), news: new Set<string>() };
+		const candidates = Array.from(new Set(deletes));
+		for (const f of all) {
+			if (this.files[f.path] || this.isExcluded(f.path)) continue;
+			const size = Number(f.stat?.size ?? 0);
+			if (!size) continue;
+			// 旧记录可能没有 size：有 size 的按大小粗筛，没有的保留为候选
+			const sameSize = candidates.filter((p) => {
+				const rec = this.files[p];
+				return rec && (!rec.size || rec.size === size);
+			});
+			if (!sameSize.length) continue;
+			const h = await this.hashForMove(f.path, size);
+			if (!h) continue;
+			const old = sameSize.find((p) => this.files[p]?.hash === h);
+			if (!old) continue;
+			try {
+				const res = await this.post("/v1/rename", {
+					vault: this.settings.vaultId,
+					from: old,
+					to: f.path,
+					device: this.settings.deviceName,
+				});
+				if (res?.status === "moved" || res?.status === "kept") {
+					this.files[f.path] = { ...this.files[old], size };
+					delete this.files[old];
+					this.dirty.delete(f.path);
+					this.dirtyDeleted.delete(old);
+					out.deletes.add(old);
+					out.news.add(f.path);
+					this.stats.moved++;
+				}
+			} catch (e) {
+				if (this.isFatal(e)) throw e;
+			}
+		}
+		return out;
+	}
+
+	/** 只用于改名识别：桌面端流式算，手机端小文件退回内存。 */
+	private async hashForMove(path: string, size: number): Promise<string> {
+		try {
+			const reader = this.desktopReader(path);
+			if (reader) {
+				try {
+					const g: any = globalThis as any;
+					const req = g.require ?? g.window?.require;
+					const crypto = req?.("crypto");
+					if (crypto?.createHash) {
+						const h = crypto.createHash("sha256");
+						for (let off = 0; off < size; off += CHUNK_SIZE) {
+							h.update(new Uint8Array(await reader.read(off, Math.min(off + CHUNK_SIZE, size))));
+						}
+						return String(h.digest("hex"));
+					}
+				} finally {
+					reader.close();
+				}
+			}
+			if (size <= 8 * 1024 * 1024) {
+				const f = this.app.vault.getAbstractFileByPath(path) as TFile;
+				if (f) return await sha256Hex(await this.app.vault.readBinary(f));
+			}
+		} catch {
+			/* 算不出来就跳过改名识别，按普通新文件上传 */
+		}
+		return "";
+	}
+
+	private async pushChanges(incremental: boolean): Promise<void> {
+		const token = this.runToken;
+		await this.pushRenames();
+		const tree = this.localFolders();
+		await this.pushFolders(incremental, tree.dirs);
+
+		const all: TFile[] = this.app.vault.getFiles();
+		const seen = new Set<string>();
+		const maxBytes = Math.max(0, Number(this.settings.maxFileMB ?? 0)) * 1024 * 1024;
+
+		// 先算出这一轮真正要传的东西：进度按它算，跳过的不掺水
+		let todo: TFile[] = [];
+		for (const f of all) {
+			if (this.isExcluded(f.path)) continue;
+			seen.add(f.path);
+			if (incremental && !this.dirty.has(f.path)) continue;
+			const rec = this.files[f.path];
+			// 时间没动且大小一致才跳过；老记录没有 size 时视为不一致，宁可多传一次
+			if (
+				rec &&
+				typeof rec.size === "number" &&
+				Math.abs(f.stat.mtime - rec.mtime) < 1 &&
+				rec.size === f.stat.size &&
+				!this.dirty.has(f.path)
+			) {
+				continue;
+			}
+			todo.push(f);
+		}
+		let deletes = (incremental ? Array.from(this.dirtyDeleted) : Object.keys(this.files).filter((p) => !seen.has(p))).filter(
+			(p) => !seen.has(p) && !this.isExcluded(p)
+		);
+
+		// 外部工具（git checkout / 资源管理器 / 别的同步盘）改名不会发 rename 事件，
+		// 全量轮里用“同大小 + 同哈希”把旧墓碑认成新文件，历史就不会断。
+		if (!incremental && this.settings.lastRev > 0 && deletes.length && deletes.length <= 100) {
+			const moved = await this.detectExternalMoves(all, deletes);
+			if (moved.deletes.size) {
+				deletes = deletes.filter((p) => !moved.deletes.has(p));
+				todo = todo.filter((f) => !moved.news.has(f.path));
+			}
+		}
+
+		// 索引可能没加载全（手机/电脑刚启动时都遇到过）：删除前直接问文件系统，
+		// 路径还在就绝不能当成“用户删了”，否则会误删云端文件。
+		const rescued: string[] = [];
+		if (deletes.length) {
+			const gone: string[] = [];
+			for (const p of deletes) {
+				if (await this.pathExists(p)) {
+					seen.add(p);
+					rescued.push(p);
+				} else {
+					gone.push(p);
+				}
+			}
+			deletes = gone;
+		}
+
+		// 目录删除放到文件删除之后（先子后父）；这里先只算清单，和文件删除一起过闸门
+		let folderDeletes = incremental
+			? []
+			: Object.keys(this.folders)
+					.filter((p) => !tree.dirs.has(p) && !this.isExcluded(p))
+					.sort((a, b) => pathDepth(b) - pathDepth(a));
+		if (folderDeletes.length) {
+			const goneFolders: string[] = [];
+			for (const p of folderDeletes) {
+				if (await this.pathExists(p)) rescued.push(p);
+				else goneFolders.push(p);
+			}
+			folderDeletes = goneFolders;
+		}
+		if (rescued.length) {
+			this.stats.kept += rescued.length;
+			console.warn(`[cloud-merge-sync] 索引没加载全，已跳过 ${rescued.length} 个删除`, rescued.slice(0, 5));
+		}
+		this.assertDeleteSafety(all.length, tree.loaded, deletes, folderDeletes);
+
+		this.progress = {
+			phase: "push",
+			done: 0,
+			total: todo.length + deletes.length + folderDeletes.length,
+			bytesDone: 0,
+			bytesTotal: todo.reduce((a, f) => a + (f.stat?.size ?? 0), 0),
+		};
+		this.paint(true);
+
+		for (const f of todo) {
+			if (token !== this.runToken) throw new Error(SUPERSEDED);
+			const rec = this.files[f.path];
+			const size = f.stat?.size ?? 0;
+			if (!this.app.vault.getAbstractFileByPath(f.path)) {
+				// 扫描后文件被系统回收/iCloud 暂时下架：这一轮跳过，不要把整轮同步打断。
+				this.dirty.delete(f.path);
+				this.progress.done++;
+				this.progress.bytesDone += size;
+				this.paint();
+				continue;
+			}
+			if (maxBytes > 0 && size > maxBytes) {
+				// 手机内存装不下：跳过并在结果里提示，别让整个同步卡死
+				this.stats.skipped++;
+				this.dirty.delete(f.path);
+				this.progress.done++;
+				this.progress.bytesDone += size;
+				this.paint();
+				continue;
+			}
+
+			try {
+				let res: any;
+				// 上传前记下本地状态：传的过程中用户又改了文件，结果就不能直接覆盖本地
+				const beforeMtime = Number(f.stat?.mtime ?? 0);
+				const beforeSize = Number(f.stat?.size ?? 0);
+				if (size >= BIG_THRESHOLD) {
+					const reader = this.desktopReader(f.path);
+					if (reader) {
+						try {
+							const sha = await this.hashReader(reader, size);
+							res = await this.uploadChunked(f, rec, size, reader.read, sha);
+						} finally {
+							reader.close();
+						}
+					} else {
+						const buf = await this.app.vault.readBinary(f);
+						res = await this.uploadChunked(f, rec, size, async (s, e) => buf.slice(s, e), await sha256Hex(buf));
+					}
+				} else {
+					const buf = await this.app.vault.readBinary(f);
+					res = await this.post("/v1/file", {
+						vault: this.settings.vaultId,
+						path: f.path,
+						device: this.settings.deviceName,
+						base: rec ? rec.hash : "",
+						content_b64: abToB64(buf),
+						mtime: Math.round(f.stat.mtime),
+					});
+				}
+
+				const applied = await this.applyPushResult(f, res, beforeMtime, beforeSize);
+				if (applied) {
+					this.dirty.delete(f.path);
+				} else {
+					// 上传期间本地又被编辑：保持 dirty，下一轮用新的 base 重新推送
+					this.dirty.add(f.path);
+					console.warn("[cloud-merge-sync] 上传期间文件又被修改，已保留本地新内容:", f.path);
+				}
+			} catch (e) {
+				if (this.isMissingFileError(e)) {
+					// 文件在扫描之后消失（多半是 iOS 文件提供方临时回收），下轮重新扫描即可。
+					this.dirty.delete(f.path);
+				} else if (this.isFatal(e)) {
+					throw e;
+				} else {
+					this.noteFailure(f.path, e);
+				}
+			}
+			this.progress.done++;
+			this.progress.bytesDone += size;
+			this.paint();
+			// 每 50 个落一次盘：中途关窗口/崩溃，下次不用从头再传
+			if (this.progress.done % 50 === 0) await this.persist();
+		}
+
+		// 本地删掉的
+		let deleteAborted = false;
+		for (const p of deletes) {
+			if (token !== this.runToken) throw new Error(SUPERSEDED);
+			const rec = this.files[p];
+			if (!rec) {
+				this.dirtyDeleted.delete(p);
+				this.progress.done++;
+				this.paint();
+				continue;
+			}
+			try {
+				const res = await this.post(
+					"/v1/delete",
+					{
+						vault: this.settings.vaultId,
+						path: p,
+						device: this.settings.deviceName,
+						base: rec.hash,
+					},
+					120000,
+					this.bulkDeleteHeaders()
+				);
+				if (res.status === "conflict") {
+					// 别处改过，拒绝删除；下一轮拉取会把文件恢复回来
+					new Notice(`「${p}」在别处被修改过，本次不删除`, 8000);
+					this.dirtyDeleted.delete(p);
+				} else {
+					delete this.files[p];
+					this.dirtyDeleted.delete(p);
+					this.stats.del++;
+				}
+			} catch (e: any) {
+				// 服务端批量删除保护：本轮剩余 delete 立即中止，别继续撞闸门
+				if (this.isBulkDeleteBlocked(e)) {
+					this.stats.failed++;
+					new Notice(`服务端拒绝批量删除：${this.serverErrorText(e)}`, 10000);
+					deleteAborted = true;
+					break;
+				}
+				if (this.isFatal(e)) throw e;
+				this.noteFailure(p, e);
+			}
+			this.progress.done++;
+			this.paint();
+		}
+
+		// 文件删除之后才删目录：先子后父，父目录只有在没有跟踪文件残留时才会被删
+		if (!deleteAborted) {
+			await this.pushFolderDeletes(folderDeletes);
+			this.progress.done += folderDeletes.length;
+			this.paint();
+		}
+
+		// 自激循环清理：本地又出现（多半是外部工具恢复）或已排除的墓碑不再保留，
+		// 否则每轮 push 都会拿它发 delete，还会触发 600ms 补跑。
+		for (const p of Array.from(this.dirtyDeleted)) {
+			if (seen.has(p) || this.isExcluded(p)) this.dirtyDeleted.delete(p);
+		}
+
+		if (this.stats.skipped > 0) {
+			new Notice(
+				`有 ${this.stats.skipped} 个文件超过单文件上限 ${this.settings.maxFileMB}MB，已跳过；可在设置里调大`,
+				8000
+			);
+		}
+		if (incremental) await this.persist();
+	}
+
+	/* ---------- 下载：服务端为准 ---------- */
+
+	/** 首次同步"先小后大"的分界线：小于这个的先拉，用户能马上开始看笔记 */
+	private static readonly SMALL_FILE = 256 * 1024;
+
+	private async pullChanges(forceFull = false): Promise<boolean> {
+		const token = this.runToken;
+		// 排除项变更后的全量重扫：从 0 取完整清单，但不动 lastRev，成功后再前移
+		const since = forceFull ? 0 : this.settings.lastRev;
+		const q = `/v1/manifest?vault=${encodeURIComponent(this.settings.vaultId)}&since=${since}`;
+		const man = await this.getJson(q);
+		const entries = (man.entries as any[]).filter((e) => !this.isExcluded(e.path));
+		const live = entries.filter((e) => !e.deleted && !e.dir);
+		const failedBefore = this.stats.failed;
+
+		this.progress = {
+			phase: "pull",
+			done: 0,
+			total: entries.length,
+			bytesDone: 0,
+			bytesTotal: live.reduce((a, e) => a + (e.size ?? 0), 0),
+		};
+		this.paint(true);
+
+		if (this.settings.lastRev === 0) {
+			// 首次同步：先把一两千个小 Markdown 拉下来（几 MB、几十秒），
+			// 几十 MB 的 PDF / 图片放第二阶段慢慢补，不挡着用户看笔记
+			const small = entries.filter((e) => !e.deleted && !e.dir && (e.size ?? 0) <= CloudMergeSync.SMALL_FILE);
+			const rest = entries.filter((e) => e.deleted || e.dir || (e.size ?? 0) > CloudMergeSync.SMALL_FILE);
+			await this.pullBatch(small, 4);
+			await this.pullBatch(rest, 1);
+		} else {
+			await this.pullBatch(entries, 1);
+		}
+
+		await this.cleanupDeletedDirs();
+		// 有文件拉失败时不前移 rev：下一轮重新取这份清单，已成功的会按哈希跳过
+		if (this.stats.failed === failedBefore) {
+			this.settings.lastRev = man.rev;
+			return true;
+		}
+		return false;
+	}
+
+	/** 小批量并发拉取；大文件列表传 1，保持串行 */
+	private async pullBatch(list: any[], concurrency: number): Promise<void> {
+		const token = this.runToken;
+		let idx = 0;
+		let sincePersist = 0;
+		let fatal: any = null;
+
+		const worker = async (): Promise<void> => {
+			for (;;) {
+				if (fatal) return;
+				if (token !== this.runToken) throw new Error(SUPERSEDED);
+				const i = idx++;
+				if (i >= list.length) return;
+				const e = list[i];
+				try {
+					await this.pullOne(e);
+				} catch (err) {
+					if (this.isFatal(err)) {
+						fatal = err;
+						return;
+					}
+					this.noteFailure(e.path, err);
+				}
+				this.progress.done++;
+				this.progress.bytesDone += e.size ?? 0;
+				this.paint();
+				if (++sincePersist % 50 === 0) await this.persist();
+			}
+		};
+
+		const n = Math.max(1, Math.min(concurrency, list.length));
+		if (!list.length) return;
+		await Promise.all(Array.from({ length: n }, () => worker()));
+		if (fatal) throw fatal;
+	}
+
+	private dirDeletes = new Set<string>();
+
+	private async cleanupDeletedDirs(): Promise<void> {
+		for (const p of Array.from(this.dirDeletes)) {
+			const af: any = this.app.vault.getAbstractFileByPath(p);
+			if (!af || (!(af instanceof TFolder) && !Array.isArray(af.children))) {
+				this.dirDeletes.delete(p);
+				continue;
+			}
+			// 只删空目录，里面有文件就留给文件的删除逻辑
+			if (af.children && af.children.length > 0) {
+				this.dirDeletes.delete(p);
+				continue;
+			}
+			try {
+				this.beginRemoteWrite();
+				await (this.app.vault.adapter as any).rmdir(p, false);
+				this.dirDeletes.delete(p);
+				this.stats.del++;
+			} catch (e) {
+				// 删不掉就留着，下一轮再试，别把队列清了导致永远残留
+				console.warn("云同步：删除空目录失败", p, e);
+			}
+		}
+	}
+
+	/** 同目录备份名：名称 (local 设备 yyyyMMdd-HHmmss).扩展名 */
+	private backupPathFor(path: string): string {
+		const slash = path.lastIndexOf("/");
+		const dir = slash >= 0 ? path.slice(0, slash) : "";
+		const name = slash >= 0 ? path.slice(slash + 1) : path;
+		const dot = name.lastIndexOf(".");
+		const base = dot > 0 ? name.slice(0, dot) : name;
+		const ext = dot > 0 ? name.slice(dot) : "";
+		const dev = String(this.settings.deviceName || "device").replace(/[\\/:*?"<>|\s]+/g, "_") || "device";
+		const d = new Date();
+		const p2 = (n: number) => String(n).padStart(2, "0");
+		const stamp =
+			`${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}` +
+			`-${p2(d.getHours())}${p2(d.getMinutes())}${p2(d.getSeconds())}`;
+		const prefix = dir ? dir + "/" : "";
+		let target = `${prefix}${base} (local ${dev} ${stamp})${ext}`;
+		for (let i = 2; this.app.vault.getAbstractFileByPath(target); i++) {
+			target = `${prefix}${base} (local ${dev} ${stamp}-${i})${ext}`;
+		}
+		return target;
+	}
+
+	/** 首拉遇到同名本地文件：复制成同目录副本；没有 vault.copy 就 readBinary + createBinary */
+	private async backupLocalFile(path: string, af: any): Promise<string> {
+		const target = this.backupPathFor(path);
+		const vault: any = this.app.vault;
+		if (typeof vault.copy === "function") {
+			await vault.copy(af, target);
+			return target;
+		}
+		const buf = await vault.readBinary(af);
+		await this.writeBinary(target, buf);
+		return target;
+	}
+
+	/** 本地内容是否和服务端一致：大小 + sha256 双确认；任何一步读不到都算“不一致”（会备份） */
+	private async localMatchesRemote(af: any, path: string, buf: ArrayBuffer): Promise<boolean> {
+		try {
+			const st = await (this.app.vault.adapter as any).stat(path);
+			if (!st || Number(st.size) !== buf.byteLength) return false;
+			const lh = await sha256Hex(await this.app.vault.readBinary(af));
+			if (!lh) return false;
+			const rh = await sha256Hex(buf);
+			return !!rh && lh === rh;
+		} catch {
+			return false;
+		}
+	}
+
+	private async pullOne(e: any): Promise<void> {
+		if (e.dir) {
+			if (e.deleted) {
+				this.dirDeletes.add(e.path);
+				delete this.folders[e.path];
+				return;
+			}
+			await this.ensureFolderPath(e.path);
+			this.folders[e.path] = true;
+			this.stats.dirs++;
+			return;
+		}
+
+		if (e.deleted) {
+			const af = this.app.vault.getAbstractFileByPath(e.path);
+			const rec = this.files[e.path];
+			let localChanged = false;
+			if (af && rec) {
+				const st = await (this.app.vault.adapter as any).stat(e.path);
+				const cur = st ? Number(st.mtime ?? 0) : 0;
+				// 本地在上次同步后改过（mtime 变了，或服务端删除时的那版本来就不是本地同步过的）
+				localChanged = !st || Math.abs(cur - rec.mtime) > 1 || (!!e.hash && rec.hash !== e.hash);
+			}
+			if (af && rec && localChanged) {
+				// 不 trash、也不删 rec：保留本地文件，下一轮 push 会以 base=rec.hash 把它恢复回服务端
+				this.stats.kept++;
+				this.dirty.add(e.path);
+				console.warn("[cloud-merge-sync] 云端已删除但本地有改动，已保留本地文件:", e.path);
+				return;
+			}
+			if (af) {
+				this.beginRemoteWrite();
+				await this.app.vault.trash(af, true);
+				this.stats.del++;
+			}
+			delete this.files[e.path];
+			return;
+		}
+
+		const rec = this.files[e.path];
+		const af = this.app.vault.getAbstractFileByPath(e.path);
+		// 本地文件被别人删了（比如排除期间手动删的）也要补回来，所以还要看文件在不在
+		if (rec && rec.hash === e.hash && af) return;
+
+		if (af && rec) {
+			const cur = await this.mtimeOf(e.path);
+			if (Math.abs(cur - rec.mtime) > 1) return; // 拉取期间本地又改了，下轮再推
+		}
+
+		let buf = await this.getBin(
+			`/v1/blob?vault=${encodeURIComponent(this.settings.vaultId)}&hash=${e.hash}`
+		);
+		// 下载内容必须和服务端给的哈希一致，否则坏文件会被永久当成“已同步”
+		// 旧服务端 / 测试桩可能给的不是 64 位 sha256，这时不做强校验
+		const wantHash = /^[0-9a-f]{64}$/i.test(e.hash) ? e.hash.toLowerCase() : "";
+		if (wantHash) {
+			let got = await sha256Hex(buf);
+			if (got && got !== wantHash) {
+				buf = await this.getBin(
+					`/v1/blob?vault=${encodeURIComponent(this.settings.vaultId)}&hash=${e.hash}`
+				);
+				got = await sha256Hex(buf);
+				if (got && got !== wantHash) {
+					throw new Error(`文件校验失败：${e.path}（哈希不一致，已重试一次）`);
+				}
+			}
+		}
+
+		// 下载可能持续很久，落盘前再看一眼本地：期间又改了就不覆盖，留给下一轮推送
+		const localAf = this.app.vault.getAbstractFileByPath(e.path);
+		if (localAf && rec) {
+			const cur = await this.mtimeOf(e.path);
+			if (Math.abs(cur - rec.mtime) > 1) return;
+		}
+
+		// 没有跟踪记录、本地却有同名文件：这是“首拉会静默覆盖别人的本地文件”的高危场景。
+		// 内容完全一致就直接认领；否则先备份成本地副本，再写服务端版本。
+		if (localAf && !rec) {
+			if (await this.localMatchesRemote(localAf, e.path, buf)) {
+				const st = await this.currentStat(e.path);
+				this.files[e.path] = {
+					hash: e.hash,
+					mtime: st ? st.mtime : Date.now(),
+					size: st ? st.size : buf.byteLength,
+				};
+				this.stats.pull++;
+				return;
+			}
+			let backup = "";
+			try {
+				this.beginRemoteWrite();
+				backup = await this.backupLocalFile(e.path, localAf);
+			} catch (err: any) {
+				throw new Error(`本地同名文件备份失败，已跳过覆盖：${err?.message ?? err}`);
+			}
+			new Notice(`「${e.path}」本地已有同名文件，已备份为「${backup}」，正在用服务端版本覆盖`, 10000);
+		}
+
+		this.beginRemoteWrite();
+		await this.writeBinary(e.path, buf);
+		const st = await this.currentStat(e.path);
+		this.files[e.path] = {
+			hash: e.hash,
+			mtime: st ? st.mtime : await this.mtimeOf(e.path),
+			size: st ? st.size : Number(e.size ?? buf.byteLength),
+		};
+		this.stats.pull++;
+	}
+
+	private async ensureFolderPath(path: string): Promise<void> {
+		const parts = path.split("/").filter(Boolean);
+		if (!parts.length) return;
+		let cur = "";
+		for (const seg of parts) {
+			cur = cur ? cur + "/" + seg : seg;
+			if (!this.app.vault.getAbstractFileByPath(cur)) {
+				try {
+					await this.app.vault.createFolder(cur);
+				} catch {
+					/* 并发已建好，忽略 */
+				}
+			}
+		}
+	}
+
+	private async ensureFolder(path: string): Promise<void> {
+		const parts = path.split("/").slice(0, -1);
+		if (!parts.length) return;
+		await this.ensureFolderPath(parts.join("/"));
+	}
+
+	private async writeBinary(path: string, buf: ArrayBuffer): Promise<void> {
+		await this.ensureFolder(path);
+		const af = this.app.vault.getAbstractFileByPath(path);
+		if (af instanceof TFile) {
+			await this.app.vault.modifyBinary(af, buf);
+		} else {
+			await this.app.vault.createBinary(path, buf);
+		}
+	}
+
+	private persistChain: Promise<void> = Promise.resolve();
+
+	async persist(): Promise<void> {
+		// 小文件 4 路并发时会有多个落盘请求，串起来写，避免 data.json 互相覆盖
+		const snapshot = {
+			settings: this.settings,
+			files: this.files,
+			conflicts: this.conflicts,
+			logs: this.logs,
+			folders: this.folders,
+		};
+		const prev = this.persistChain.catch(() => undefined);
+		this.persistChain = prev.then(() => this.saveData(snapshot) as Promise<void>);
+		return this.persistChain;
+	}
+
+	/* ------------------------ 版本历史 ------------------------ */
+
+	async showHistory(file: TFile): Promise<void> {
+		try {
+			const q =
+				`/v1/versions?vault=${encodeURIComponent(this.settings.vaultId)}` +
+				`&path=${encodeURIComponent(file.path)}`;
+			const data = await this.getJson(q);
+			new HistoryModal(this, file.path, data).open();
+		} catch (e: any) {
+			new Notice("取历史失败：" + (e?.message ?? e), 6000);
+		}
+	}
+
+	async loadDiff(fromHash: string, toHash: string): Promise<string> {
+		const q =
+			`/v1/diff?vault=${encodeURIComponent(this.settings.vaultId)}` +
+			`&from=${encodeURIComponent(fromHash)}&to=${encodeURIComponent(toHash)}`;
+		const d = await this.getJson(q);
+		return d.diff ?? "";
+	}
+
+	async restoreVersion(path: string, hash: string): Promise<void> {
+		await this.post("/v1/restore", {
+			vault: this.settings.vaultId,
+			path,
+			device: this.settings.deviceName,
+			hash,
+		});
+		this.conflicts = this.conflicts.filter((c) => c.path !== path);
+		await this.persist();
+		new Notice("已恢复，正在拉取到本地…");
+		await this.sync(true);
+	}
+
+	async restoreFolder(path: string): Promise<void> {
+		await this.post("/v1/restore", {
+			vault: this.settings.vaultId,
+			path,
+			device: this.settings.deviceName,
+			dir: true,
+		});
+		await this.persist();
+		new Notice("已恢复整目录，正在拉取到本地…");
+		await this.sync(true);
+	}
+
+	showConflicts(): void {
+		new ConflictListModal(this).open();
+	}
+
+	/** 把磁盘上遗留的冲突副本移进回收站，保留可恢复性，不让正文旁边越堆越多 */
+	async archiveConflictCopies(): Promise<number> {
+		const re = / \(conflict [^/]+ \d{8}-\d{6}\)/;
+		const copies = this.app.vault.getFiles().filter((f) => re.test(f.name));
+		let n = 0;
+		for (const f of copies) {
+			const rec = this.files[f.path];
+			try {
+				await this.app.vault.trash(f, true);
+				delete this.files[f.path];
+				n++;
+			} catch {
+				/* 单个失败不影响其它 */
+				continue;
+			}
+			// 服务端上也删掉：否则新设备首拉会把冲突副本又拉回来
+			try {
+				await this.post(
+					"/v1/delete",
+					{
+						vault: this.settings.vaultId,
+						path: f.path,
+						device: this.settings.deviceName,
+						base: rec?.hash ?? "",
+					},
+					120000,
+					this.bulkDeleteHeaders()
+				);
+			} catch {
+				/* 服务端删除失败不影响本地归档 */
+			}
+		}
+		if (n) await this.persist();
+		return n;
+	}
+
+	async fetchBlob(hash: string): Promise<ArrayBuffer> {
+		return await this.getBin(
+			`/v1/blob?vault=${encodeURIComponent(this.settings.vaultId)}&hash=${encodeURIComponent(hash)}`
+		);
+	}
+
+	showLog(): void {
+		new LogModal(this).open();
+	}
+
+	async listDeleted(): Promise<any[]> {
+		const d = await this.getJson(`/v1/deleted?vault=${encodeURIComponent(this.settings.vaultId)}`);
+		return d.entries ?? [];
+	}
+
+	async showDeleted(): Promise<void> {
+		try {
+			const list = await this.listDeleted();
+			new DeletedModal(this, list).open();
+		} catch (e: any) {
+			new Notice("取最近删除失败：" + (e?.message ?? e), 6000);
+		}
+	}
+
+	async openConflictResolver(file: TFile): Promise<void> {
+		let text = "";
+		try {
+			text = await this.app.vault.read(file);
+		} catch (e: any) {
+			new Notice("读取文件失败：" + (e?.message ?? e));
+			return;
+		}
+		const hunks = parseConflictHunks(text);
+		if (!hunks.length) {
+			new Notice("这个文件没有冲突标记");
+			return;
+		}
+		new ConflictResolveModal(this, file, text, hunks).open();
+	}
+
+	/** 打开含冲突标记的文件时提醒一次，免得用户对着 <<<<<<< 发呆 */
+	async checkOpenFileConflict(file: TFile): Promise<void> {
+		const now = Date.now();
+		if (now - (this.conflictNoticeAt[file.path] ?? 0) < 10 * 60 * 1000) return;
+		try {
+			const text: string = await (this.app.vault as any).cachedRead
+				? await (this.app.vault as any).cachedRead(file)
+				: await this.app.vault.read(file);
+			if (!text.includes("<<<<<<<") || !text.includes(">>>>>>>")) return;
+			this.conflictNoticeAt[file.path] = now;
+			new Notice(`「${file.path}」有未解决的冲突，运行命令面板里的「解决当前文件的冲突」`, 10000);
+		} catch {
+			/* 读不到就算了 */
+		}
+	}
+
+	/* ------------------------ 设备令牌 ------------------------ */
+
+	async listDevices(): Promise<{
+		tokens: any[];
+		devices: any[];
+		mainDevices: any[];
+		supportedDevices: boolean;
+		serverVersion: string;
+	}> {
+		const d = await this.getJson("/v1/tokens");
+		let serverVersion = String(d.server_version ?? "");
+		if (!serverVersion) {
+			try {
+				const h = await this.getJson("/v1/health", 6000);
+				serverVersion = String(h?.version ?? "");
+			} catch {
+				/* 老服务端没有版本字段时就算了 */
+			}
+		}
+		return {
+			tokens: d.tokens ?? [],
+			devices: Array.isArray(d.devices) ? d.devices : [],
+			mainDevices: d.main_devices ?? [],
+			supportedDevices: Array.isArray(d.devices),
+			serverVersion,
+		};
+	}
+
+	async listTokens(): Promise<any[]> {
+		return (await this.listDevices()).tokens;
+	}
+
+	async createToken(name: string): Promise<string> {
+		const d = await this.post("/v1/tokens", { name });
+		return d.token;
+	}
+
+	/** 新服务端按短 ID 精确吊销；只传名字时退回按名字（兼容旧调用） */
+	async revokeToken(idOrName: string, name?: string): Promise<void> {
+		const id = name !== undefined ? idOrName : "";
+		const nm = name !== undefined ? name : idOrName;
+		if (id) await this.post("/v1/tokens", { revoke_id: id });
+		else await this.post("/v1/tokens", { revoke: nm });
+	}
+
+	showTokens(): void {
+		new DeviceTokenModal(this).open();
+	}
+
+	/** 设置页「测试连接」：直接打 /v1/health，返回一句人话 */
+	async testConnection(): Promise<string> {
+		if (!this.settings.serverUrl) return "先填服务器地址";
+		try {
+			const res = await this.req(
+				{ url: this.url("/v1/health"), method: "GET", headers: this.headers(), throw: false },
+				12000
+			);
+			if (res.status === 200) {
+				const v = String(res.json?.version ?? "");
+				return v ? `连接正常（服务端 ${v}）` : "连接正常";
+			}
+			if (res.status === 401) return "通了，但令牌不对（401）";
+			if (res.status === 403) return "通了，但这个令牌没有权限（403）";
+			return `服务器返回 HTTP ${res.status}`;
+		} catch (e: any) {
+			return "连不上：" + (e?.message ?? e);
+		}
+	}
+
+	/** 服务器地址 / 令牌改了：清掉失败缓存和停止状态，重启长轮询 */
+	refreshConnectionSettings(): void {
+		this.failedPaths.clear();
+		this.clearRetry();
+		this.stopWatch();
+		this.startWatch();
+		if (!this.syncing) this.setStatus(this.settings.paused ? "云同步 · 已暂停" : "云同步 · 待命");
+	}
+}
+
+/* --------------------------- 版本历史弹窗 --------------------------- */
+
+class HistoryModal extends Modal {
+	plugin: CloudMergeSync;
+	path: string;
+	data: any;
+
+	constructor(plugin: CloudMergeSync, path: string, data: any) {
+		super(plugin.app);
+		this.plugin = plugin;
+		this.path = path;
+		this.data = data;
+	}
+
+	onOpen() {
+		this.modalEl?.addClass?.("cms-modal");
+		const el = this.contentEl;
+		el.empty();
+		el.createEl("h3", { text: "版本历史：" + this.path });
+
+		const head = this.data?.head;
+		const versions: any[] = this.data?.versions ?? [];
+
+		if (!versions.length) {
+			el.createEl("p", { text: "这个文件在服务端还没有历史版本。" });
+			return;
+		}
+
+		const pre = el.createEl("pre");
+		pre.style.whiteSpace = "pre-wrap";
+		pre.style.maxHeight = "300px";
+		pre.style.overflow = "auto";
+		pre.style.fontSize = "12px";
+		pre.style.background = "var(--background-secondary)";
+		pre.style.padding = "8px";
+		pre.setText("点某一版本的「看差异」，这里显示和当前版本的对比");
+
+		const list = el.createDiv();
+		versions.forEach((v) => {
+			const row = list.createDiv();
+			row.style.display = "flex";
+			row.style.alignItems = "center";
+			row.style.gap = "8px";
+			row.style.padding = "4px 0";
+			row.style.borderBottom = "1px solid var(--background-modifier-border)";
+
+			const when = new Date((v.ts || 0) * 1000).toLocaleString();
+			const label = row.createEl("span", {
+				text: `${when}　${v.op}　${v.device}　${v.size}B${v.missing ? "　正文已清理" : ""}`,
+			});
+			label.style.flex = "1";
+			label.style.fontSize = "12px";
+			if (v.missing) label.style.color = "var(--text-muted)";
+
+			const diffBtn = row.createEl("button", { text: "看差异" });
+			if (v.missing) diffBtn.disabled = true;
+			diffBtn.onclick = async () => {
+				pre.setText("加载中…");
+				try {
+					pre.setText(await this.plugin.loadDiff(v.hash, head ? head.hash : v.hash));
+				} catch (e: any) {
+					pre.setText("取差异失败：" + (e?.message ?? e));
+				}
+			};
+
+			const restoreBtn = row.createEl("button", { text: "恢复" });
+			if (v.missing) {
+				restoreBtn.setText("已过期");
+				restoreBtn.disabled = true;
+			} else if (head && v.hash === head.hash) {
+				restoreBtn.setText("当前版本");
+				restoreBtn.disabled = true;
+			}
+			restoreBtn.onclick = async () => {
+				restoreBtn.setText("恢复中…");
+				try {
+					await this.plugin.restoreVersion(this.path, v.hash);
+					this.close();
+				} catch (e: any) {
+					new Notice("恢复失败：" + (e?.message ?? e), 8000);
+					restoreBtn.setText("恢复");
+				}
+			};
+		});
+	}
+
+	onClose() {
+		this.contentEl.empty();
+	}
+}
+
+/* --------------------------- 冲突并排对比 --------------------------- */
+
+/** 按行做 LCS 对齐，返回左右两列该显示什么 */
+function alignLines(
+	a: string[],
+	b: string[]
+): { l: string | null; r: string | null; kind: "eq" | "del" | "add" }[] {
+	const n = a.length;
+	const m = b.length;
+	const W = m + 1;
+	const dp = new Int32Array((n + 1) * W);
+	for (let i = n - 1; i >= 0; i--) {
+		for (let j = m - 1; j >= 0; j--) {
+			dp[i * W + j] =
+				a[i] === b[j]
+					? dp[(i + 1) * W + j + 1] + 1
+					: Math.max(dp[(i + 1) * W + j], dp[i * W + j + 1]);
+		}
+	}
+	const out: { l: string | null; r: string | null; kind: "eq" | "del" | "add" }[] = [];
+	let i = 0;
+	let j = 0;
+	while (i < n && j < m) {
+		if (a[i] === b[j]) {
+			out.push({ l: a[i], r: b[j], kind: "eq" });
+			i++;
+			j++;
+		} else if (dp[(i + 1) * W + j] >= dp[i * W + j + 1]) {
+			out.push({ l: a[i], r: null, kind: "del" });
+			i++;
+		} else {
+			out.push({ l: null, r: b[j], kind: "add" });
+			j++;
+		}
+	}
+	while (i < n) out.push({ l: a[i++], r: null, kind: "del" });
+	while (j < m) out.push({ l: null, r: b[j++], kind: "add" });
+	return out;
+}
+
+function decodeText(buf: ArrayBuffer): { ok: boolean; text: string } {
+	const bytes = new Uint8Array(buf);
+	const n = Math.min(bytes.length, 8192);
+	for (let i = 0; i < n; i++) {
+		if (bytes[i] === 0) return { ok: false, text: "" };
+	}
+	try {
+		return { ok: true, text: new TextDecoder("utf-8", { fatal: true }).decode(bytes) };
+	} catch {
+		return { ok: false, text: "" };
+	}
+}
+
+class ConflictListModal extends Modal {
+	plugin: CloudMergeSync;
+
+	constructor(plugin: CloudMergeSync) {
+		super(plugin.app);
+		this.plugin = plugin;
+	}
+
+	onOpen() {
+		this.modalEl?.addClass?.("cms-modal");
+		const el = this.contentEl;
+		el.empty();
+		el.createEl("h3", { text: "未处理的冲突" });
+
+		const list = this.plugin.conflicts;
+		if (!list.length) {
+			el.createEl("p", { text: "没有未处理的冲突。同步时两边改同一行才会产生冲突。" });
+			return;
+		}
+
+		el.createEl("p", {
+			text: "这些文件两边都改过同一处，合并结果里带 <<<<<<< 标记。点「并排对比」看两份原文，再决定用哪份。",
+		});
+
+		const box = el.createDiv();
+		list.forEach((rec) => {
+			const row = box.createDiv();
+			row.style.display = "flex";
+			row.style.alignItems = "center";
+			row.style.gap = "8px";
+			row.style.padding = "6px 0";
+			row.style.borderBottom = "1px solid var(--background-modifier-border)";
+
+			const name = row.createEl("span", { text: rec.path });
+			name.style.flex = "1";
+			name.style.fontSize = "13px";
+
+			const when = row.createEl("span", {
+				text: new Date(rec.ts).toLocaleString(),
+			});
+			when.style.fontSize = "11px";
+			when.style.color = "var(--text-muted)";
+
+			const btn = row.createEl("button", { text: "并排对比" });
+			btn.onclick = () => {
+				this.close();
+				new ConflictCompareModal(this.plugin, rec).open();
+			};
+			const af = this.plugin.app.vault.getAbstractFileByPath(rec.path);
+			if (af instanceof TFile || typeof (af as any)?.extension === "string") {
+				const fix = row.createEl("button", { text: "就地解决" });
+				fix.onclick = () => {
+					this.close();
+					void this.plugin.openConflictResolver(af);
+				};
+			}
+		});
+
+		const clear = el.createEl("button", { text: "清除全部冲突记录" });
+		clear.style.marginTop = "12px";
+		clear.onclick = async () => {
+			this.plugin.conflicts = [];
+			await this.plugin.persist();
+			this.close();
+		};
+
+		const archive = el.createEl("button", { text: "归档全部冲突副本到回收站" });
+		archive.style.marginTop = "12px";
+		archive.style.marginLeft = "8px";
+		let armed = false;
+		archive.onclick = async () => {
+			if (!armed) {
+				armed = true;
+				archive.setText("再点一次确认归档");
+				return;
+			}
+			archive.setText("归档中…");
+			const n = await this.plugin.archiveConflictCopies();
+			new Notice(n ? `已归档 ${n} 个冲突副本，可在回收站找回` : "没有找到冲突副本", 8000);
+			this.close();
+		};
+	}
+
+	onClose() {
+		this.contentEl.empty();
+	}
+}
+
+class ConflictCompareModal extends Modal {
+	plugin: CloudMergeSync;
+	rec: ConflictRec;
+
+	constructor(plugin: CloudMergeSync, rec: ConflictRec) {
+		super(plugin.app);
+		this.plugin = plugin;
+		this.rec = rec;
+	}
+
+	async onOpen() {
+		this.modalEl?.addClass?.("cms-modal");
+		const el = this.contentEl;
+		el.empty();
+		el.createEl("h3", { text: "冲突对比：" + this.rec.path });
+		this.modalEl?.addClass?.("mod-conflict-compare");
+		const body = el.createDiv();
+		body.setText("加载两份原文…");
+
+		try {
+			const [oursBuf, theirsBuf] = await Promise.all([
+				this.plugin.fetchBlob(this.rec.oursHash),
+				this.rec.theirsHash ? this.plugin.fetchBlob(this.rec.theirsHash) : Promise.resolve(new ArrayBuffer(0)),
+			]);
+			body.empty();
+
+			const ours = decodeText(oursBuf);
+			const theirs = decodeText(theirsBuf);
+			if (!ours.ok || !theirs.ok) {
+				body.createEl("p", {
+					text: `二进制文件，没法逐行对比。服务器那版 ${oursBuf.byteLength} 字节，本地推上去的 ${theirsBuf.byteLength} 字节。`,
+				});
+			} else {
+				this.renderSideBySide(body, ours.text, theirs.text);
+			}
+		} catch (e: any) {
+			body.setText("取原文失败：" + (e?.message ?? e));
+		}
+
+		const bar = el.createDiv();
+		bar.style.display = "flex";
+		bar.style.gap = "8px";
+		bar.style.marginTop = "12px";
+		bar.style.flexWrap = "wrap";
+
+		const useServer = bar.createEl("button", { text: "整份用服务器那版" });
+		useServer.onclick = () => this.take("server");
+
+		const useMine = bar.createEl("button", { text: "整份用本地版" });
+		useMine.onclick = () => this.take("mine");
+
+		const edit = bar.createEl("button", { text: "保留合并结果，手动修改" });
+		edit.onclick = async () => {
+			const f = this.plugin.app.vault.getAbstractFileByPath(this.rec.path);
+			const ws: any = this.plugin.app.workspace;
+			if (f) await ws.getLeaf(false).openFile(f);
+			this.close();
+		};
+	}
+
+	private async take(side: "server" | "mine") {
+		const hash = side === "server" ? this.rec.oursHash : this.rec.theirsHash;
+		if (!hash) {
+			new Notice("没有这一版的内容");
+			return;
+		}
+		try {
+			await this.plugin.restoreVersion(this.rec.path, hash);
+			this.close();
+		} catch (e: any) {
+			new Notice("操作失败：" + (e?.message ?? e), 8000);
+		}
+	}
+
+	private renderSideBySide(el: any, serverText: string, myText: string) {
+		const a = serverText.split("\n");
+		const b = myText.split("\n");
+
+		const head = el.createDiv();
+		head.style.display = "grid";
+		head.style.gridTemplateColumns = "1fr 1fr";
+		head.style.gap = "8px";
+		head.style.fontSize = "12px";
+		head.style.fontWeight = "600";
+		head.createEl("div", { text: `服务器那版（${a.length} 行）` });
+		head.createEl("div", { text: `本地推上去的（${b.length} 行）` });
+
+		if (a.length > 800 || b.length > 800) {
+			el.createEl("p", { text: "文件太长（超过 800 行），改用差异摘要显示。" });
+			const pre = el.createEl("pre");
+			pre.style.whiteSpace = "pre-wrap";
+			pre.style.fontSize = "12px";
+			pre.style.maxHeight = "480px";
+			pre.style.overflow = "auto";
+			pre.style.background = "var(--background-secondary)";
+			pre.style.padding = "8px";
+			pre.setText("加载中…");
+			this.plugin
+				.loadDiff(this.rec.oursHash, this.rec.theirsHash)
+				.then((d) => pre.setText(d || "（没有可见差异）"))
+				.catch((e) => pre.setText("取差异失败：" + (e?.message ?? e)));
+			return;
+		}
+
+		const rows = alignLines(a, b);
+		const diffCount = rows.filter((r) => r.kind !== "eq").length;
+
+		const info = el.createEl("p", {
+			text: diffCount ? `有 ${diffCount} 行不一样（左边红＝只有服务器有，右边绿＝只有本地有）` : "两边内容一样",
+		});
+		info.style.fontSize = "12px";
+		info.style.color = "var(--text-muted)";
+
+		const grid = el.createDiv();
+		grid.style.display = "grid";
+		grid.style.gridTemplateColumns = "1fr 1fr";
+		grid.style.gap = "0 8px";
+		grid.style.fontFamily = "var(--font-monospace)";
+		grid.style.fontSize = "12px";
+		grid.style.maxHeight = "480px";
+		grid.style.overflow = "auto";
+		grid.style.border = "1px solid var(--background-modifier-border)";
+		grid.style.padding = "6px";
+
+		rows.forEach((r) => {
+			const left = grid.createDiv({ text: r.l === null ? "" : r.l });
+			const right = grid.createDiv({ text: r.r === null ? "" : r.r });
+			left.style.whiteSpace = "pre-wrap";
+			right.style.whiteSpace = "pre-wrap";
+			if (r.kind === "del") left.style.background = "rgba(255,80,80,0.18)";
+			if (r.kind === "add") right.style.background = "rgba(80,200,120,0.18)";
+		});
+	}
+
+	onClose() {
+		this.contentEl.empty();
+	}
+}
+
+/* --------------------------- 冲突就地解决 --------------------------- */
+
+class ConflictResolveModal extends Modal {
+	plugin: CloudMergeSync;
+	file: TFile;
+	text: string;
+	hunks: ConflictHunk[];
+	choices: ("ours" | "theirs" | "both")[];
+
+	constructor(plugin: CloudMergeSync, file: TFile, text: string, hunks: ConflictHunk[]) {
+		super(plugin.app);
+		this.plugin = plugin;
+		this.file = file;
+		this.text = text;
+		this.hunks = hunks;
+		this.choices = hunks.map(() => "both");
+	}
+
+	onOpen() {
+		this.modalEl?.addClass?.("cms-modal");
+		this.modalEl?.addClass?.("cms-conflict-resolve");
+		const el = this.contentEl;
+		el.empty();
+		el.createEl("h3", { text: `解决冲突：${this.file.path}` });
+		el.createEl("p", {
+			text: `共 ${this.hunks.length} 处冲突。逐段选择要保留的内容，点“应用”后直接改正文。`,
+		});
+
+		const list = el.createDiv({ cls: "cms-conflict-list" });
+		this.hunks.forEach((h, i) => {
+			const box = list.createDiv({ cls: "cms-conflict-hunk" });
+			const head = box.createDiv({ cls: "cms-conflict-hunk-head" });
+			head.createSpan({ cls: "cms-conflict-hunk-no", text: `第 ${i + 1} 处` });
+			const btns = head.createDiv({ cls: "cms-conflict-hunk-btns" });
+			const mk = (key: "ours" | "theirs" | "both", text: string) => {
+				const b = btns.createEl("button", { text });
+				const paint = () => {
+					btns.querySelectorAll?.("button").forEach((x: any) => x.removeClass?.("is-on"));
+					b.addClass?.("is-on");
+				};
+				b.onclick = () => {
+					this.choices[i] = key;
+					paint();
+				};
+				return b;
+			};
+			const bOurs = mk("ours", "用服务器那版");
+			const bTheirs = mk("theirs", "用本地");
+			const bBoth = mk("both", "两边都要");
+			// 默认两边都要，至少不会丢内容
+			(bBoth as any).addClass?.("is-on");
+
+			const cols = box.createDiv({ cls: "cms-conflict-cols" });
+			const side = (title: string, lines: string[]) => {
+				const col = cols.createDiv({ cls: "cms-conflict-col" });
+				col.createDiv({ cls: "cms-conflict-col-title", text: title });
+				const pre = col.createEl("pre", { cls: "cms-conflict-pre" });
+				const body = lines.join("\n");
+				pre.setText(body.length > 600 ? body.slice(0, 600) + "\n…" : body || "（空）");
+			};
+			side("服务器那版", h.ours);
+			side("本地推上去的", h.theirs);
+		});
+
+		const bar = el.createDiv({ cls: "cms-conflict-actions" });
+		const apply = bar.createEl("button", { cls: "mod-cta", text: "应用" });
+		apply.onclick = async () => {
+			apply.setText("应用中…");
+			try {
+				const lines = this.text.split("\n");
+				// 从后往前替换，前面的行号不会被后面的改动顶偏
+				for (let i = this.hunks.length - 1; i >= 0; i--) {
+					const h = this.hunks[i];
+					const pick = this.choices[i];
+					const repl =
+						pick === "ours" ? h.ours : pick === "theirs" ? h.theirs : [...h.ours, ...h.theirs];
+					lines.splice(h.start, h.end - h.start + 1, ...repl);
+				}
+				await this.plugin.app.vault.modify(this.file, lines.join("\n"));
+				this.plugin.conflicts = this.plugin.conflicts.filter((c) => c.path !== this.file.path);
+				await this.plugin.persist();
+				new Notice("冲突已解决，记得等下一次同步把结果推上去");
+				this.close();
+			} catch (e: any) {
+				new Notice("应用失败：" + (e?.message ?? e), 8000);
+				apply.setText("应用");
+			}
+		};
+		const cancel = bar.createEl("button", { text: "取消" });
+		cancel.onclick = () => this.close();
+	}
+
+	onClose() {
+		this.contentEl.empty();
+	}
+}
+
+/* --------------------------- 最近删除 --------------------------- */
+
+class DeletedModal extends Modal {
+	plugin: CloudMergeSync;
+	list: any[];
+
+	constructor(plugin: CloudMergeSync, list: any[]) {
+		super(plugin.app);
+		this.plugin = plugin;
+		this.list = list;
+	}
+
+	onOpen() {
+		this.modalEl?.addClass?.("cms-modal");
+		const el = this.contentEl;
+		el.empty();
+		el.createEl("h3", { text: "最近删除的文件 / 目录" });
+		const files = this.list;
+		if (!files.length) {
+			el.createEl("p", { text: "服务端没有还在保留期内的删除记录。" });
+			return;
+		}
+		el.createEl("p", { text: "恢复会把服务端上的旧版本重新设为当前版本，然后同步到各设备；目录会连同里面的文件一起恢复。" });
+
+		const box = el.createDiv();
+		files.forEach((e) => {
+			const row = box.createDiv();
+			row.style.display = "flex";
+			row.style.alignItems = "center";
+			row.style.gap = "8px";
+			row.style.padding = "6px 0";
+			row.style.borderBottom = "1px solid var(--background-modifier-border)";
+
+			const name = row.createEl("span", { text: e.path + (e.dir ? "（目录）" : "") });
+			name.style.flex = "1";
+			name.style.fontSize = "13px";
+			const meta = row.createEl("span", {
+				text: `${new Date((e.updated || 0) * 1000).toLocaleString()}　${e.device || ""}`,
+			});
+			meta.style.fontSize = "11px";
+			meta.style.color = "var(--text-muted)";
+			const btn = row.createEl("button", { text: e.dir ? "恢复目录" : "恢复" });
+			btn.onclick = async () => {
+				btn.setText("恢复中…");
+				try {
+					if (e.dir) await this.plugin.restoreFolder(e.path);
+					else await this.plugin.restoreVersion(e.path, e.hash);
+					this.close();
+				} catch (err: any) {
+					new Notice("恢复失败：" + (err?.message ?? err), 8000);
+					btn.setText(e.dir ? "恢复目录" : "恢复");
+				}
+			};
+		});
+	}
+
+	onClose() {
+		this.contentEl.empty();
+	}
+}
+
+/* --------------------------- 同步日志弹窗 --------------------------- */
+
+class LogModal extends Modal {
+	plugin: CloudMergeSync;
+
+	constructor(plugin: CloudMergeSync) {
+		super(plugin.app);
+		this.plugin = plugin;
+	}
+
+	onOpen() {
+		this.modalEl?.addClass?.("cms-modal");
+		const el = this.contentEl;
+		el.empty();
+		el.createEl("h3", { text: "最近同步记录" });
+
+		if (!this.plugin.logs.length) {
+			el.createEl("p", { text: "还没有记录。" });
+			return;
+		}
+
+		const lines = this.plugin.logs.map((l) => {
+			const t = new Date(l.ts).toLocaleString();
+			const mark = l.ok ? "✓" : "✗";
+			return `${t}  ${mark}  rev=${l.rev}  上传${l.push} 下载${l.pull} 删除${l.del} 冲突${l.conflict}\n    ${l.msg ?? ""}`;
+		});
+		const pre = el.createEl("pre");
+		pre.style.whiteSpace = "pre-wrap";
+		pre.style.fontSize = "12px";
+		pre.style.maxHeight = "420px";
+		pre.style.overflow = "auto";
+		pre.setText(lines.join("\n\n"));
+	}
+
+	onClose() {
+		this.contentEl.empty();
+	}
+}
+
+/* --------------------------- 设备令牌弹窗 --------------------------- */
+
+class DeviceTokenModal extends Modal {
+	plugin: CloudMergeSync;
+	freshToken = "";
+
+	constructor(plugin: CloudMergeSync) {
+		super(plugin.app);
+		this.plugin = plugin;
+	}
+
+	async onOpen() {
+		this.modalEl?.addClass?.("cms-modal");
+		this.modalEl?.addClass?.("cms-tokens");
+		const el = this.contentEl;
+		el.empty();
+		el.createEl("h3", { text: "设备令牌" });
+		el.createEl("p", {
+			cls: "cms-token-intro",
+			text: "每台设备一个令牌，丢了就解除那一台。IP 是服务器看到的地址；MAC 在 iOS 和浏览器里拿不到，用插件生成的设备标识代替。",
+		});
+		el.createEl("p", {
+			cls: "cms-token-intro",
+			text: "用主令牌的设备也会列出来（标「主令牌」，不能单独吊销）。想让某台设备能被单独吊销，就给它建一个独立令牌并在那台设备上替换。",
+		});
+
+		const box = el.createDiv();
+		box.setText("读取中…");
+
+		const fmt = (ts: any) => {
+			const n = Number(ts ?? 0);
+			return n > 0 ? new Date(n * 1000).toLocaleString() : "—";
+		};
+
+		const refresh = async () => {
+			box.setText("读取中…");
+			try {
+				const data = await this.plugin.listDevices();
+				box.empty();
+
+				const addRevoke = (row: any, id: string, name: string) => {
+					const btn = row.createEl("button", { text: "解除授权" });
+					btn.onclick = async () => {
+						btn.setText("处理中…");
+						try {
+							await this.plugin.revokeToken(id, name);
+							new Notice(`已解除「${name}」的授权`);
+							await refresh();
+						} catch (e: any) {
+							new Notice("解除授权失败：" + (e?.message ?? e), 8000);
+							btn.setText("解除授权");
+						}
+					};
+				};
+
+				const active = data.tokens.filter((x: any) => !x.revoked);
+				const history = data.tokens.filter((x: any) => x.revoked);
+
+				if (data.supportedDevices) {
+					const devices = data.devices;
+					const used = new Set(devices.map((d: any) => d.token_id).filter(Boolean));
+					const idle = active.filter((x: any) => !used.has(x.id));
+
+					box.createEl("h4", { text: `设备（${devices.length}）` });
+					if (!devices.length) {
+						box.createEl("p", {
+							cls: "cms-token-empty",
+							text: "还没有设备记录。设备连过一次服务器后就会出现。",
+						});
+					}
+					devices.forEach((d: any) => {
+						const row = box.createDiv({ cls: "cms-token-row" });
+						const info = row.createDiv({ cls: "cms-token-info" });
+						const name = info.createDiv({ cls: "cms-token-name" });
+						name.setText(String(d.name || d.token_name || "未命名设备"));
+						if (d.main) name.createSpan({ cls: "cms-token-tag is-main", text: "主令牌" });
+						if (d.device_id && d.device_id === this.plugin.settings.deviceId) {
+							name.createSpan({ cls: "cms-token-tag", text: "本机" });
+						}
+						const meta = info.createDiv({ cls: "cms-token-meta" });
+						const dev = d.device_id ? String(d.device_id).slice(0, 12) : "—";
+						const plat = d.platform ? `　${d.platform}` : "";
+						meta.setText(`IP ${d.ip || "—"}　设备 ${dev}${plat}　最近 ${fmt(d.last_seen)}`);
+						if (d.main) {
+							row.createEl("span", { cls: "cms-token-note", text: "主令牌不可单独吊销" });
+						} else if (d.token_id) {
+							addRevoke(row, String(d.token_id), String(d.token_name || d.name || ""));
+						}
+					});
+
+					box.createEl("h4", { text: `未使用的令牌（${idle.length}）` });
+					if (!idle.length) {
+						box.createEl("p", { cls: "cms-token-empty", text: "没有多余令牌。" });
+					}
+					idle.forEach((x: any) => {
+						const row = box.createDiv({ cls: "cms-token-row" });
+						const info = row.createDiv({ cls: "cms-token-info" });
+						const name = info.createDiv({ cls: "cms-token-name" });
+						name.setText(String(x.name ?? ""));
+						const meta = info.createDiv({ cls: "cms-token-meta" });
+						meta.setText(`${x.masked ?? ""}　创建 ${fmt(x.created)}　可能是同一设备的重复或旧令牌`);
+						addRevoke(row, String(x.id ?? ""), String(x.name ?? ""));
+					});
+				} else {
+					box.createEl("p", {
+						cls: "cms-token-warn",
+						text: `服务端 ${data.serverVersion || "版本未知"} 太旧，显示不了主令牌设备。升级到 0.11.4 后，Windows 和手机才会出现在这里。`,
+					});
+					box.createEl("h4", { text: `已授权设备令牌（${active.length}）` });
+					if (!active.length) {
+						box.createEl("p", { cls: "cms-token-empty", text: "还没有设备令牌。" });
+					}
+					active.forEach((x: any) => {
+						const row = box.createDiv({ cls: "cms-token-row" });
+						const info = row.createDiv({ cls: "cms-token-info" });
+						const name = info.createDiv({ cls: "cms-token-name" });
+						name.setText(String(x.name ?? ""));
+						if (x.device_id && x.device_id === this.plugin.settings.deviceId) {
+							name.createSpan({ cls: "cms-token-tag", text: "本机" });
+						}
+						const meta = info.createDiv({ cls: "cms-token-meta" });
+						const dev = x.device_id ? String(x.device_id).slice(0, 12) : String(x.id ?? x.masked ?? "—");
+						meta.setText(`IP ${x.last_ip || "—"}　设备 ${dev}　最近 ${fmt(x.last_seen)}`);
+						addRevoke(row, String(x.id ?? ""), String(x.name ?? ""));
+					});
+					data.mainDevices.forEach((d: any) => {
+						const row = box.createDiv({ cls: "cms-token-row" });
+						const info = row.createDiv({ cls: "cms-token-info" });
+						const name = info.createDiv({ cls: "cms-token-name" });
+						name.setText(String(d.name || "未命名设备"));
+						name.createSpan({ cls: "cms-token-tag is-main", text: "主令牌" });
+						const meta = info.createDiv({ cls: "cms-token-meta" });
+						const dev = d.device_id ? String(d.device_id).slice(0, 12) : "—";
+						meta.setText(`IP ${d.ip || "—"}　设备 ${dev}　最近 ${fmt(d.last_seen)}`);
+						row.createEl("span", { cls: "cms-token-note", text: "不可单独吊销" });
+					});
+				}
+
+				const detail = box.createEl("details", { cls: "cms-token-history" });
+				detail.createEl("summary", { text: `授权历史（${history.length}）` });
+				if (!history.length) {
+					detail.createEl("p", { cls: "cms-token-empty", text: "没有已吊销的记录。" });
+				}
+				history.forEach((x: any) => {
+					const row = detail.createDiv({ cls: "cms-token-histrow" });
+					row.setText(`${x.name}　${x.masked ?? ""}　创建 ${fmt(x.created)}　已吊销`);
+				});
+			} catch (e: any) {
+				box.setText("读不到令牌列表：" + (e?.message ?? e) + "（当前设备用的是设备令牌？管理要用主令牌）");
+			}
+		};
+		await refresh();
+
+		const bar = el.createDiv({ cls: "cms-token-create" });
+		const input = bar.createEl("input", { type: "text" });
+		input.placeholder = "设备名，例如 iphone / ipad";
+		const create = bar.createEl("button", { text: "新增" });
+		create.onclick = async () => {
+			const name = input.value.trim();
+			if (!name) return;
+			create.setText("创建中…");
+			try {
+				this.freshToken = await this.plugin.createToken(name);
+				input.value = "";
+				await refresh();
+				showFresh();
+			} catch (e: any) {
+				new Notice("创建失败：" + (e?.message ?? e), 8000);
+			}
+			create.setText("新增");
+		};
+
+		const freshBox = el.createDiv();
+		const showFresh = () => {
+			freshBox.empty();
+			if (!this.freshToken) return;
+			const wrap = freshBox.createDiv();
+			wrap.style.marginTop = "12px";
+			wrap.style.padding = "8px";
+			wrap.style.background = "var(--background-secondary)";
+			wrap.createEl("div", { text: "新令牌（只显示这一次，复制到那台设备的设置里）：" });
+			const code = wrap.createEl("code", { text: this.freshToken });
+			code.style.display = "block";
+			code.style.margin = "6px 0";
+			code.style.userSelect = "all";
+			const copy = wrap.createEl("button", { text: "复制" });
+			copy.onclick = async () => {
+				try {
+					await navigator.clipboard.writeText(this.freshToken);
+					copy.setText("已复制");
+				} catch {
+					new Notice("复制失败，手动选中吧");
+				}
+			};
+		};
+		showFresh();
+	}
+
+	onClose() {
+		this.contentEl.empty();
+	}
+}
+
+/* --------------------------- 设置页 --------------------------- */
+
+class SyncSettingTab extends PluginSettingTab {
+	plugin: CloudMergeSync;
+
+	constructor(app: any, plugin: CloudMergeSync) {
+		super(app, plugin);
+		this.plugin = plugin;
+	}
+
+	display(): void {
+		const { containerEl } = this;
+		containerEl.empty();
+		containerEl.addClass("cms-settings");
+
+		// 设置页和别的插件共用同一个设置弹窗，样式只在这个 tab 显示期间生效
+		document.body.classList.add("cms-settings-open");
+
+		// 一个字段搞定配对：粘贴 http://host/obsync#token 即可，省得在手机上输 32 位令牌
+		let serverInput: any = null;
+		let tokenInput: any = null;
+		new Setting(containerEl)
+			.setName("一键配对")
+			.setDesc("粘贴服务器给的配对串，格式 地址#令牌。粘完自动填好下面两项")
+			.addText((t) =>
+				t.setPlaceholder("https://sync.example.com/obsync#令牌").onChange(async (v) => {
+					const s = v.trim();
+					const i = s.indexOf("#");
+					if (i <= 0) return;
+					this.plugin.settings.serverUrl = s.slice(0, i).replace(/\/+$/, "");
+					this.plugin.settings.token = s.slice(i + 1).trim();
+					await this.plugin.persist();
+					this.plugin.refreshConnectionSettings();
+					// 直接回填两个输入框；不重建整页，避免又把设置页滚回顶部
+					serverInput?.setValue(this.plugin.settings.serverUrl);
+					tokenInput?.setValue(this.plugin.settings.token);
+					new Notice("配对信息已填入，点「立即同步」开始同步");
+				})
+			);
+
+		new Setting(containerEl)
+			.setName("服务器地址")
+			.setDesc("例如 https://sync.example.com ，不带结尾斜杠")
+			.addText((t) => {
+				serverInput = t;
+				t.setValue(this.plugin.settings.serverUrl).onChange(async (v) => {
+					this.plugin.settings.serverUrl = v.trim();
+					await this.plugin.persist();
+					this.plugin.refreshConnectionSettings();
+				});
+			})
+			.addButton((b) =>
+				b.setButtonText("测试连接").onClick(async () => {
+					b.setButtonText("测试中…");
+					const msg = await this.plugin.testConnection();
+					new Notice(msg, 6000);
+					b.setButtonText("测试连接");
+				})
+			);
+
+		new Setting(containerEl)
+			.setName("访问令牌")
+			.setDesc("与服务端 -token 参数一致；留空表示服务端未开启校验")
+			.addText((t) => {
+				tokenInput = t;
+				t.setValue(this.plugin.settings.token).onChange(async (v) => {
+					this.plugin.settings.token = v.trim();
+					await this.plugin.persist();
+					this.plugin.refreshConnectionSettings();
+				});
+			});
+
+		new Setting(containerEl)
+			.setName("仓库 ID")
+			.setDesc("同一个 vault 的所有设备必须填一样的值")
+			.addText((t) =>
+				t.setValue(this.plugin.settings.vaultId).onChange(async (v) => {
+					this.plugin.settings.vaultId = v.trim() || "main";
+					await this.plugin.persist();
+				})
+			);
+
+		new Setting(containerEl)
+			.setName("设备名")
+			.setDesc("冲突副本会带上这个名字，方便认领")
+			.addText((t) =>
+				t.setValue(this.plugin.settings.deviceName).onChange(async (v) => {
+					this.plugin.settings.deviceName = v.trim() || "device";
+					await this.plugin.persist();
+				})
+			);
+
+		new Setting(containerEl)
+			.setName("自动同步间隔")
+			.setDesc("0 表示只在启动时和手动触发；iOS 上系统会挂起定时器，建议靠手动或打开 App 时同步")
+			.addDropdown((d) => {
+				const cur = this.plugin.settings.autoSyncMinutes;
+				// 只留常用档位：iPad 上原生下拉的每一项都占一行，档位越多弹层越高
+				const opts = Array.from(new Set([0, 5, 15, 30, 60, 120, 360, cur])).sort((a, b) => a - b);
+				const label = (n: number) => (n === 0 ? "只在启动和手动" : n < 60 ? `${n} 分钟` : `${n / 60} 小时`);
+				for (const n of opts) d.addOption(String(n), label(n));
+				d.setValue(String(cur)).onChange(async (v) => {
+					const n = Number(v);
+					if (!Number.isFinite(n) || n < 0) return;
+					this.plugin.settings.autoSyncMinutes = n;
+					await this.plugin.persist();
+					this.plugin.restartTimer();
+				});
+			});
+
+		new Setting(containerEl)
+			.setName("切回窗口就同步")
+			.setDesc("打开 Obsidian 或切回前台时立刻同步一次，观感接近实时")
+			.addToggle((t) =>
+				t.setValue(this.plugin.settings.syncOnFocus).onChange(async (v) => {
+					this.plugin.settings.syncOnFocus = v;
+					await this.plugin.persist();
+				})
+			);
+
+		new Setting(containerEl)
+			.setName("编辑后自动同步")
+			.setDesc("停笔 4 秒后只把改过的文件推上去；不扫全库，手机上也轻")
+			.addToggle((t) =>
+				t.setValue(this.plugin.settings.syncOnEdit).onChange(async (v) => {
+					this.plugin.settings.syncOnEdit = v;
+					await this.plugin.persist();
+				})
+			);
+
+		new Setting(containerEl)
+			.setName("近实时监听")
+			.setDesc("用 25 秒长轮询盯着服务端 rev，别的设备一改就尽快拉；关掉就只靠定时同步")
+			.addToggle((t) =>
+				t.setValue(this.plugin.settings.realtime).onChange(async (v) => {
+					this.plugin.settings.realtime = v;
+					await this.plugin.persist();
+					this.plugin.startWatch();
+				})
+			);
+
+		new Setting(containerEl)
+			.setName("冲突默认处理")
+			.setDesc(
+				"manual=弹窗逐段选；local=保留本机版本；remote=保留服务端版本（合并前的干净版本，不带冲突标记）；newer=按最后修改时间"
+			)
+			.addDropdown((d) =>
+				d
+					.addOption("manual", "每次询问")
+					.addOption("local", "保留本机版本")
+					.addOption("remote", "保留服务端版本（干净版）")
+					.addOption("newer", "保留较新的版本")
+					.setValue(this.plugin.settings.conflictPolicy ?? "manual")
+					.onChange(async (v) => {
+						this.plugin.settings.conflictPolicy = v as ConflictPolicy;
+						await this.plugin.persist();
+					})
+			);
+
+		new Setting(containerEl)
+			.setName("暂停自动同步")
+			.setDesc("暂停后定时同步和实时监听都停，手动「立即同步」仍然可用")
+			.addToggle((t) =>
+				t.setValue(this.plugin.settings.paused).onChange(async (v) => {
+					this.plugin.settings.paused = v;
+					await this.plugin.persist();
+					this.plugin.startWatch();
+					this.plugin.restartTimer();
+				})
+			);
+
+		new Setting(containerEl)
+			.setName("单文件上限（MB）")
+			.setDesc("超过就跳过并提示，避免手机内存被大附件打爆；0 表示不限制")
+			.addText((t) =>
+				t.setValue(String(this.plugin.settings.maxFileMB ?? 50)).onChange(async (v) => {
+					const n = Number(v);
+					this.plugin.settings.maxFileMB = Number.isFinite(n) && n >= 0 ? n : 50;
+					await this.plugin.persist();
+				})
+			);
+
+		new Setting(containerEl)
+			.setName("断线自动续传")
+			.setDesc("网络中断后自动重试并接着传，已完成的文件不会重传（最多重试 8 次）")
+			.addToggle((t) =>
+				t.setValue(this.plugin.settings.autoRetry).onChange(async (v) => {
+					this.plugin.settings.autoRetry = v;
+					await this.plugin.persist();
+				})
+			);
+
+		new Setting(containerEl)
+			.setName("允许批量删除（危险）")
+			.setDesc(
+				"默认关闭。关闭时，如果本地扫描到的文件数骤降、一次要删大量云端文件或目录，插件会中止并提示；" +
+					"只有确认要在云端批量删除时才临时打开。"
+			)
+			.addToggle((t) =>
+				t.setValue(Boolean(this.plugin.settings.allowBulkDelete)).onChange(async (v) => {
+					this.plugin.settings.allowBulkDelete = v;
+					await this.plugin.persist();
+				})
+			);
+
+		let modeDrop: any = null;
+		new Setting(containerEl)
+			.setName("自动检查更新")
+			.setDesc("启动后查一次，之后每 6 小时查一次；关掉就完全不联网问版本")
+			.addToggle((t) =>
+				t.setValue(this.plugin.updateMode() !== "off").onChange(async (v) => {
+					const cur = this.plugin.updateMode();
+					this.plugin.settings.updateMode = v ? (cur === "notify" ? "notify" : "auto") : "off";
+					this.plugin.settings.autoUpdate = v;
+					await this.plugin.persist();
+					modeDrop?.setDisabled?.(!v);
+					if (v) void this.plugin.checkUpdate(true);
+				})
+			);
+
+		new Setting(containerEl)
+			.setName("发现新版本后")
+			.setDesc("自动下载只写文件，不会重载插件；下完重启 Obsidian 生效")
+			.addDropdown((d) => {
+				modeDrop = d;
+				d.addOption("auto", "自动下载")
+					.addOption("notify", "只提示，不下载")
+					.setValue(this.plugin.updateMode() === "notify" ? "notify" : "auto")
+					.setDisabled(this.plugin.updateMode() === "off")
+					.onChange(async (v) => {
+						this.plugin.settings.updateMode = v as UpdateMode;
+						this.plugin.settings.autoUpdate = true;
+						await this.plugin.persist();
+					});
+			});
+
+		new Setting(containerEl)
+			.setName("不同步的目录 / 文件")
+			.setDesc("这些内容不会上传也不会下载。填目录会跳过整棵子树，也可以右键文件选「云同步：不同步这个」");
+
+		const excludeTip = containerEl.createEl("p", { cls: "cms-exclude-tip" });
+		excludeTip.setText(
+			"默认不同步 .obsidian（Obsidian 的配置和已装插件）、.trash（回收站）、node_modules（代码依赖）。" +
+				"路径按仓库根目录写，填目录会连同子目录一起跳过。"
+		);
+
+		const listBox = containerEl.createDiv();
+		listBox.style.marginBottom = "18px";
+
+		const renderExcludes = () => {
+			listBox.empty();
+			const list = this.plugin.getExcludeList();
+
+			if (!list.length) {
+				const empty = listBox.createEl("p", { text: "（还没有排除项）" });
+				empty.style.color = "var(--text-muted)";
+				empty.style.fontSize = "12px";
+				empty.style.margin = "4px 0";
+			}
+
+			list.forEach((x) => {
+				const row = listBox.createDiv();
+				row.style.display = "flex";
+				row.style.alignItems = "center";
+				row.style.gap = "8px";
+				row.style.padding = "3px 0";
+				const name = row.createEl("span", { text: x });
+				name.style.flex = "1";
+				const del = row.createEl("button", { text: "移除" });
+				del.onclick = async () => {
+					await this.plugin.setExcludeList(list.filter((y) => y !== x));
+					renderExcludes();
+				};
+			});
+
+			const addRow = listBox.createDiv();
+			addRow.style.display = "flex";
+			addRow.style.gap = "8px";
+			addRow.style.marginTop = "8px";
+			const input = addRow.createEl("input", { type: "text" });
+			input.placeholder = "目录或文件路径，例如 附件/待整理";
+			input.style.flex = "1";
+			const add = addRow.createEl("button", { text: "添加" });
+			const doAdd = async () => {
+				const v = input.value.trim();
+				if (!v) return;
+				await this.plugin.setExcludeList([...this.plugin.getExcludeList(), v]);
+				renderExcludes();
+			};
+			add.onclick = doAdd;
+			input.onkeydown = (ev: any) => {
+				if (ev.key === "Enter") void doAdd();
+			};
+		};
+		renderExcludes();
+
+		new Setting(containerEl)
+			.setName("设备令牌")
+			.setDesc("每台设备单独一个令牌：丢了哪台就吊销哪个，不用全家换令牌（管理需要主令牌）")
+			.addButton((b) => b.setButtonText("管理").onClick(() => this.plugin.showTokens()));
+
+		new Setting(containerEl)
+			.setName("手动同步")
+			.setDesc("立即执行一次：先推本地改动，再拉服务端改动")
+			.addButton((b) => b.setButtonText("立即同步").setCta().onClick(() => this.plugin.sync(true)));
+
+		// 版本信息放最下面，和其他插件的习惯一致
+		const run = this.plugin.runningVersion();
+		const pendingRestart = this.plugin.installedVersion() !== run;
+		const versionSetting = new Setting(containerEl)
+			.setName(`运行版本 v${run}`)
+			.setDesc(this.versionDescription(run))
+			.addButton((b) =>
+				b.setButtonText(pendingRestart ? "重启后生效" : "检查更新").onClick(async () => {
+					const pending = this.plugin.installedVersion();
+					if (pending !== this.plugin.runningVersion()) {
+						new UpdateReadyModal(this.plugin, pending).open();
+						return;
+					}
+					b.setButtonText("检查中…");
+					const loading = new Notice("正在检查更新…", 0);
+					try {
+						await this.plugin.checkUpdate(false, true);
+					} finally {
+						loading.hide();
+						const stillPending = this.plugin.installedVersion() !== this.plugin.runningVersion();
+						b.setButtonText(stillPending ? "重启后生效" : "检查更新");
+						// 只刷新版本文案，不调用 display()，否则设置页会滚回顶部
+						versionSetting.setDesc(this.versionDescription(run));
+					}
+				})
+			)
+			.addButton((b) => b.setButtonText("更新日志").onClick(() => new ChangelogModal(this.plugin).open()));
+
+		new Setting(containerEl)
+			.setName("关于")
+			.setDesc("项目介绍、版本和 GitHub")
+			.addButton((b) => b.setButtonText("查看").onClick(() => new AboutModal(this.plugin).open()));
+
+	}
+
+	hide(): void {
+		document.body.classList.remove("cms-settings-open");
+		super.hide();
+	}
+
+	/** 设置页里的版本文案；检查更新后只刷新这一行，不重建整页 */
+	private versionDescription(run: string): string {
+		const inst = this.plugin.installedVersion();
+		const rem = this.plugin.latestRemote;
+		return (
+			(inst !== run ? `已安装 v${inst}，重启 Obsidian 后生效；` : "") +
+			(rem.version
+				? isNewerVersion(rem.version, inst)
+					? `发现新版本 v${rem.version}，可以更新` +
+					  (rem.checkedAt ? `（${new Date(rem.checkedAt).toLocaleTimeString()} 检查）` : "")
+					: "已是最新"
+				: "还没检查过更新")
+		);
+	}
+}
+
+class UpdateReadyModal extends Modal {
+	plugin: CloudMergeSync;
+	version: string;
+
+	constructor(plugin: CloudMergeSync, version: string) {
+		super(plugin.app);
+		this.plugin = plugin;
+		this.version = version;
+	}
+
+	onOpen() {
+		this.modalEl?.addClass?.("cms-modal");
+		this.modalEl?.addClass?.("cms-update");
+		const el = this.contentEl;
+		el.empty();
+		el.createEl("h3", { text: "更新已下载" });
+		el.createEl("p", { text: `Cloud Merge Sync ${this.version} 已经写好了，重启 Obsidian 后生效。` });
+		el.createEl("p", {
+			cls: "cms-update-hint",
+			text: "重启方法：完全退出 Obsidian（iPad / iPhone 从后台划掉），再重新打开。",
+		});
+		const foot = el.createDiv({ cls: "cms-update-foot" });
+		const ok = foot.createEl("button", { text: "知道了", cls: "mod-cta" });
+		ok.onclick = () => this.close();
+	}
+
+	onClose() {
+		this.contentEl.empty();
+	}
+}
+
+class AboutModal extends Modal {
+	plugin: CloudMergeSync;
+
+	constructor(plugin: CloudMergeSync) {
+		super(plugin.app);
+		this.plugin = plugin;
+	}
+
+	onOpen() {
+		this.modalEl?.addClass?.("cms-modal");
+		this.modalEl?.addClass?.("cms-about");
+		const el = this.contentEl;
+		el.empty();
+		el.createEl("h2", { text: "Cloud Merge Sync" });
+		el.createEl("div", { cls: "cms-about-ver", text: `v${this.plugin.runningVersion()}` });
+		el.createEl("p", {
+			text: "这个插件把笔记同步到自建的 obsync 服务端。改动先上传，合并由服务端完成，冲突的两份都会留着。",
+		});
+		const ul = el.createEl("ul", { cls: "cms-about-list" });
+		for (const item of [
+			"Windows / iPad / iPhone 共用一套笔记",
+			"服务端三方合并：两边改不同行会自动合",
+			"冲突两份都留：文件里带标记 + 独立副本",
+			"删除保护：别处改过的文件不会被误删",
+			"版本历史和最近删除可以恢复",
+			"大文件分块上传，断了能续传",
+		]) {
+			ul.createEl("li", { text: item });
+		}
+		el.createEl("div", { cls: "cms-about-meta", text: "作者 Angelaxiaox　MIT License" });
+		const foot = el.createDiv({ cls: "cms-about-foot" });
+		const gh = foot.createEl("button", { text: "GitHub", cls: "mod-cta" });
+		gh.onclick = () => window.open("https://github.com/Angelaxiaox/obsidian-cloud-merge-sync", "_blank");
+	}
+
+	onClose() {
+		this.contentEl.empty();
+	}
+}
+
+class ChangelogModal extends Modal {
+	plugin: CloudMergeSync;
+
+	constructor(plugin: CloudMergeSync) {
+		super(plugin.app);
+		this.plugin = plugin;
+	}
+
+	async onOpen() {
+		this.modalEl?.addClass?.("cms-modal");
+		this.modalEl?.addClass?.("cms-modal-log");
+		const el = this.contentEl;
+		el.empty();
+		el.addClass("cms-log");
+
+		const cur = this.plugin.runningVersion();
+		const rem = this.plugin.latestRemote;
+
+		const head = el.createDiv({ cls: "cms-log-head" });
+		const headText = head.createDiv({ cls: "cms-log-headtext" });
+		const headRow = headText.createDiv({ cls: "cms-log-headrow" });
+		headRow.createDiv({ cls: "cms-log-title", text: "更新日志" });
+		headRow.createDiv({ cls: "cms-log-ver", text: "v" + cur });
+
+		// 状态行放进头部，跟着标题一起固定，滚正文也不会消失
+		const meta = headText.createDiv({ cls: "cms-log-meta" });
+		if (rem.version) {
+			const newer = isNewerVersion(rem.version, cur);
+			meta.createSpan({ cls: "cms-log-chip" + (newer ? " is-new" : ""), text: newer ? `可更新至 v${rem.version}` : "已是最新" });
+			if (rem.checkedAt) meta.createSpan({ cls: "cms-log-hint", text: new Date(rem.checkedAt).toLocaleString() + " 检查" });
+		} else {
+			meta.createSpan({ cls: "cms-log-chip", text: "未检查更新" });
+			meta.createSpan({ cls: "cms-log-hint", text: "可在设置页点“检查更新”" });
+		}
+
+		// 关闭按钮交给 Obsidian 自己那个：自绘一个只会和它并排出现两个 ✕
+		const list = el.createDiv({ cls: "cms-log-list" });
+		const draw = (e: ChangelogEntry) => {
+			const box = list.createEl("section", { cls: "cms-log-entry" });
+			if (e.version === cur) box.addClass("is-current");
+			const h = box.createDiv({ cls: "cms-log-entry-head" });
+			h.createSpan({ cls: "cms-log-tag", text: "v" + e.version });
+			if (e.date) h.createSpan({ cls: "cms-log-date", text: e.date });
+			if (e.version === cur) h.createSpan({ cls: "cms-log-badge", text: "当前" });
+			else if (isNewerVersion(e.version, cur)) h.createSpan({ cls: "cms-log-badge is-new", text: "新版" });
+			const ul = box.createEl("ul", { cls: "cms-log-items" });
+			for (const it of e.items) ul.createEl("li", { text: it });
+			if (e.fixes?.length) {
+				box.createDiv({ cls: "cms-log-sub", text: "修复" });
+				const fu = box.createEl("ul", { cls: "cms-log-items is-fix" });
+				for (const it of e.fixes) fu.createEl("li", { text: it });
+			}
+		};
+
+		const all = this.plugin.changelogEntries();
+		for (const e of all) draw(e);
+
+		list.scrollTop = 0;
+	}
+
+	onClose() {
+		this.contentEl.empty();
+	}
+}
+
+/* 测试用：导出弹窗，方便脱离 Obsidian 跑一遍渲染 */
+export {
+	ConflictListModal,
+	ConflictCompareModal,
+	ConflictResolveModal,
+	DeletedModal,
+	DeviceTokenModal,
+	ChangelogModal,
+	parseConflictHunks,
+};
+

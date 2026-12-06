@@ -1,0 +1,9 @@
+{
+  "id": "obsidian-cloud-merge-sync",
+  "name": "Cloud Merge Sync",
+  "version": "0.9.10",
+  "minAppVersion": "1.4.0",
+  "description": "连自建的 obsync 服务端同步笔记；改动由服务器合并，冲突两边各留一份。",
+  "author": "Angelaxiaox",
+  "isDesktopOnly": false
+}

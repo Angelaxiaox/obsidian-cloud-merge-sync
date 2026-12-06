@@ -1,0 +1,389 @@
+/* Cloud Merge Sync —— 窄屏适配：设置页留白、弹窗不撑太宽、标题不被状态栏或关闭按钮压住 */
+
+/*
+ * 移动端设置弹窗会把顶部返回/关闭按钮渲染成带底色的胶囊，部分主题下是一块很突兀的白底。
+ * 只在本插件设置页显示期间还原成透明图标按钮，不碰设置项里的普通按钮，也不影响其他插件的设置页。
+ */
+body.is-mobile.cms-settings-open .modal.mod-settings > button:not(.mod-cta),
+body.is-mobile.cms-settings-open .modal.mod-settings > .clickable-icon,
+body.is-mobile.cms-settings-open .modal.mod-settings .modal-header > *,
+body.is-mobile.cms-settings-open .modal.mod-settings .modal-header button,
+body.is-mobile.cms-settings-open .modal.mod-settings .modal-header .clickable-icon,
+body.is-mobile.cms-settings-open .modal.mod-settings .modal-nav-buttons,
+body.is-mobile.cms-settings-open .modal.mod-settings .modal-nav-button,
+body.is-mobile.cms-settings-open .modal.mod-settings .modal-close-button {
+	background: transparent !important;
+	background-color: transparent !important;
+	border: none !important;
+	box-shadow: none !important;
+}
+
+.cms-settings .setting-item { padding: 12px 14px; border-radius: 10px; }
+.cms-settings .setting-item-control { flex-wrap: wrap; gap: 8px; }
+.cms-settings .cms-exclude-row { padding: 6px 14px; gap: 8px; }
+.cms-settings .cms-add-row { padding: 6px 14px 14px; }
+.cms-settings .cms-add-row input { min-width: 0; }
+
+/* ---------- 弹窗外壳 ---------- */
+
+.cms-modal { max-width: min(720px, 92vw) !important; }
+.cms-modal.mod-conflict-compare { max-width: min(1100px, 92vw) !important; }
+body.is-mobile .cms-modal { max-width: calc(100vw - 10px) !important; }
+
+/* 顶部安全区由 Obsidian 自己让，这里只留常规间距，避免叠加出大片空白 */
+.cms-modal .modal-content {
+	padding: 14px 18px max(16px, env(safe-area-inset-bottom));
+	overflow-x: hidden;
+	overflow-wrap: anywhere;
+}
+
+.cms-modal h3 {
+	margin: 0 0 12px;
+	padding-right: 44px;
+	font-size: 1.05em;
+	font-weight: 650;
+	line-height: 1.4;
+}
+
+.cms-modal ul { padding-left: 18px; }
+.cms-modal li { margin-bottom: 5px; line-height: 1.55; }
+
+body.is-mobile .cms-modal .modal-content {
+	padding: 10px 16px max(16px, env(safe-area-inset-bottom));
+}
+
+/* ---------- 更新日志 ---------- */
+
+/* 标题栏固定、只有正文滚动。不用 sticky：移动端 .modal-content 的内边距会把吸顶栏顶下去，
+   正文就会从标题上方漏出来，看起来像一条空隙 */
+.cms-modal .modal-content.cms-log,
+body.is-mobile .cms-modal .modal-content.cms-log {
+	display: flex;
+	flex-direction: column;
+	padding: 0 !important;
+	overflow: hidden;
+	max-height: calc(100vh - 120px);
+}
+
+.cms-log-head {
+	flex: 0 0 auto;
+	display: flex;
+	align-items: flex-start;
+	gap: 8px;
+	padding: 12px 10px 10px 18px;
+	background: var(--modal-background, var(--background-primary));
+	border-bottom: 1px solid var(--background-modifier-border);
+}
+
+.cms-log-headtext {
+	flex: 1 1 auto;
+	min-width: 0;
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+
+.cms-log-headrow {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+}
+
+.cms-log-title {
+	font-size: 1.04em;
+	font-weight: 650;
+	letter-spacing: 0.01em;
+}
+
+.cms-log-ver {
+	flex: 0 0 auto;
+	padding: 1px 9px;
+	border-radius: 999px;
+	background: var(--background-secondary);
+	color: var(--text-muted);
+	font-size: 0.72em;
+	font-weight: 600;
+	font-variant-numeric: tabular-nums;
+}
+
+.cms-log-meta {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 4px 8px;
+}
+
+.cms-log-chip {
+	padding: 2px 9px;
+	border-radius: 999px;
+	background: var(--background-modifier-hover);
+	color: var(--text-muted);
+	font-size: 0.76em;
+	font-weight: 600;
+	line-height: 1.6;
+}
+
+.cms-log-chip.is-new {
+	background: var(--interactive-accent);
+	color: var(--text-on-accent);
+}
+
+.cms-log-hint {
+	color: var(--text-faint);
+	font-size: 0.76em;
+	font-variant-numeric: tabular-nums;
+}
+
+.cms-log-list {
+	flex: 1 1 auto;
+	min-height: 0;
+	overflow-y: auto;
+	overflow-x: hidden;
+	-webkit-overflow-scrolling: touch;
+	overscroll-behavior: contain;
+	display: flex;
+	flex-direction: column;
+	gap: 10px;
+	padding: 12px 16px max(14px, env(safe-area-inset-bottom)) 18px;
+}
+
+.cms-log-entry {
+	padding: 12px 14px 13px;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: 12px;
+	background: var(--background-secondary);
+}
+
+.cms-log-entry.is-current {
+	border-color: var(--interactive-accent);
+	box-shadow: 0 0 0 1px var(--interactive-accent);
+}
+
+.cms-log-entry-head {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	gap: 4px 8px;
+}
+
+.cms-log-tag {
+	font-size: 0.95em;
+	font-weight: 650;
+	font-variant-numeric: tabular-nums;
+}
+
+.cms-log-date {
+	color: var(--text-faint);
+	font-size: 0.76em;
+	font-variant-numeric: tabular-nums;
+}
+
+.cms-log-badge {
+	padding: 0 7px;
+	border-radius: 999px;
+	background: var(--interactive-accent);
+	color: var(--text-on-accent);
+	font-size: 0.68em;
+	font-weight: 600;
+	line-height: 1.7;
+}
+
+.cms-log-badge.is-new { background: var(--color-green, #3aa55d); color: #fff; }
+
+.cms-log-items {
+	margin: 7px 0 0;
+	padding-left: 17px;
+}
+
+.cms-log-items li {
+	margin: 0 0 6px;
+	color: var(--text-normal);
+	font-size: 0.9em;
+	line-height: 1.55;
+}
+
+.cms-log-items li::marker { color: var(--text-faint); }
+.cms-log-items li:last-child { margin-bottom: 0; }
+
+.cms-log-sub {
+	margin: 10px 0 0;
+	color: var(--text-muted);
+	font-size: 0.72em;
+	font-weight: 650;
+	letter-spacing: 0.08em;
+}
+
+.cms-log-items.is-fix { margin-top: 4px; }
+.cms-log-items.is-fix li::marker { color: var(--color-green, #3aa55d); }
+
+body.is-mobile .cms-log-head { padding: 10px 8px 9px 16px; }
+body.is-mobile .cms-log-entry { padding: 11px 12px 12px; }
+body.is-mobile .cms-log-items li { font-size: 0.93em; }
+body.is-mobile .cms-modal.cms-modal-log .modal-content.cms-log { max-height: calc(100vh - 56px); }
+
+/* 旧版靠吸顶栏自带内边距来盖住内容，现在标题栏不参与滚动，内容区正常留白即可 */
+
+@media (max-width: 600px) {
+	.cms-settings .setting-item-name { font-size: 0.98em; }
+	.cms-settings .setting-item-description { font-size: 0.86em; line-height: 1.45; }
+	.cms-settings button { min-height: 34px; }
+	.cms-modal h3 { font-size: 1em; padding-right: 48px; }
+}
+
+/* ---------- 排除路径说明 ---------- */
+
+.cms-exclude-tip {
+	margin: -6px 0 12px;
+	color: var(--text-muted);
+	font-size: 0.88em;
+	line-height: 1.5;
+}
+
+/* 同步中：手机端唯一可见的进度提示 */
+.cms-ribbon-busy {
+	color: var(--interactive-accent);
+	animation: cms-ribbon-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes cms-ribbon-pulse {
+	0%, 100% { opacity: 1; }
+	50% { opacity: 0.35; }
+}
+
+/* 冲突就地解决 */
+.cms-conflict-list { display: flex; flex-direction: column; gap: 12px; max-height: 55vh; overflow: auto; }
+.cms-conflict-hunk { border: 1px solid var(--background-modifier-border); border-radius: 10px; padding: 8px 10px; background: var(--background-secondary); }
+.cms-conflict-hunk-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
+.cms-conflict-hunk-no { font-weight: 600; font-size: 0.86em; }
+.cms-conflict-hunk-btns { display: flex; gap: 6px; flex-wrap: wrap; margin-left: auto; }
+.cms-conflict-hunk-btns button { padding: 3px 9px; font-size: 0.78em; }
+.cms-conflict-hunk-btns button.is-on { background: var(--interactive-accent); color: var(--text-on-accent); border-color: transparent; }
+.cms-conflict-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.cms-conflict-col-title { font-size: 0.72em; color: var(--text-muted); margin-bottom: 2px; }
+.cms-conflict-pre {
+	margin: 0;
+	max-height: 150px;
+	overflow: auto;
+	padding: 6px;
+	border-radius: 6px;
+	background: var(--background-primary);
+	font-size: 0.76em;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+.cms-conflict-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 14px; }
+
+
+/* ---------- 设置页：紧凑并把控件尺寸拉回正常比例 ---------- */
+.cms-settings .setting-item {
+	padding: 10px 0 !important;
+	margin: 0 !important;
+	background: transparent !important;
+	border: none !important;
+	border-radius: 0 !important;
+}
+.cms-settings .setting-item-name { font-size: 0.95em !important; }
+.cms-settings .setting-item-description { font-size: 0.82em !important; line-height: 1.4 !important; }
+
+.cms-settings .setting-item-control {
+	display: flex !important;
+	flex-direction: row !important;
+	flex-wrap: wrap !important;
+	align-items: center !important;
+	justify-content: flex-end !important;
+	gap: 8px !important;
+}
+
+.cms-settings .setting-item-control > button {
+	flex: 0 0 auto !important;
+	width: auto !important;
+	min-width: 0 !important;
+	height: 30px !important;
+	min-height: 30px !important;
+	padding: 0 12px !important;
+	font-size: 0.84em !important;
+	line-height: 1 !important;
+}
+
+.cms-settings .setting-item-control input[type="text"],
+.cms-settings .setting-item-control input[type="number"],
+.cms-settings .setting-item-control select {
+	flex: 0 0 auto !important;
+	height: 32px !important;
+	min-height: 32px !important;
+	padding: 2px 10px !important;
+	font-size: 0.86em !important;
+	line-height: 1.2 !important;
+}
+
+.cms-settings .setting-item-control input[type="text"] {
+	flex: 1 1 180px !important;
+	min-width: 160px !important;
+	max-width: 100% !important;
+}
+.cms-settings .setting-item-control input[type="number"] { width: 90px !important; }
+.cms-settings .setting-item-control select { flex: 1 1 150px !important; min-width: 140px !important; max-width: 100% !important; }
+
+/* 开关按比例缩小，别比标题还抢眼 */
+.cms-settings .setting-item-control .checkbox-container {
+	transform: scale(0.86);
+	transform-origin: center right;
+	margin: 0 2px;
+}
+
+/* ---------- 设备令牌 ---------- */
+.cms-token-intro { color: var(--text-muted); font-size: 0.86em; line-height: 1.45; }
+.cms-token-row {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 8px 0;
+	border-top: 1px solid var(--background-modifier-border);
+}
+.cms-token-info { flex: 1; min-width: 0; }
+.cms-token-name { font-weight: 600; font-size: 0.92em; }
+.cms-token-tag {
+	margin-left: 6px;
+	padding: 0 6px;
+	border-radius: 999px;
+	background: var(--interactive-accent);
+	color: var(--text-on-accent);
+	font-size: 0.68em;
+	font-weight: 400;
+}
+.cms-token-meta { color: var(--text-faint); font-size: 0.74em; overflow-wrap: anywhere; margin-top: 2px; }
+.cms-token-row button { width: auto; min-height: 28px; padding: 2px 10px; font-size: 0.8em; flex: 0 0 auto; }
+.cms-token-history { margin-top: 14px; }
+.cms-token-history summary { cursor: pointer; color: var(--text-muted); font-size: 0.84em; }
+.cms-token-histrow { padding: 4px 0; color: var(--text-faint); font-size: 0.74em; border-top: 1px solid var(--background-modifier-border); }
+.cms-token-empty { color: var(--text-faint); font-size: 0.8em; }
+.cms-token-create { display: flex; gap: 8px; margin-top: 16px; }
+.cms-token-create input { flex: 1; }
+.cms-token-create button { width: auto; }
+
+/* ---------- 关于 ---------- */
+.cms-about h2 { margin: 0 0 2px; }
+.cms-about-ver { color: var(--text-muted); font-size: 0.82em; margin-bottom: 10px; }
+.cms-about-list { margin: 8px 0 12px; padding-left: 18px; line-height: 1.55; font-size: 0.9em; }
+.cms-about-meta { color: var(--text-faint); font-size: 0.78em; margin-bottom: 14px; }
+.cms-about-foot button { width: 100%; }
+
+/* ---------- 更新完成提示 ---------- */
+.cms-update-hint { color: var(--text-muted); font-size: 0.86em; line-height: 1.5; }
+.cms-update-foot { margin-top: 14px; }
+.cms-update-foot button { width: 100%; }
+
+/* 主令牌设备 */
+.cms-token-tag.is-main { background: var(--background-modifier-hover); color: var(--text-muted); }
+.cms-token-note { margin-left: auto; color: var(--text-faint); font-size: 0.72em; flex: 0 0 auto; }
+
+/* 服务端版本过低提示 */
+.cms-token-warn {
+	color: var(--text-error, #d9825f);
+	font-size: 0.84em;
+	line-height: 1.5;
+	padding: 8px 10px;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: 8px;
+	margin: 6px 0 10px;
+}
