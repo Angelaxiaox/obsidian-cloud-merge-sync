@@ -228,6 +228,8 @@ body.is-mobile .cms-modal.cms-modal-log .modal-content.cms-log { max-height: cal
 	.cms-settings .setting-item-description { font-size: 0.86em; line-height: 1.45; }
 	.cms-settings button { min-height: 34px; }
 	.cms-modal h3 { font-size: 1em; padding-right: 48px; }
+	/* 手机上并排对比太挤，改成上下对照 */
+	.cms-conflict-head, .cms-conflict-cols { grid-template-columns: 1fr; }
 }
 
 /* ---------- 排除路径说明 ---------- */
@@ -245,6 +247,11 @@ body.is-mobile .cms-modal.cms-modal-log .modal-content.cms-log { max-height: cal
 	animation: cms-ribbon-pulse 1.2s ease-in-out infinite;
 }
 
+/* 有未处理冲突：ribbon 常亮提醒 */
+.cms-ribbon-conflict {
+	color: var(--text-error);
+}
+
 @keyframes cms-ribbon-pulse {
 	0%, 100% { opacity: 1; }
 	50% { opacity: 0.35; }
@@ -258,6 +265,7 @@ body.is-mobile .cms-modal.cms-modal-log .modal-content.cms-log { max-height: cal
 .cms-conflict-hunk-btns { display: flex; gap: 6px; flex-wrap: wrap; margin-left: auto; }
 .cms-conflict-hunk-btns button { padding: 3px 9px; font-size: 0.78em; }
 .cms-conflict-hunk-btns button.is-on { background: var(--interactive-accent); color: var(--text-on-accent); border-color: transparent; }
+.cms-conflict-head { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .cms-conflict-cols { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .cms-conflict-col-title { font-size: 0.72em; color: var(--text-muted); margin-bottom: 2px; }
 .cms-conflict-pre {

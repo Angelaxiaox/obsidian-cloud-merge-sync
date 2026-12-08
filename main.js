@@ -34,6 +34,84 @@ var import_obsidian = require("obsidian");
 // src/changelog.ts
 var CHANGELOG = [
   {
+    version: "0.10.0",
+    date: "2026-12-08",
+    fixes: [
+      "\u63A8\u65AD\u5220\u9664\u4E0D\u8BBA\u591A\u5C11\u6761\u90FD\u5148\u6309\u670D\u52A1\u7AEF\u6E05\u5355\u6838\u5BF9\uFF0C\u5835\u4F4F 12\u201319 \u6761\u7ED5\u8FC7 20 \u6761\u95F8\u95E8\u7684\u7F3A\u53E3",
+      "\u670D\u52A1\u5668/\u4ED3\u5E93 ID \u53D8\u66F4\u65F6\u81EA\u52A8\u6E05\u7A7A lastRev \u4E0E\u672C\u5730\u7D22\u5F15\uFF0C\u4E0D\u518D\u62FF\u65E7\u6E38\u6807\u62C9\u65B0\u5E93",
+      "\u62C9\u53D6\u5355\u4E2A\u6587\u4EF6\u5931\u8D25\u4E0D\u518D\u963B\u585E\u6574\u5E93\u4E0A\u4F20\uFF1A\u5931\u8D25\u9879\u8FDB deferred \u91CD\u8BD5\uFF0C\u53EA\u8DF3\u8FC7\u8BE5\u8DEF\u5F84",
+      "\u51B2\u7A81\u526F\u672C\u53EF\u9010\u6761\u5220\u9664\uFF1B\u6062\u590D\u7248\u672C/\u5C31\u5730\u89E3\u51B3\u540E\u540C\u6B65\u6E05\u7406\u526F\u672C\uFF1B\u6E05\u9664\u8BB0\u5F55\u4E0D\u518D\u8C0E\u62A5",
+      "\u51B2\u7A81\u89E3\u51B3\u524D\u6821\u9A8C\u6587\u4EF6\u672A\u88AB\u6539\u8FC7\uFF0C\u907F\u514D\u7528\u6253\u5F00\u65F6\u7684\u65E7\u6B63\u6587\u6574\u4EFD\u8986\u76D6",
+      "\u5893\u7891\u9047\u5230\u672C\u5730\u540C\u540D\u76EE\u5F55\u76F4\u63A5\u8DF3\u8FC7\uFF0C\u4E0D\u518D\u53EF\u80FD\u9012\u5F52 trash \u6574\u4E2A\u76EE\u5F55",
+      "\u670D\u52A1\u7AEF chunk/finish \u6309 upload id \u4E92\u65A5\uFF0C\u6162\u5BA2\u6237\u7AEF\u4E0D\u518D\u963B\u585E\u5176\u4ED6\u4E0A\u4F20",
+      "\u63D2\u4EF6\u542F\u52A8\u65F6\u5148\u88C5\u56DE files/conflicts \u7B49\u7D22\u5F15\u518D\u843D\u76D8\uFF0C\u907F\u514D\u5347\u7EA7\u77AC\u95F4\u7528\u7A7A\u5BF9\u8C61\u8986\u76D6\u672C\u5730\u7D22\u5F15"
+    ],
+    items: [
+      "\u540C\u6B65\u8FDB\u5EA6\u6D6E\u7A97\u52A0\u53D6\u6D88\u6309\u94AE\uFF1B\u81EA\u52A8\u540C\u6B65\u8D85\u8FC7 1.5 \u79D2\u624D\u663E\u793A\u8FDB\u5EA6",
+      "\u7F16\u8F91\u89E6\u53D1\u7684\u81EA\u52A8\u540C\u6B65\u4E0D\u518D\u5F39\u6210\u529F\u63D0\u793A",
+      "\u66F4\u65B0\u5931\u8D25\u4E0D\u518D\u6C38\u4E45\u6302\u201C\u6B63\u5728\u66F4\u65B0\u5230\u2026\u201D\uFF0C\u66F4\u65B0\u5B8C\u6210\u5F39\u7A97\u52A0\u201C\u7ACB\u5373\u91CD\u542F\u201D",
+      "\u5931\u8D25\u63D0\u793A\u5E26\u524D 3 \u4E2A\u5931\u8D25\u8DEF\u5F84\uFF1B\u547D\u4EE4\u9762\u677F\u53EF\u67E5\u770B/\u590D\u5236\u5168\u90E8\u5931\u8D25\u8DEF\u5F84\uFF1B\u6E05\u7406\u5931\u8D25\u4E0D\u518D\u8BA1\u6210\u529F",
+      "\u672C\u673A\u4EE4\u724C\u540A\u9500\u9700\u4E8C\u6B21\u786E\u8BA4\uFF1B\u957F\u8F6E\u8BE2 401/403 \u660E\u786E\u63D0\u793A",
+      "\u624B\u673A\u7AEF\u51B2\u7A81\u5BF9\u6BD4\u6539\u4E3A\u4E0A\u4E0B\u5355\u5217",
+      "\u5927\u4E8E 4MB \u6587\u4EF6 mtime \u5BB9\u5DEE\u653E\u5BBD\u5230 2 \u79D2\uFF0C\u51CF\u5C11\u53CD\u590D\u91CD\u4F20"
+    ]
+  },
+  {
+    version: "0.9.19",
+    date: "2026-12-08",
+    fixes: [
+      "\u4E0A\u4F20\u5B8C\u6210\u540E\u5224\u65AD\u672C\u5730\u662F\u5426\u53C8\u88AB\u4FEE\u6539\u65F6\uFF0Cmtime \u5BB9\u5DEE\u4ECE 1ms \u653E\u5BBD\u5230 2ms\uFF0C\u907F\u514D JSON \u53D6\u6574\u628A\u6210\u529F\u7684\u4E0A\u4F20\u8BEF\u5224\u6210\u7ADE\u6001\u3001\u53CD\u590D\u91CD\u4F20\u5927\u9644\u4EF6"
+    ],
+    items: []
+  },
+  {
+    version: "0.9.18",
+    date: "2026-12-08",
+    fixes: [
+      "mtime \u6BD4\u8F83\u653E\u5BBD 2ms \u5BB9\u5DEE\uFF0C\u4FEE\u590D JSON \u53D6\u6574\u5BFC\u81F4 4MB \u4EE5\u4E0A\u5927\u9644\u4EF6\u6BCF\u8F6E\u88AB\u8BEF\u5224\u4FEE\u6539\u3001\u53CD\u590D\u91CD\u4F20"
+    ],
+    items: []
+  },
+  {
+    version: "0.9.17",
+    date: "2026-12-08",
+    fixes: [
+      "\u63A8\u65AD\u5220\u9664\u8FBE\u5230 20 \u6761\u65F6\uFF0C\u4E0D\u518D\u76F4\u63A5\u4E2D\u6B62\uFF1A\u5148\u6309\u670D\u52A1\u7AEF\u6E05\u5355\u6838\u5BF9\uFF0C\u670D\u52A1\u7AEF\u8FD8\u6D3B\u7740\u7684\u6587\u4EF6/\u76EE\u5F55\u62C9\u56DE\u672C\u5730\uFF0C\u5893\u7891\u53EA\u6E05\u7D22\u5F15\uFF0C\u7EDD\u4E0D\u628A\u7F3A\u5931\u8BEF\u5224\u6210\u4E91\u7AEF\u5220\u9664",
+      "\u62C9\u53D6\u5893\u7891\u65F6\u672C\u5730\u56DE\u6536\u7AD9\u5220\u9664\u5931\u8D25\uFF0C\u6539\u4E3A\u4FDD\u7559\u5893\u7891\u4E0B\u8F6E\u91CD\u8BD5\uFF0C\u4E0D\u518D\u8BA9\u6574\u8F6E\u540C\u6B65\u5931\u8D25\u6216\u6E05\u6389\u7D22\u5F15",
+      "\u6BCF 7 \u5929\u81EA\u52A8\u5168\u91CF\u5BF9\u8D26\u4E00\u6B21\uFF0C\u515C\u5E95 lastRev \u8D8A\u8FC7\u5893\u7891\u9020\u6210\u7684\u65E7\u6587\u4EF6\u6C38\u4E45\u6B8B\u7559"
+    ],
+    items: []
+  },
+  {
+    version: "0.9.16",
+    date: "2026-12-08",
+    fixes: [
+      "\u51B2\u7A81\u526F\u672C\u4E0D\u518D\u5F53\u666E\u901A\u7B14\u8BB0\u4E0A\u4F20\uFF1A\u65E7\u8BBE\u5907\u4E0D\u4F1A\u518D\u628A\u670D\u52A1\u7AEF\u5DF2\u5220\u7684 (conflict \u2026) \u6587\u4EF6\u63A8\u6D3B",
+      "\u670D\u52A1\u7AEF\u5893\u7891\u5230\u8FBE\u65F6\uFF0C\u672C\u5730\u5220\u9664\u5931\u8D25\u4E0D\u518D\u6E05\u6389\u7D22\u5F15\u8BB0\u5F55\uFF0C\u907F\u514D\u4E0B\u4E00\u8F6E\u628A\u65E7\u6587\u4EF6\u5F53\u65B0\u6587\u4EF6\u91CD\u65B0\u4E0A\u4F20",
+      "\u5220\u9664\u51B2\u7A81\u526F\u672C\u65F6\u540C\u65F6\u6E05\u6389 conflictPath \u8BB0\u5F55\uFF0C\u624B\u673A\u7AEF\u4E0D\u518D\u6302\u7740\u6253\u4E0D\u5F00\u7684\u65E7\u51B2\u7A81",
+      "\u63D2\u4EF6\u5347\u7EA7\u540E\u81EA\u52A8\u5168\u91CF\u5BF9\u8D26\u4E00\u6B21\uFF0C\u6E05\u6389\u65E7\u7248\u672C\u6F0F\u6389\u7684\u5893\u7891\uFF0C\u5E76\u628A\u670D\u52A1\u7AEF\u6709\u3001\u672C\u5730\u7F3A\u7684\u6587\u4EF6\u8865\u56DE\u6765"
+    ],
+    items: []
+  },
+  {
+    version: "0.9.15",
+    date: "2026-12-08",
+    items: [
+      "\u540C\u6B65\u626B\u63CF\u9636\u6BB5\u663E\u793A\u201C\u626B\u63CF \u5DF2\u5B8C\u6210 / \u672A\u5B8C\u6210\u201D\uFF0C\u6BCF 100 \u4E2A\u6587\u4EF6\u8BA9\u51FA\u4E00\u6B21\u754C\u9762\uFF0C\u4E0D\u518D\u770B\u8D77\u6765\u50CF\u5361\u6B7B",
+      "\u62C9\u53D6\u3001\u4E0A\u4F20\u3001\u5220\u9664\u3001\u6700\u7EC8\u56DE\u62C9\u56DB\u4E2A\u9636\u6BB5\u5206\u522B\u843D\u76D8\uFF1B\u4E2D\u9014\u9000\u51FA\u6216\u5207\u540E\u53F0\uFF0C\u4E0D\u7528\u4ECE\u5934\u4E0A\u4F20"
+    ]
+  },
+  {
+    version: "0.9.14",
+    date: "2026-12-08",
+    fixes: [
+      "\u63A8\u65AD\u5220\u9664\u8D85\u8FC7 20 \u6761\u65F6\u76F4\u63A5\u4E2D\u6B62\u672C\u8F6E\uFF0C\u4E0D\u518D\u51FA\u73B0\u201C\u5BA2\u6237\u7AEF\u653E\u884C\u3001\u670D\u52A1\u7AEF\u5220\u5230 100 \u6761 409\u201D\u53EA\u5220\u4E00\u534A\u7684\u60C5\u51B5",
+      "\u663E\u5F0F\u6279\u91CF\u5220\u9664\u649E\u5230\u670D\u52A1\u7AEF 100 \u6761/10 \u79D2\u4FDD\u62A4\u65F6\uFF0C\u7B49\u7A97\u53E3\u8FC7\u53BB\u7EE7\u7EED\u5220\uFF0C\u4E0D\u518D\u5220\u5230\u4E00\u534A\u5C31\u505C",
+      "\u5220\u9664\u76EE\u5F55\u524D\u5148\u67E5\u670D\u52A1\u7AEF\u5B58\u6D3B\u5B50\u9879\uFF1B\u6709\u5B50\u9879\u5C31\u4FDD\u7559\u5220\u9664\u610F\u56FE\uFF0C\u4E0B\u4E00\u8F6E\u518D\u8BD5\uFF0C\u4E0D\u518D\u88AB 409 need-children \u6C38\u4E45\u653E\u5F03"
+    ],
+    items: []
+  },
+  {
     version: "0.9.11",
     date: "2026-12-06",
     items: [
@@ -406,9 +484,12 @@ var DEFAULTS = {
   allowBulkDelete: false,
   updateMode: "auto",
   installedVersion: "",
+  lastRunVersion: "",
   excluded: ".git, .obsidian, .trash, node_modules",
   lastRev: 0,
-  lastSync: 0
+  lastSync: 0,
+  lastFullRescan: 0,
+  connKey: ""
 };
 function abToB64(buf) {
   const bytes = new Uint8Array(buf);
@@ -531,6 +612,11 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
     this.syncing = false;
     /** 每次同步自增；老的一轮发现变了就自己退出，避免两轮同时改文件 */
     this.runToken = 0;
+    /** 用户点了取消：等旧轮真正退出后再放开 syncing，避免新旧两轮同时写 */
+    this.cancelRequested = false;
+    /** 当前轮 / 被取消轮的 token，防止旧轮 finally 误伤新轮 */
+    this.currentToken = 0;
+    this.cancelToken = 0;
     /** 服务器上的最新版本，设置页和更新日志用 */
     this.latestRemote = { version: "", checkedAt: 0 };
     /** 服务器给的新版本说明，用于本地还没有这版时显示改了什么 */
@@ -550,6 +636,8 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
     this.pendingManual = false;
     /** 本轮拉取里因本地脏/读不到而跳过的文件数；有跳过就不前移 lastRev */
     this.pullSkipped = 0;
+    /** 本轮拉取失败（非致命）的路径：这些路径先不要上传，避免拿旧 base 盲目合并 */
+    this.pullFailed = /* @__PURE__ */ new Set();
     /** 补跑那一轮的 600ms 定时器，卸载时要能清掉 */
     this.pendingSyncTimer = null;
     /** 排除项改了要重扫一遍：pull since=0 + 全量 push；不碰 lastRev，避免误走“首次同步”把本地删掉的文件拉回来 */
@@ -582,6 +670,7 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
     this.progress = { phase: "", done: 0, total: 0, bytesDone: 0, bytesTotal: 0 };
     this.lastPaint = 0;
     this.progressNotice = null;
+    this.progressTextEl = null;
     /* ---------------------- 断线自动续传 ---------------------- */
     this.retryTimer = null;
     this.failCount = 0;
@@ -598,10 +687,6 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
     var _a, _b, _c, _d, _e, _f, _g;
     const data = (_a = await this.loadData()) != null ? _a : {};
     this.settings = { ...DEFAULTS, ...(_b = data.settings) != null ? _b : {} };
-    if (!this.settings.deviceId) {
-      this.settings.deviceId = makeDeviceId();
-      void this.persist();
-    }
     this.files = (_c = data.files) != null ? _c : {};
     this.conflicts = (_d = data.conflicts) != null ? _d : [];
     this.logs = (_e = data.logs) != null ? _e : [];
@@ -611,10 +696,23 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
     this.deferred = new Map(
       (Array.isArray(data.pendingPull) ? data.pendingPull : []).map((e) => [e.path, e])
     );
+    let needPersist = false;
+    if (!this.settings.deviceId) {
+      this.settings.deviceId = makeDeviceId();
+      needPersist = true;
+    }
+    const runVersion = this.manifest.version;
+    if (this.settings.lastRunVersion !== runVersion) {
+      this.settings.lastRunVersion = runVersion;
+      this.fullRescan = true;
+      needPersist = true;
+    }
+    if (needPersist) void this.persist();
     void this.readDiskVersion();
     this.statusEl = this.addStatusBarItem();
     this.setStatus(this.settings.paused ? "\u4E91\u540C\u6B65 \xB7 \u5DF2\u6682\u505C" : "\u4E91\u540C\u6B65 \xB7 \u5F85\u547D");
     this.ribbonEl = this.addRibbonIcon("refresh-cw", "\u4E91\u540C\u6B65\uFF1A\u7ACB\u5373\u540C\u6B65", () => this.sync(true));
+    this.refreshConflictBadge();
     this.addCommand({
       id: "cloud-merge-sync-now",
       name: "\u7ACB\u5373\u540C\u6B65",
@@ -634,6 +732,11 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
       id: "cloud-merge-show-log",
       name: "\u67E5\u770B\u540C\u6B65\u65E5\u5FD7",
       callback: () => this.showLog()
+    });
+    this.addCommand({
+      id: "cloud-merge-failed-files",
+      name: "\u67E5\u770B\u540C\u6B65\u5931\u8D25\u7684\u6587\u4EF6",
+      callback: () => this.showFailedFiles()
     });
     this.addCommand({
       id: "cloud-merge-conflicts",
@@ -854,7 +957,7 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
     if (this.editTimer !== null) globalThis.clearTimeout(this.editTimer);
     this.editTimer = globalThis.setTimeout(() => {
       this.editTimer = null;
-      void this.sync(false, true);
+      void this.sync(false, true, true);
     }, 4e3);
   }
   restartTimer() {
@@ -916,6 +1019,8 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
           else await this.sync(false);
         } else if (res.status === 401 || res.status === 403) {
           this.stopWatch();
+          this.setStatus("\u4E91\u540C\u6B65 \xB7 \u4EE4\u724C\u5931\u6548");
+          new import_obsidian.Notice("\u540C\u6B65\u4EE4\u724C\u5DF2\u5931\u6548\uFF08401/403\uFF09\uFF0C\u5B9E\u65F6\u540C\u6B65\u5DF2\u505C\u6B62\uFF1B\u8BF7\u5230\u63D2\u4EF6\u8BBE\u7F6E\u66F4\u65B0\u4EE4\u724C", 12e3);
           return;
         } else if (res.status >= 400) {
           await sleep(1e4);
@@ -1071,9 +1176,10 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
   progressText() {
     const p = this.progress;
     if (!p.phase) return "";
-    const label = p.phase === "push" ? "\u4E0A\u4F20" : "\u4E0B\u8F7D";
+    const label = p.phase === "push" ? "\u4E0A\u4F20" : p.phase === "scan" ? "\u626B\u63CF" : "\u4E0B\u8F7D";
     const left = Math.max(0, p.total - p.done);
-    return `\u540C\u6B65\u4E2D \xB7 ${label} \u5DF2\u5B8C\u6210 ${p.done} / \u672A\u5B8C\u6210 ${left} \xB7 ${this.fmtBytes(p.bytesDone)}/${this.fmtBytes(p.bytesTotal)}`;
+    const bytes = p.phase === "scan" ? "" : ` \xB7 ${this.fmtBytes(p.bytesDone)}/${this.fmtBytes(p.bytesTotal)}`;
+    return `\u540C\u6B65\u4E2D \xB7 ${label} \u5DF2\u5B8C\u6210 ${p.done} / \u672A\u5B8C\u6210 ${left}` + bytes;
   }
   /** 状态栏和手动同步的浮窗一起刷新，200ms 节流，避免刷屏拖慢同步 */
   paint(force = false) {
@@ -1085,7 +1191,8 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
     const text = this.progressText();
     this.setStatus("\u4E91\u540C\u6B65 \xB7 " + text);
     try {
-      (_c = (_b = (_a = this.progressNotice) == null ? void 0 : _a.noticeEl) == null ? void 0 : _b.setText) == null ? void 0 : _c.call(_b, text);
+      if (this.progressTextEl) this.progressTextEl.setText(text);
+      else (_c = (_b = (_a = this.progressNotice) == null ? void 0 : _a.noticeEl) == null ? void 0 : _b.setText) == null ? void 0 : _c.call(_b, text);
     } catch (e) {
     }
   }
@@ -1103,8 +1210,93 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
     } catch (e) {
     }
   }
-  async sync(manual, incremental = false) {
-    var _a, _b, _c;
+  /** 同步进度浮窗：常驻 + 取消按钮。手机上也是唯一能中断同步的入口 */
+  makeProgressNotice() {
+    var _a;
+    const n = new import_obsidian.Notice("\u4E91\u540C\u6B65\u4E2D\u2026", 0);
+    try {
+      const el = n.noticeEl;
+      (_a = el.empty) == null ? void 0 : _a.call(el);
+      const text = el.createEl("span", { text: "\u4E91\u540C\u6B65\u4E2D\u2026" });
+      text.style.marginRight = "10px";
+      const btn = el.createEl("button", { text: "\u53D6\u6D88" });
+      btn.style.padding = "0 8px";
+      btn.onclick = () => this.cancelSync();
+      this.progressTextEl = text;
+    } catch (e) {
+      this.progressTextEl = null;
+    }
+    return n;
+  }
+  /** 取消当前轮：推进 runToken，让所有循环在下一个检查点退出 */
+  cancelSync() {
+    var _a, _b;
+    if (!this.syncing) return;
+    this.cancelRequested = true;
+    this.cancelToken = this.currentToken;
+    this.runToken++;
+    this.pendingSync = false;
+    this.pendingManual = false;
+    try {
+      (_b = (_a = this.progressNotice) == null ? void 0 : _a.hide) == null ? void 0 : _b.call(_a);
+    } catch (e) {
+    }
+    this.progressNotice = null;
+    this.progressTextEl = null;
+    this.setStatus("\u4E91\u540C\u6B65 \xB7 \u6B63\u5728\u53D6\u6D88\u2026");
+    new import_obsidian.Notice("\u6B63\u5728\u53D6\u6D88\u672C\u8F6E\u540C\u6B65\uFF0C\u7B49\u5F53\u524D\u8BF7\u6C42\u7ED3\u675F", 4e3);
+  }
+  refreshConflictBadge() {
+    var _a, _b, _c, _d, _e, _f, _g, _h;
+    try {
+      const n = this.conflicts.length;
+      if (n > 0) {
+        (_b = (_a = this.ribbonEl) == null ? void 0 : _a.addClass) == null ? void 0 : _b.call(_a, "cms-ribbon-conflict");
+        (_d = (_c = this.ribbonEl) == null ? void 0 : _c.setAttribute) == null ? void 0 : _d.call(_c, "aria-label", `\u4E91\u540C\u6B65 \xB7 ${n} \u4E2A\u672A\u5904\u7406\u51B2\u7A81`);
+      } else {
+        (_f = (_e = this.ribbonEl) == null ? void 0 : _e.removeClass) == null ? void 0 : _f.call(_e, "cms-ribbon-conflict");
+        (_h = (_g = this.ribbonEl) == null ? void 0 : _g.setAttribute) == null ? void 0 : _h.call(_g, "aria-label", "\u4E91\u540C\u6B65\uFF1A\u7ACB\u5373\u540C\u6B65");
+      }
+    } catch (e) {
+    }
+  }
+  connectionKey() {
+    return `${String(this.settings.serverUrl || "").replace(/\/+$/, "")}
+${this.settings.vaultId}`;
+  }
+  /**
+   * 服务器或仓库 ID 变了必须重置游标和本地索引：
+   * 旧 lastRev 拉到新库会跳过全部历史，旧 files 索引还会把新库文件误判成删除。
+   * 只在 sync 开头做一次，避免设置页每敲一个字符就清一次索引。
+   */
+  async ensureConnectionState() {
+    const key = this.connectionKey();
+    if (!this.settings.connKey) {
+      this.settings.connKey = key;
+      return;
+    }
+    if (this.settings.connKey === key) return;
+    this.settings.connKey = key;
+    this.files = {};
+    this.folders = {};
+    this.conflicts = [];
+    this.dirty.clear();
+    this.dirtyDeleted.clear();
+    this.renames = [];
+    this.deferred.clear();
+    this.skippedEntries = [];
+    this.pullFailed.clear();
+    this.dirDeletes.clear();
+    this.failedPaths.clear();
+    this.settings.lastRev = 0;
+    this.settings.lastFullRescan = 0;
+    this.fullRescan = true;
+    await this.persist();
+    this.refreshConflictBadge();
+    new import_obsidian.Notice("\u670D\u52A1\u5668\u6216\u4ED3\u5E93\u5DF2\u53D8\u66F4\uFF0C\u5DF2\u91CD\u7F6E\u540C\u6B65\u7D22\u5F15\uFF1B\u672C\u8F6E\u4F1A\u5168\u91CF\u62C9\u53D6", 8e3);
+  }
+  async sync(manual, incremental = false, quiet = false) {
+    var _a, _b, _c, _d, _e, _f;
     if (this.settings.paused && !manual) return;
     if (this.syncing) {
       this.pendingSync = true;
@@ -1116,21 +1308,49 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
       if (manual) new import_obsidian.Notice("\u5148\u5230\u63D2\u4EF6\u8BBE\u7F6E\u91CC\u586B\u670D\u52A1\u5668\u5730\u5740");
       return;
     }
+    this.cancelRequested = false;
+    await this.ensureConnectionState();
+    if (this.syncing) {
+      this.pendingSync = true;
+      this.pendingManual = this.pendingManual || manual;
+      if (manual) new import_obsidian.Notice("\u6B63\u5728\u540C\u6B65\u4E2D\uFF0C\u5B8C\u6210\u540E\u518D\u8DD1\u4E00\u8F6E");
+      return;
+    }
+    if (this.cancelRequested) {
+      this.cancelRequested = false;
+      if (manual) new import_obsidian.Notice("\u5DF2\u53D6\u6D88\u672C\u8F6E\u540C\u6B65", 4e3);
+      return;
+    }
+    if (!this.fullRescan && this.settings.lastRev > 0 && Date.now() - Number((_a = this.settings.lastFullRescan) != null ? _a : 0) > 7 * 24 * 3600 * 1e3) {
+      this.fullRescan = true;
+    }
     this.syncing = true;
     this.lastTick = Date.now();
     this.clearRetry();
     const token = ++this.runToken;
+    this.currentToken = token;
     this.stats = { push: 0, pull: 0, del: 0, conflict: 0, moved: 0, dirs: 0, failed: 0, skipped: 0, kept: 0 };
+    this.failedPaths.clear();
     this.runIssues = { conflict: 0, backup: 0, deleteRefused: 0, oversize: 0, sample: [] };
     this.progress = { phase: "", done: 0, total: 0, bytesDone: 0, bytesTotal: 0 };
     this.setStatus("\u4E91\u540C\u6B65 \xB7 \u540C\u6B65\u4E2D\u2026");
     try {
-      (_b = (_a = this.progressNotice) == null ? void 0 : _a.hide) == null ? void 0 : _b.call(_a);
+      (_c = (_b = this.progressNotice) == null ? void 0 : _b.hide) == null ? void 0 : _c.call(_b);
     } catch (e) {
     }
     this.progressNotice = null;
-    const notice = manual ? new import_obsidian.Notice("\u4E91\u540C\u6B65\u4E2D\u2026", 0) : null;
-    this.progressNotice = manual ? notice : null;
+    this.progressTextEl = null;
+    let autoNoticeTimer = null;
+    if (manual) {
+      this.progressNotice = this.makeProgressNotice();
+    } else {
+      autoNoticeTimer = globalThis.setTimeout(() => {
+        if (this.syncing && token === this.runToken && !this.progressNotice) {
+          this.progressNotice = this.makeProgressNotice();
+          this.paint(true);
+        }
+      }, 1500);
+    }
     let ok = false;
     try {
       if (this.settings.lastRev === 0 || this.fullRescan) {
@@ -1141,16 +1361,21 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
             `${first ? "\u9996\u6B21\u540C\u6B65" : "\u5168\u91CF\u91CD\u626B"}\u62C9\u53D6\u672A\u5B8C\u6210\uFF0C\u5DF2\u4E2D\u6B62\u4E0A\u4F20\uFF0C\u907F\u514D\u628A\u4E91\u7AEF\u6587\u4EF6\u8BEF\u5224\u4E3A\u672C\u5730\u5220\u9664\uFF1B\u7A0D\u540E\u4F1A\u81EA\u52A8\u91CD\u8BD5`
           );
         }
+        await this.persist();
         await this.pushChanges(false);
         await this.pullChanges();
+        await this.persist();
         this.fullRescan = false;
+        this.settings.lastFullRescan = Date.now();
       } else {
         const pulled = await this.pullChanges();
         if (!pulled) {
           throw new Error("\u62C9\u53D6\u672A\u5B8C\u6210\uFF0C\u5DF2\u4E2D\u6B62\u4E0A\u4F20\uFF0C\u907F\u514D\u5728\u65E7 base \u4E0A\u76F2\u76EE\u5408\u5E76\uFF1B\u7A0D\u540E\u4F1A\u81EA\u52A8\u91CD\u8BD5");
         }
+        await this.persist();
         await this.pushChanges(incremental);
         await this.pullChanges();
+        await this.persist();
       }
       this.settings.lastSync = Date.now();
       await this.persist();
@@ -1159,18 +1384,27 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
       const s = this.stats;
       const issues = this.issueSummary();
       let msg = `\u4E0A\u4F20 ${s.push}\uFF5C\u4E0B\u8F7D ${s.pull}\uFF5C\u5220\u9664 ${s.del}` + (s.dirs ? `\uFF5C\u76EE\u5F55 ${s.dirs}` : "") + (s.conflict ? `\uFF5C\u51B2\u7A81 ${s.conflict}` : "") + (s.moved ? `\uFF5C\u91CD\u547D\u540D ${s.moved}` : "") + (s.skipped ? `\uFF5C\u8DF3\u8FC7 ${s.skipped}` : "") + (s.kept ? `\uFF5C\u4FDD\u7559\u672C\u5730 ${s.kept}` : "") + (s.failed ? `\uFF5C\u5931\u8D25 ${s.failed}` : "");
+      if (s.failed && this.failedPaths.size) {
+        const sample = Array.from(this.failedPaths).slice(0, 3);
+        msg += `\uFF1B\u5931\u8D25\u793A\u4F8B\uFF1A${sample.join("\u3001")}${this.failedPaths.size > 3 ? "\u2026" : ""}`;
+      }
       if (issues) msg += `\uFF5C${issues}`;
       this.recordLog(s.failed === 0, msg);
       this.progress = { phase: "", done: 0, total: 0, bytesDone: 0, bytesTotal: 0 };
       this.setStatus(
         s.failed ? `\u4E91\u540C\u6B65 \xB7 \u90E8\u5206\u5B8C\u6210\uFF0C${s.failed} \u4E2A\u5931\u8D25` : s.conflict ? `\u4E91\u540C\u6B65 \xB7 \u51B2\u7A81 ${s.conflict}` : `\u4E91\u540C\u6B65 \xB7 ${(/* @__PURE__ */ new Date()).toLocaleTimeString().slice(0, 5)}`
       );
-      if (manual || s.conflict || s.failed || issues || s.push + s.pull + s.del + s.dirs > 0) {
+      this.refreshConflictBadge();
+      const mustTell = !!s.failed || !!issues;
+      if (mustTell || !quiet && (manual || s.conflict || s.push + s.pull + s.del + s.dirs > 0)) {
         if (s.failed) msg += "\uFF1B\u5931\u8D25\u7684\u6587\u4EF6\u4E0B\u6B21\u540C\u6B65\u4F1A\u81EA\u52A8\u91CD\u8BD5";
-        new import_obsidian.Notice(msg, s.conflict || s.failed || issues ? 8e3 : 4e3);
+        new import_obsidian.Notice(msg, mustTell ? 8e3 : 4e3);
+      }
+      if (manual && this.settings.conflictPolicy === "manual" && this.conflicts.length > 0) {
+        this.showConflicts();
       }
     } catch (e) {
-      const msg = String((_c = e == null ? void 0 : e.message) != null ? _c : e);
+      const msg = String((_d = e == null ? void 0 : e.message) != null ? _d : e);
       if (msg === SUPERSEDED) return;
       console.error("[cloud-merge-sync]", e);
       try {
@@ -1187,12 +1421,17 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
         new import_obsidian.Notice("\u540C\u6B65\u5931\u8D25\uFF1A" + msg, 1e4);
       }
     } finally {
-      try {
-        notice == null ? void 0 : notice.hide();
-      } catch (e) {
+      if (autoNoticeTimer !== null) {
+        globalThis.clearTimeout(autoNoticeTimer);
+        autoNoticeTimer = null;
       }
-      if (this.progressNotice === notice) this.progressNotice = null;
       if (token === this.runToken) {
+        try {
+          (_f = (_e = this.progressNotice) == null ? void 0 : _e.hide) == null ? void 0 : _f.call(_e);
+        } catch (e) {
+        }
+        this.progressNotice = null;
+        this.progressTextEl = null;
         this.syncing = false;
         this.kickQueuedUpdate();
         if (this.pendingSync || ok && this.stats.failed === 0 && (this.dirty.size || this.dirtyDeleted.size || this.renames.length)) {
@@ -1200,6 +1439,20 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
           this.pendingSync = false;
           this.pendingManual = false;
           if (this.pendingSyncTimer !== null) globalThis.clearTimeout(this.pendingSyncTimer);
+          this.pendingSyncTimer = globalThis.setTimeout(() => {
+            this.pendingSyncTimer = null;
+            void this.sync(runManual, !runManual);
+          }, 1500);
+        }
+      } else if (this.cancelRequested && token === this.cancelToken) {
+        this.cancelRequested = false;
+        this.syncing = false;
+        this.setStatus("\u4E91\u540C\u6B65 \xB7 \u5DF2\u53D6\u6D88");
+        this.kickQueuedUpdate();
+        if (this.pendingSync) {
+          const runManual = this.pendingManual;
+          this.pendingSync = false;
+          this.pendingManual = false;
           this.pendingSyncTimer = globalThis.setTimeout(() => {
             this.pendingSyncTimer = null;
             void this.sync(runManual, !runManual);
@@ -1346,6 +1599,7 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
       return;
     }
     this.updateBusy = true;
+    let updNotice = null;
     try {
       const [info, gh] = await Promise.all([
         this.getJsonOnce("/v1/plugin/latest", 6e3),
@@ -1396,7 +1650,7 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
         new import_obsidian.Notice(`\u65B0\u7248\u672C\u9700\u8981 Obsidian ${needApp}\uFF0C\u5F53\u524D\u662F ${haveApp}\uFF0C\u5DF2\u8DF3\u8FC7`, 1e4);
         return;
       }
-      const n = new import_obsidian.Notice(`\u6B63\u5728\u66F4\u65B0\u5230 ${remote}\u2026`, 0);
+      updNotice = new import_obsidian.Notice(`\u6B63\u5728\u66F4\u65B0\u5230 ${remote}\u2026`, 0);
       const expected = String((_j = pack == null ? void 0 : pack.sha256) != null ? _j : "");
       const expectSize = Number((_k = pack == null ? void 0 : pack.size) != null ? _k : 0);
       const buf = await this.getBin(pack.mainUrl, 18e4);
@@ -1436,7 +1690,7 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
       this.settings.installedVersion = remote;
       this.diskVersion = remote;
       await this.persist();
-      n.hide();
+      updNotice.hide();
       if (!silent) {
         try {
           new UpdateReadyModal(this, remote).open();
@@ -1451,6 +1705,10 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
         new import_obsidian.Notice(`\u66F4\u65B0\u5931\u8D25\uFF1A${(_l = e == null ? void 0 : e.message) != null ? _l : e}\uFF1B\u53EF\u4EE5\u5728 BRAT \u91CC\u70B9 Check for updates \u66F4\u65B0`, 12e3);
       }
     } finally {
+      try {
+        updNotice == null ? void 0 : updNotice.hide();
+      } catch (e) {
+      }
       this.updateBusy = false;
       this.kickQueuedUpdate();
     }
@@ -1672,7 +1930,8 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
       this.stats.moved++;
     }
     const start = await this.currentStat(f.path);
-    const raced = beforeMtime !== void 0 && (!start || Math.abs(start.mtime - beforeMtime) > 1 || start.size !== beforeSize);
+    const racedTol = Number(beforeSize != null ? beforeSize : 0) > BIG_THRESHOLD ? 2e3 : 2;
+    const raced = beforeMtime !== void 0 && (!start || Math.abs(start.mtime - beforeMtime) > racedTol || start.size !== beforeSize);
     if (res.status === "deleted-remotely") {
       if (raced) {
         this.dirty.add(f.path);
@@ -1767,6 +2026,11 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
         await this.app.vault.trash(f, true);
         this.stats.del++;
       } catch (e) {
+        console.warn("[cloud-merge-sync] \u672C\u5730\u5220\u9664\u5931\u8D25\uFF0C\u4FDD\u7559\u5893\u7891\u4E0B\u8F6E\u91CD\u8BD5", f.path, e);
+        this.deferred.set(f.path, { path: f.path, deleted: true, hash: res.hash, mtime: res.mtime });
+        this.noteIssue("deleteRefused", f.path);
+        this.dirty.delete(f.path);
+        return;
       }
       delete this.files[f.path];
       this.dirty.delete(f.path);
@@ -1860,6 +2124,44 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
    * 这里在发出任何 delete 之前做一次比例检查；文件和目录合并计算，分母是跟踪文件数 + 目录数。
    * 确认要批量删除的人可以临时打开设置里的开关。
    */
+  /**
+   * 推断删除达到阈值时，先按服务端权威清单核对，不再靠“本地没有”直接删云端：
+   * - 服务端还活着：拉回本地（空目录建出来）；
+   * - 服务端是墓碑：只清本地索引，不再发删除；
+   * - 服务端没有：清掉陈旧索引。
+   * 这样 12 个 manifest + 11 个 _resources 目录不会再凑成 23 条把整轮同步卡死。
+   */
+  async repairInferredMissing(fileDeletes, folderDeletes) {
+    const repaired = /* @__PURE__ */ new Set();
+    const token = this.runToken;
+    const all = Array.from(/* @__PURE__ */ new Set([...fileDeletes, ...folderDeletes]));
+    if (!all.length) return repaired;
+    const man = await this.getJson(
+      `/v1/manifest?vault=${encodeURIComponent(this.settings.vaultId)}&since=0`
+    );
+    const byPath = /* @__PURE__ */ new Map();
+    for (const e of man.entries) byPath.set(String(e.path), e);
+    for (const p of all) {
+      if (token !== this.runToken) throw new Error(SUPERSEDED);
+      const e = byPath.get(p);
+      if (!e) {
+        delete this.files[p];
+        delete this.folders[p];
+        repaired.add(p);
+        continue;
+      }
+      try {
+        await this.pullOne(e);
+        repaired.add(p);
+      } catch (err) {
+        if (this.isFatal(err)) throw err;
+        this.noteFailure(p, err);
+        repaired.add(p);
+      }
+    }
+    await this.cleanupDeletedDirs();
+    return repaired;
+  }
   assertDeleteSafety(localFiles, localEntries, fileDeletes, folderDeletes = []) {
     if (this.settings.allowBulkDelete) return;
     const trackedFiles = Object.keys(this.files).length;
@@ -1871,6 +2173,11 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
         `\u5B89\u5168\u68C0\u67E5\uFF1A${detail}\uFF0C\u5DF2\u4E2D\u6B62\u672C\u8F6E\u540C\u6B65\uFF0C\u672A\u5220\u9664\u4EFB\u4F55\u4E91\u7AEF\u6587\u4EF6\u3002\u8BF7\u786E\u8BA4 Obsidian \u5DF2\u5B8C\u6210\u52A0\u8F7D\uFF1B\u5982\u786E\u5B9E\u8981\u6279\u91CF\u5220\u9664\uFF0C\u8BF7\u5728\u63D2\u4EF6\u8BBE\u7F6E\u91CC\u4E34\u65F6\u6253\u5F00\u300C\u5141\u8BB8\u6279\u91CF\u5220\u9664\uFF08\u5371\u9669\uFF09\u300D\u3002`
       );
     };
+    if (totalDeletes >= 20) {
+      throw new Error(
+        `\u5B89\u5168\u68C0\u67E5\uFF1A\u672C\u8F6E\u63A8\u65AD\u51FA ${totalDeletes} \u4E2A\u5220\u9664\uFF08\u8D85\u8FC7\u5355\u8F6E\u4E0A\u9650 20 \u6761\uFF09\uFF0C\u5DF2\u4E2D\u6B62\uFF0C\u672A\u5220\u9664\u4EFB\u4F55\u4E91\u7AEF\u6587\u4EF6\u3002\u8FD9\u591A\u534A\u662F\u672C\u5730\u7D22\u5F15\u7F3A\u5931\uFF0C\u6216\u6587\u4EF6\u5728 Obsidian \u5916\u88AB\u5220\u3002\u8BF7\u5148\u7528\u6E05\u7406\u6E05\u5355\u9010\u6761\u6838\u5BF9\uFF0C\u786E\u8BA4\u540E\u518D\u5904\u7406\uFF1B\u4E0D\u8981\u76F4\u63A5\u6253\u5F00\u300C\u5141\u8BB8\u6279\u91CF\u5220\u9664\u300D\u3002`
+      );
+    }
     if (this.settings.lastRev > 0 && tracked > 0 && localEntries === 0) {
       fail(`\u672C\u5730\u626B\u63CF\u5230 0 \u4E2A\u6587\u4EF6/\u76EE\u5F55\uFF0C\u4F46\u8DDF\u8E2A\u8BB0\u5F55\u91CC\u8FD8\u6709 ${tracked} \u4E2A\uFF0C\u7591\u4F3C vault \u7D22\u5F15\u5C1A\u672A\u52A0\u8F7D`);
     }
@@ -1919,7 +2226,9 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
   /** 同步空目录：服务端只存文件时，新建仓库后空文件夹会消失 */
   async pushFolders(incremental, dirs) {
     if (incremental) return;
+    const token = this.runToken;
     for (const p of dirs) {
+      if (token !== this.runToken) throw new Error(SUPERSEDED);
       if (this.folders[p]) continue;
       try {
         await this.post("/v1/folder", {
@@ -1942,13 +2251,40 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
    */
   async pushFolderDeletes(folderDeletes) {
     var _a, _b, _c, _d;
+    if (!folderDeletes.length) return;
+    const token = this.runToken;
+    let live = null;
+    try {
+      const man = await this.getJson(
+        `/v1/manifest?vault=${encodeURIComponent(this.settings.vaultId)}&since=0`
+      );
+      live = new Set(
+        man.entries.filter((e) => !e.deleted && !e.dir).map((e) => String(e.path))
+      );
+    } catch (e) {
+      console.warn("[cloud-merge-sync] \u76EE\u5F55\u5220\u9664\u524D\u53D6 manifest \u5931\u8D25\uFF0C\u9000\u56DE\u9010\u4E2A\u5220\u9664:", e);
+    }
     let aborted = false;
     for (const p of folderDeletes) {
       if (aborted) break;
+      if (token !== this.runToken) throw new Error(SUPERSEDED);
       if (!this.folders[p]) continue;
       if (this.app.vault.getAbstractFileByPath(p)) continue;
       const prefix = p + "/";
       if (Object.keys(this.files).some((f) => f === p || f.startsWith(prefix))) continue;
+      if (live) {
+        let hasLiveChild = false;
+        for (const f of live) {
+          if (f === p || f.startsWith(prefix)) {
+            hasLiveChild = true;
+            break;
+          }
+        }
+        if (hasLiveChild) {
+          console.warn("[cloud-merge-sync] \u76EE\u5F55\u4ECD\u6709\u670D\u52A1\u7AEF\u5B58\u6D3B\u5B50\u9879\uFF0C\u4FDD\u7559\u5F85\u5220:", p);
+          continue;
+        }
+      }
       try {
         await this.post(
           "/v1/delete",
@@ -1976,7 +2312,6 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
           break;
         }
         if (Number(e == null ? void 0 : e.status) === 409 && ((_a = e == null ? void 0 : e.json) == null ? void 0 : _a.status) === "need-children") {
-          this.dirtyDeleted.delete(p);
           const info = (_b = e.json) != null ? _b : {};
           const children = Array.isArray(info.children) ? info.children.map((x) => String(x)) : [];
           const childCount = Number((_c = info.child_count) != null ? _c : children.length);
@@ -2001,9 +2336,11 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
   /** 先把改名前后的对应关系告诉服务端，历史才不会在新路径上从零开始 */
   async pushRenames() {
     if (!this.renames.length) return;
+    const token = this.runToken;
     const list = this.renames;
     this.renames = [];
     for (const r of list) {
+      if (token !== this.runToken) throw new Error(SUPERSEDED);
       if (this.isExcluded(r.from) || this.isExcluded(r.to)) continue;
       try {
         const res = await this.post("/v1/rename", {
@@ -2050,8 +2387,10 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
   async detectExternalMoves(all, deletes) {
     var _a, _b;
     const out = { deletes: /* @__PURE__ */ new Set(), news: /* @__PURE__ */ new Set() };
+    const token = this.runToken;
     const candidates = Array.from(new Set(deletes));
     for (const f of all) {
+      if (token !== this.runToken) throw new Error(SUPERSEDED);
       if (this.files[f.path] || this.isExcluded(f.path)) continue;
       const size = Number((_b = (_a = f.stat) == null ? void 0 : _a.size) != null ? _b : 0);
       if (!size) continue;
@@ -2125,17 +2464,28 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
     const tree = this.localFolders();
     await this.pushFolders(incremental, tree.dirs);
     const all = this.app.vault.getFiles();
+    this.progress = { phase: "scan", done: 0, total: all.length, bytesDone: 0, bytesTotal: 0 };
+    this.paint(true);
     const seen = /* @__PURE__ */ new Set();
     const maxBytes = Math.max(0, Number((_a = this.settings.maxFileMB) != null ? _a : 0)) * 1024 * 1024;
     let todo = [];
+    let scanned = 0;
     for (const f of all) {
       if (this.isExcluded(f.path)) continue;
       seen.add(f.path);
+      if (this.isConflictCopyPath(f.path)) continue;
+      scanned++;
+      if (scanned % 100 === 0) {
+        this.progress.done = scanned;
+        this.paint();
+        await sleep(0);
+      }
       if (incremental && !this.dirty.has(f.path)) continue;
       const rec = this.files[f.path];
       const size = (_c = (_b = f.stat) == null ? void 0 : _b.size) != null ? _c : 0;
       if (rec && !this.dirty.has(f.path)) {
-        if (typeof rec.size === "number" && Math.abs(f.stat.mtime - rec.mtime) < 1 && rec.size === f.stat.size) {
+        const driftLimit = size > BIG_THRESHOLD ? 2e3 : 2;
+        if (typeof rec.size === "number" && Math.abs(f.stat.mtime - rec.mtime) < driftLimit && rec.size === f.stat.size) {
           continue;
         }
         if (size <= BIG_THRESHOLD) {
@@ -2165,6 +2515,11 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
       }
       todo.push(f);
     }
+    if (this.pullFailed.size) {
+      todo = todo.filter((f) => !this.pullFailed.has(f.path));
+    }
+    this.progress.done = all.length;
+    this.paint(true);
     const explicitDeletes = Array.from(this.dirtyDeleted).filter(
       (p) => !this.isExcluded(p) && !this.folders[p]
     );
@@ -2243,6 +2598,20 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
     if (rescued.length) {
       this.stats.kept += rescued.length;
       console.warn(`[cloud-merge-sync] \u7D22\u5F15\u6CA1\u52A0\u8F7D\u5168\uFF0C\u5DF2\u8DF3\u8FC7 ${rescued.length} \u4E2A\u5220\u9664`, rescued.slice(0, 5));
+    }
+    const inferredFileDeletes = deletes.filter((p) => !this.dirtyDeleted.has(p));
+    const inferredFolderDeletes = folderDeletes.filter((p) => !this.dirtyDeleted.has(p));
+    const inferredTotal = inferredFileDeletes.length + inferredFolderDeletes.length;
+    if (!this.settings.allowBulkDelete && inferredTotal > 0 && inferredTotal <= 200) {
+      const repaired = await this.repairInferredMissing(inferredFileDeletes, inferredFolderDeletes);
+      if (repaired.size) {
+        deletes = deletes.filter((p) => !repaired.has(p));
+        folderDeletes = folderDeletes.filter((p) => !repaired.has(p));
+        new import_obsidian.Notice(
+          `\u68C0\u6D4B\u5230 ${repaired.size} \u4E2A\u672C\u5730\u7F3A\u5931\u7684\u670D\u52A1\u7AEF\u6761\u76EE\uFF0C\u5DF2\u6309\u670D\u52A1\u7AEF\u6E05\u5355\u6838\u5BF9\uFF08\u80FD\u62C9\u56DE\u7684\u5DF2\u62C9\u56DE\uFF0C\u672A\u5220\u9664\u4E91\u7AEF\u6587\u4EF6\uFF09`,
+          8e3
+        );
+      }
     }
     this.assertDeleteSafety(
       all.length,
@@ -2330,6 +2699,7 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
       this.paint();
       if (this.progress.done % 50 === 0) await this.persist();
     }
+    await this.persist();
     let deleteAborted = false;
     for (const p of deletes) {
       if (token !== this.runToken) throw new Error(SUPERSEDED);
@@ -2342,17 +2712,33 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
         continue;
       }
       try {
-        const res = await this.post(
-          "/v1/delete",
-          {
-            vault: this.settings.vaultId,
-            path: p,
-            device: this.settings.deviceName,
-            base: rec.hash
-          },
-          12e4,
-          this.bulkDeleteHeaders()
-        );
+        let res;
+        let waitedForWindow = false;
+        for (; ; ) {
+          try {
+            res = await this.post(
+              "/v1/delete",
+              {
+                vault: this.settings.vaultId,
+                path: p,
+                device: this.settings.deviceName,
+                base: rec.hash
+              },
+              12e4,
+              this.bulkDeleteHeaders()
+            );
+            break;
+          } catch (e) {
+            if (this.isBulkDeleteBlocked(e) && !waitedForWindow && this.dirtyDeleted.has(p)) {
+              waitedForWindow = true;
+              new import_obsidian.Notice("\u670D\u52A1\u7AEF\u6279\u91CF\u5220\u9664\u4FDD\u62A4\uFF1A\u7B49\u5F85 10 \u79D2\u7A97\u53E3\u540E\u7EE7\u7EED\u5220\u9664\u5269\u4F59\u6761\u76EE\u2026", 8e3);
+              await sleep(10500);
+              if (token !== this.runToken) throw new Error(SUPERSEDED);
+              continue;
+            }
+            throw e;
+          }
+        }
         if (res.status === "conflict") {
           this.noteIssue("deleteRefused", p);
           this.dirtyDeleted.delete(p);
@@ -2385,6 +2771,7 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
       }
       this.progress.done++;
       this.paint();
+      if (this.progress.done % 50 === 0) await this.persist();
     }
     if (!deleteAborted) {
       await this.pushFolderDeletes(folderDeletes);
@@ -2394,10 +2781,11 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
     for (const p of Array.from(this.dirtyDeleted)) {
       if (this.isExcluded(p)) this.dirtyDeleted.delete(p);
     }
-    if (incremental) await this.persist();
+    await this.persist();
   }
   async pullChanges(forceFull = false) {
     const token = this.runToken;
+    this.pullFailed.clear();
     const since = forceFull ? 0 : this.settings.lastRev;
     const q = `/v1/manifest?vault=${encodeURIComponent(this.settings.vaultId)}&since=${since}`;
     const man = await this.getJson(q);
@@ -2441,11 +2829,10 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
     }
     await this.cleanupDeletedDirs();
     this.deferred = new Map(this.skippedEntries.map((e) => [e.path, e]));
-    if (this.stats.failed === failedBefore) {
-      this.settings.lastRev = man.rev;
-      return true;
-    }
-    return false;
+    const failedNow = this.stats.failed - failedBefore;
+    if (this.settings.lastRev === 0 && failedNow > 0) return false;
+    this.settings.lastRev = man.rev;
+    return true;
   }
   /** 小批量并发拉取；大文件列表传 1，保持串行 */
   async pullBatch(list, concurrency) {
@@ -2470,6 +2857,8 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
             return;
           }
           this.noteFailure(e.path, err);
+          this.skippedEntries.push(e);
+          this.pullFailed.add(e.path);
         }
         this.progress.done++;
         this.progress.bytesDone += (_a = e.size) != null ? _a : 0;
@@ -2502,6 +2891,10 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
         console.warn("\u4E91\u540C\u6B65\uFF1A\u5220\u9664\u7A7A\u76EE\u5F55\u5931\u8D25", p, e);
       }
     }
+  }
+  /** 是否是服务端生成的冲突副本；这类文件只做本地保留，绝不当作新笔记上传 */
+  isConflictCopyPath(path) {
+    return !!this.conflictMainPath(path);
   }
   /** 从 `note (conflict iphone 20261206-221256).md` 反推主文件路径；不是冲突副本返回空串 */
   conflictMainPath(copyPath) {
@@ -2589,7 +2982,8 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
       }
     }
     const cur = await this.mtimeOf(path);
-    return Math.abs(cur - rec.mtime) <= 1;
+    const tol = size > BIG_THRESHOLD ? 2e3 : 1;
+    return Math.abs(cur - rec.mtime) <= tol;
   }
   /** 本地内容是否和服务端下发的这一版一致：文本走归一化哈希；任何一步读不到都算“不一致”（会备份） */
   async localMatchesRemote(af, path, buf) {
@@ -2638,6 +3032,13 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
         for (const k of Array.from(this.deferred.keys())) {
           if (k === e.path || k.startsWith(e.path + "/")) this.deferred.delete(k);
         }
+        const prefix = e.path + "/";
+        this.conflicts = this.conflicts.filter(
+          (c) => {
+            var _a2;
+            return c.path !== e.path && !c.path.startsWith(prefix) && c.conflictPath !== e.path && !((_a2 = c.conflictPath) != null ? _a2 : "").startsWith(prefix);
+          }
+        );
         this.dirDeletes.add(e.path);
         delete this.folders[e.path];
         return "applied";
@@ -2649,9 +3050,12 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
     }
     if (e.deleted) {
       this.deferred.delete(e.path);
-      this.conflicts = this.conflicts.filter((c) => c.path !== e.path);
+      this.conflicts = this.conflicts.filter(
+        (c) => c.path !== e.path && c.conflictPath !== e.path
+      );
       const af2 = this.app.vault.getAbstractFileByPath(e.path);
       const rec2 = this.files[e.path];
+      if (af2 && !(af2 instanceof import_obsidian.TFile)) return this.skipEntry(e);
       let localChanged = false;
       if (af2 && rec2) {
         localChanged = !await this.localMatchesRecord(af2, e.path, rec2);
@@ -2690,8 +3094,14 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
       }
       if (af2 instanceof import_obsidian.TFile) {
         this.beginRemoteWrite(e.path);
-        await this.app.vault.trash(af2, true);
-        this.stats.del++;
+        try {
+          await this.app.vault.trash(af2, true);
+          this.stats.del++;
+        } catch (err) {
+          console.warn("[cloud-merge-sync] \u62C9\u53D6\u5220\u9664\u5931\u8D25\uFF0C\u4FDD\u7559\u5893\u7891\u91CD\u8BD5", e.path, err);
+          this.noteIssue("deleteRefused", e.path);
+          return this.skipEntry(e);
+        }
       }
       delete this.files[e.path];
       this.dirty.delete(e.path);
@@ -2829,16 +3239,29 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
     const d = await this.getJson(q);
     return (_a = d.diff) != null ? _a : "";
   }
-  async restoreVersion(path, hash) {
+  async restoreVersion(path, hash, conflictPath = "") {
     await this.post("/v1/restore", {
       vault: this.settings.vaultId,
       path,
       device: this.settings.deviceName,
       hash
     });
-    this.conflicts = this.conflicts.filter((c) => c.path !== path);
+    let copyDeleted = true;
+    if (conflictPath) {
+      copyDeleted = await this.deleteConflictCopy({
+        path,
+        conflictPath,
+        oursHash: hash,
+        theirsHash: "",
+        ts: Date.now()
+      }, false);
+    }
+    if (copyDeleted && conflictPath) {
+      this.conflicts = this.conflicts.filter((c) => c.conflictPath !== conflictPath);
+    }
     await this.persist();
-    new import_obsidian.Notice("\u5DF2\u6062\u590D\uFF0C\u6B63\u5728\u62C9\u53D6\u5230\u672C\u5730\u2026");
+    this.refreshConflictBadge();
+    new import_obsidian.Notice(copyDeleted ? "\u5DF2\u6062\u590D\uFF0C\u6B63\u5728\u62C9\u53D6\u5230\u672C\u5730\u2026" : "\u5DF2\u6062\u590D\u4E3B\u6587\u4EF6\uFF0C\u4F46\u51B2\u7A81\u526F\u672C\u5220\u9664\u5931\u8D25\uFF0C\u53EF\u5728\u51B2\u7A81\u5217\u8868\u91CC\u91CD\u8BD5", 8e3);
     await this.sync(true);
   }
   async restoreFolder(path) {
@@ -2854,6 +3277,101 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
   }
   showConflicts() {
     new ConflictListModal(this).open();
+  }
+  /**
+   * 删除一条冲突副本：先删服务端（带用户明确的批量删除确认头），再删本地。
+   * base 不对时服务端会回 conflict + 当前 hash，用新 hash 重试一次，避免先拉整份清单。
+   */
+  async deleteConflictCopy(rec, removeRecord = true) {
+    var _a, _b, _c, _d;
+    const copyPath = String((_a = rec.conflictPath) != null ? _a : "");
+    if (!copyPath) return true;
+    const af = this.app.vault.getAbstractFileByPath(copyPath);
+    if (af && !(af instanceof import_obsidian.TFile)) {
+      new import_obsidian.Notice("\u672C\u5730\u540C\u8DEF\u5F84\u662F\u76EE\u5F55\uFF0C\u4E0D\u80FD\u6309\u51B2\u7A81\u526F\u672C\u5220\u9664\uFF1B\u8BF7\u5148\u786E\u8BA4\u8FD9\u4E2A\u76EE\u5F55\u662F\u4EC0\u4E48", 8e3);
+      return false;
+    }
+    let base = (_c = (_b = this.files[copyPath]) == null ? void 0 : _b.hash) != null ? _c : "";
+    if (!base && af instanceof import_obsidian.TFile) {
+      try {
+        base = await hashForCompare(copyPath, await this.app.vault.readBinary(af));
+      } catch (e) {
+        base = "";
+      }
+    }
+    try {
+      let res = await this.post(
+        "/v1/delete",
+        { vault: this.settings.vaultId, path: copyPath, device: this.settings.deviceName, base },
+        12e4,
+        { "X-Bulk-Delete-Confirm": "1" }
+      );
+      if ((res == null ? void 0 : res.status) === "conflict" && res.hash) {
+        res = await this.post(
+          "/v1/delete",
+          { vault: this.settings.vaultId, path: copyPath, device: this.settings.deviceName, base: String(res.hash) },
+          12e4,
+          { "X-Bulk-Delete-Confirm": "1" }
+        );
+      }
+      if ((res == null ? void 0 : res.status) === "conflict") {
+        new import_obsidian.Notice("\u526F\u672C\u5728\u670D\u52A1\u7AEF\u5DF2\u7ECF\u53D8\u4E86\uFF0C\u5148\u540C\u6B65\u4E00\u6B21\u518D\u5220", 6e3);
+        return false;
+      }
+      if ((res == null ? void 0 : res.status) === "need-children") {
+        new import_obsidian.Notice("\u8FD9\u4E2A\u526F\u672C\u8DEF\u5F84\u5728\u670D\u52A1\u7AEF\u662F\u76EE\u5F55\uFF0C\u4E0D\u80FD\u6309\u6587\u4EF6\u5220\u9664", 8e3);
+        return false;
+      }
+    } catch (e) {
+      new import_obsidian.Notice("\u5220\u9664\u526F\u672C\u5931\u8D25\uFF1A" + ((_d = e == null ? void 0 : e.message) != null ? _d : e), 8e3);
+      return false;
+    }
+    let localRemoved = !af;
+    if (af instanceof import_obsidian.TFile) {
+      try {
+        this.beginRemoteWrite(copyPath);
+        await this.app.vault.trash(af, true);
+        this.stats.del++;
+        localRemoved = true;
+      } catch (e) {
+        console.warn("[cloud-merge-sync] \u51B2\u7A81\u526F\u672C\u672C\u5730\u5220\u9664\u5931\u8D25\uFF0C\u7B49\u5893\u7891\u91CD\u8BD5", copyPath, e);
+      }
+    }
+    if (localRemoved) delete this.files[copyPath];
+    this.dirty.delete(copyPath);
+    this.deferred.delete(copyPath);
+    if (removeRecord) {
+      if (!localRemoved) {
+        await this.persist();
+        this.refreshConflictBadge();
+        new import_obsidian.Notice("\u526F\u672C\u5DF2\u4ECE\u4E91\u7AEF\u5220\u9664\uFF0C\u4F46\u672C\u5730\u6587\u4EF6\u5220\u4E0D\u6389\uFF1B\u8BB0\u5F55\u4FDD\u7559\uFF0C\u7A0D\u540E\u53EF\u518D\u8BD5", 8e3);
+        return false;
+      }
+      this.conflicts = this.conflicts.filter((c) => {
+        if (c.conflictPath) return c.conflictPath !== copyPath;
+        return c.path !== rec.path;
+      });
+      await this.persist();
+      this.refreshConflictBadge();
+    }
+    return localRemoved;
+  }
+  /**
+   * “清除全部冲突记录”不能只清数组：
+   * 先归档完全重复的副本，再移除已经找不到副本文件的记录；
+   * 内容不同的副本保留记录，交给用户逐条决定。
+   */
+  async clearConflictRecords() {
+    const archived = await this.archiveConflictCopies();
+    const before = this.conflicts.length;
+    this.conflicts = this.conflicts.filter((c) => {
+      if (!c.conflictPath) return false;
+      return !!this.app.vault.getAbstractFileByPath(c.conflictPath);
+    });
+    const dropped = before - this.conflicts.length;
+    await this.persist();
+    this.refreshConflictBadge();
+    return { removed: archived.removed + dropped, kept: this.conflicts.length };
   }
   /** 把磁盘上遗留的冲突副本移进回收站，保留可恢复性，不让正文旁边越堆越多 */
   /**
@@ -2901,7 +3419,7 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
           12e4,
           this.bulkDeleteHeaders()
         );
-        if (res.status === "conflict") {
+        if (res.status === "conflict" || res.status === "need-children") {
           kept++;
           continue;
         }
@@ -2917,7 +3435,7 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
         this.beginRemoteWrite(f.path);
         await this.app.vault.trash(f, true);
       } catch (e) {
-        removed++;
+        kept++;
         continue;
       }
       delete this.files[f.path];
@@ -2937,6 +3455,9 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
   showLog() {
     new LogModal(this).open();
   }
+  showFailedFiles() {
+    new FailedPathsModal(this).open();
+  }
   async listDeleted() {
     var _a;
     const d = await this.getJson(`/v1/deleted?vault=${encodeURIComponent(this.settings.vaultId)}`);
@@ -2952,7 +3473,7 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
     }
   }
   async openConflictResolver(file) {
-    var _a;
+    var _a, _b;
     let text = "";
     try {
       text = await this.app.vault.read(file);
@@ -2965,7 +3486,8 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
       new import_obsidian.Notice("\u8FD9\u4E2A\u6587\u4EF6\u6CA1\u6709\u51B2\u7A81\u6807\u8BB0");
       return;
     }
-    new ConflictResolveModal(this, file, text, hunks).open();
+    const rec = this.conflicts.find((c) => c.path === file.path);
+    new ConflictResolveModal(this, file, text, hunks, (_b = rec == null ? void 0 : rec.conflictPath) != null ? _b : "").open();
   }
   /** 打开含冲突标记的文件时提醒一次，免得用户对着 <<<<<<< 发呆 */
   async checkOpenFileConflict(file) {
@@ -3182,49 +3704,69 @@ var ConflictListModal = class extends import_obsidian.Modal {
     el.empty();
     el.createEl("h3", { text: "\u672A\u5904\u7406\u7684\u51B2\u7A81" });
     const list = this.plugin.conflicts;
-    if (!list.length) {
-      el.createEl("p", { text: "\u6CA1\u6709\u672A\u5904\u7406\u7684\u51B2\u7A81\u3002\u540C\u6B65\u65F6\u4E24\u8FB9\u6539\u540C\u4E00\u884C\u624D\u4F1A\u4EA7\u751F\u51B2\u7A81\u3002" });
-      return;
-    }
-    el.createEl("p", {
-      text: "\u8FD9\u4E9B\u6587\u4EF6\u4E24\u8FB9\u90FD\u6539\u8FC7\u540C\u4E00\u5904\u3002\u4E3B\u6587\u4EF6\u4FDD\u7559\u670D\u52A1\u7AEF\u5E72\u51C0\u7248\uFF0C\u672C\u5730\u6539\u52A8\u5728 (conflict \u2026) \u526F\u672C\u91CC\uFF1B\u70B9\u300C\u5E76\u6392\u5BF9\u6BD4\u300D\u770B\u4E24\u4EFD\u539F\u6587\uFF0C\u518D\u51B3\u5B9A\u7528\u54EA\u4EFD\u3002"
-    });
-    const box = el.createDiv();
-    list.forEach((rec) => {
-      const row = box.createDiv();
-      row.style.display = "flex";
-      row.style.alignItems = "center";
-      row.style.gap = "8px";
-      row.style.padding = "6px 0";
-      row.style.borderBottom = "1px solid var(--background-modifier-border)";
-      const name = row.createEl("span", { text: rec.path });
-      name.style.flex = "1";
-      name.style.fontSize = "13px";
-      const when = row.createEl("span", {
-        text: new Date(rec.ts).toLocaleString()
+    if (list.length) {
+      el.createEl("p", {
+        text: "\u8FD9\u4E9B\u6587\u4EF6\u4E24\u8FB9\u90FD\u6539\u8FC7\u540C\u4E00\u5904\u3002\u4E3B\u6587\u4EF6\u4FDD\u7559\u670D\u52A1\u7AEF\u5E72\u51C0\u7248\uFF0C\u672C\u5730\u6539\u52A8\u5728 (conflict \u2026) \u526F\u672C\u91CC\uFF1B\u70B9\u300C\u5E76\u6392\u5BF9\u6BD4\u300D\u770B\u4E24\u4EFD\u539F\u6587\uFF0C\u518D\u51B3\u5B9A\u7528\u54EA\u4EFD\u3002"
       });
-      when.style.fontSize = "11px";
-      when.style.color = "var(--text-muted)";
-      const btn = row.createEl("button", { text: "\u5E76\u6392\u5BF9\u6BD4" });
-      btn.onclick = () => {
-        this.close();
-        new ConflictCompareModal(this.plugin, rec).open();
-      };
-      const af = this.plugin.app.vault.getAbstractFileByPath(rec.path);
-      if (af instanceof import_obsidian.TFile || typeof (af == null ? void 0 : af.extension) === "string") {
-        const fix = row.createEl("button", { text: "\u5C31\u5730\u89E3\u51B3" });
-        fix.onclick = () => {
+      const box = el.createDiv();
+      list.forEach((rec) => {
+        const row = box.createDiv();
+        row.style.display = "flex";
+        row.style.alignItems = "center";
+        row.style.flexWrap = "wrap";
+        row.style.gap = "8px";
+        row.style.padding = "6px 0";
+        row.style.borderBottom = "1px solid var(--background-modifier-border)";
+        const name = row.createEl("span", { text: rec.path });
+        name.style.flex = "1 1 220px";
+        name.style.fontSize = "13px";
+        name.style.wordBreak = "break-all";
+        const when = row.createEl("span", {
+          text: new Date(rec.ts).toLocaleString()
+        });
+        when.style.fontSize = "11px";
+        when.style.color = "var(--text-muted)";
+        const btn = row.createEl("button", { text: "\u5E76\u6392\u5BF9\u6BD4" });
+        btn.onclick = () => {
           this.close();
-          void this.plugin.openConflictResolver(af);
+          new ConflictCompareModal(this.plugin, rec).open();
         };
-      }
-    });
-    const clear = el.createEl("button", { text: "\u6E05\u9664\u5168\u90E8\u51B2\u7A81\u8BB0\u5F55" });
+        const af = this.plugin.app.vault.getAbstractFileByPath(rec.path);
+        if (af instanceof import_obsidian.TFile || typeof (af == null ? void 0 : af.extension) === "string") {
+          const fix = row.createEl("button", { text: "\u5C31\u5730\u89E3\u51B3" });
+          fix.onclick = () => {
+            this.close();
+            void this.plugin.openConflictResolver(af);
+          };
+        }
+        if (rec.conflictPath) {
+          const del = row.createEl("button", { text: "\u5220\u9664\u526F\u672C" });
+          del.onclick = async () => {
+            del.setText("\u5220\u9664\u4E2D\u2026");
+            const ok = await this.plugin.deleteConflictCopy(rec);
+            if (ok) {
+              this.close();
+              if (this.plugin.conflicts.length) this.plugin.showConflicts();
+            } else {
+              del.setText("\u5220\u9664\u526F\u672C");
+            }
+          };
+        }
+      });
+    } else {
+      el.createEl("p", { text: "\u6CA1\u6709\u672A\u5904\u7406\u7684\u51B2\u7A81\u8BB0\u5F55\u3002\u4E0B\u9762\u4ECD\u53EF\u6E05\u7406\u9057\u7559\u7684 (conflict \u2026) \u526F\u672C\u3002" });
+    }
+    const clear = el.createEl("button", { text: "\u6E05\u7406\u53EF\u6E05\u8BB0\u5F55\u4E0E\u91CD\u590D\u526F\u672C" });
     clear.style.marginTop = "12px";
     clear.onclick = async () => {
-      this.plugin.conflicts = [];
-      await this.plugin.persist();
+      clear.setText("\u6E05\u7406\u4E2D\u2026");
+      const r = await this.plugin.clearConflictRecords();
+      new import_obsidian.Notice(
+        `\u5DF2\u6E05\u7406 ${r.removed} \u6761\u8BB0\u5F55/\u526F\u672C\uFF1B${r.kept} \u4E2A\u5185\u5BB9\u4E0D\u540C\u7684\u526F\u672C\u4ECD\u4FDD\u7559\uFF0C\u53EF\u9010\u6761\u5220\u9664`,
+        8e3
+      );
       this.close();
+      if (this.plugin.conflicts.length) this.plugin.showConflicts();
     };
     const archive = el.createEl("button", { text: "\u6E05\u7406\u5B8C\u5168\u91CD\u590D\u7684\u51B2\u7A81\u526F\u672C" });
     archive.style.marginTop = "12px";
@@ -3300,25 +3842,24 @@ var ConflictCompareModal = class extends import_obsidian.Modal {
     };
   }
   async take(side) {
-    var _a;
+    var _a, _b;
     const hash = side === "server" ? this.rec.oursHash : this.rec.theirsHash;
     if (!hash) {
       new import_obsidian.Notice("\u6CA1\u6709\u8FD9\u4E00\u7248\u7684\u5185\u5BB9");
       return;
     }
     try {
-      await this.plugin.restoreVersion(this.rec.path, hash);
+      await this.plugin.restoreVersion(this.rec.path, hash, (_a = this.rec.conflictPath) != null ? _a : "");
       this.close();
     } catch (e) {
-      new import_obsidian.Notice("\u64CD\u4F5C\u5931\u8D25\uFF1A" + ((_a = e == null ? void 0 : e.message) != null ? _a : e), 8e3);
+      new import_obsidian.Notice("\u64CD\u4F5C\u5931\u8D25\uFF1A" + ((_b = e == null ? void 0 : e.message) != null ? _b : e), 8e3);
     }
   }
   renderSideBySide(el, serverText, myText) {
     const a = serverText.split("\n");
     const b = myText.split("\n");
-    const head = el.createDiv();
+    const head = el.createDiv({ cls: "cms-conflict-head" });
     head.style.display = "grid";
-    head.style.gridTemplateColumns = "1fr 1fr";
     head.style.gap = "8px";
     head.style.fontSize = "12px";
     head.style.fontWeight = "600";
@@ -3347,9 +3888,8 @@ var ConflictCompareModal = class extends import_obsidian.Modal {
     });
     info.style.fontSize = "12px";
     info.style.color = "var(--text-muted)";
-    const grid = el.createDiv();
+    const grid = el.createDiv({ cls: "cms-conflict-cols" });
     grid.style.display = "grid";
-    grid.style.gridTemplateColumns = "1fr 1fr";
     grid.style.gap = "0 8px";
     grid.style.fontFamily = "var(--font-monospace)";
     grid.style.fontSize = "12px";
@@ -3371,13 +3911,14 @@ var ConflictCompareModal = class extends import_obsidian.Modal {
   }
 };
 var ConflictResolveModal = class extends import_obsidian.Modal {
-  constructor(plugin, file, text, hunks) {
+  constructor(plugin, file, text, hunks, conflictPath = "") {
     super(plugin.app);
     this.plugin = plugin;
     this.file = file;
     this.text = text;
     this.hunks = hunks;
     this.choices = hunks.map(() => "both");
+    this.conflictPath = conflictPath;
   }
   onOpen() {
     var _a, _b, _c, _d;
@@ -3430,9 +3971,15 @@ var ConflictResolveModal = class extends import_obsidian.Modal {
     const bar = el.createDiv({ cls: "cms-conflict-actions" });
     const apply = bar.createEl("button", { cls: "mod-cta", text: "\u5E94\u7528" });
     apply.onclick = async () => {
-      var _a2;
+      var _a2, _b2;
       apply.setText("\u5E94\u7528\u4E2D\u2026");
       try {
+        const nowText = await this.plugin.app.vault.read(this.file);
+        if (nowText !== this.text) {
+          new import_obsidian.Notice("\u6587\u4EF6\u5728\u89E3\u51B3\u8FC7\u7A0B\u4E2D\u5DF2\u88AB\u4FEE\u6539\uFF0C\u5DF2\u4E2D\u6B62\uFF1B\u8BF7\u91CD\u65B0\u6253\u5F00\u51B2\u7A81\u89E3\u51B3", 1e4);
+          apply.setText("\u5E94\u7528");
+          return;
+        }
         const lines = this.text.split("\n");
         for (let i = this.hunks.length - 1; i >= 0; i--) {
           const h = this.hunks[i];
@@ -3441,12 +3988,26 @@ var ConflictResolveModal = class extends import_obsidian.Modal {
           lines.splice(h.start, h.end - h.start + 1, ...repl);
         }
         await this.plugin.app.vault.modify(this.file, lines.join("\n"));
-        this.plugin.conflicts = this.plugin.conflicts.filter((c) => c.path !== this.file.path);
+        const rec = this.plugin.conflicts.find((c) => c.path === this.file.path);
+        let copyDeleted = true;
+        if (rec == null ? void 0 : rec.conflictPath) {
+          copyDeleted = await this.plugin.deleteConflictCopy(rec, false);
+        }
+        if (copyDeleted) {
+          const usedCopy = (_a2 = rec == null ? void 0 : rec.conflictPath) != null ? _a2 : "";
+          this.plugin.conflicts = this.plugin.conflicts.filter((c) => {
+            if (usedCopy) return c.conflictPath !== usedCopy;
+            return c.path !== this.file.path;
+          });
+        }
         await this.plugin.persist();
-        new import_obsidian.Notice("\u51B2\u7A81\u5DF2\u89E3\u51B3\uFF0C\u8BB0\u5F97\u7B49\u4E0B\u4E00\u6B21\u540C\u6B65\u628A\u7ED3\u679C\u63A8\u4E0A\u53BB");
+        new import_obsidian.Notice(
+          copyDeleted ? "\u51B2\u7A81\u5DF2\u89E3\u51B3\uFF0C\u8BB0\u5F97\u7B49\u4E0B\u4E00\u6B21\u540C\u6B65\u628A\u7ED3\u679C\u63A8\u4E0A\u53BB" : "\u6B63\u6587\u5DF2\u4FDD\u5B58\uFF0C\u4F46\u526F\u672C\u5220\u9664\u5931\u8D25\uFF0C\u53EF\u5728\u51B2\u7A81\u5217\u8868\u91CC\u91CD\u8BD5",
+          copyDeleted ? 4e3 : 1e4
+        );
         this.close();
       } catch (e) {
-        new import_obsidian.Notice("\u5E94\u7528\u5931\u8D25\uFF1A" + ((_a2 = e == null ? void 0 : e.message) != null ? _a2 : e), 8e3);
+        new import_obsidian.Notice("\u5E94\u7528\u5931\u8D25\uFF1A" + ((_b2 = e == null ? void 0 : e.message) != null ? _b2 : e), 8e3);
         apply.setText("\u5E94\u7528");
       }
     };
@@ -3505,6 +4066,52 @@ var DeletedModal = class extends import_obsidian.Modal {
         }
       };
     });
+  }
+  onClose() {
+    this.contentEl.empty();
+  }
+};
+var FailedPathsModal = class extends import_obsidian.Modal {
+  constructor(plugin) {
+    super(plugin.app);
+    this.plugin = plugin;
+  }
+  onOpen() {
+    var _a, _b;
+    (_b = (_a = this.modalEl) == null ? void 0 : _a.addClass) == null ? void 0 : _b.call(_a, "cms-modal");
+    const el = this.contentEl;
+    el.empty();
+    el.createEl("h3", { text: "\u540C\u6B65\u5931\u8D25\u7684\u6587\u4EF6" });
+    const paths = Array.from(this.plugin.failedPaths).sort();
+    if (!paths.length) {
+      el.createEl("p", { text: "\u5F53\u524D\u6CA1\u6709\u5931\u8D25\u8BB0\u5F55\u3002\u5931\u8D25\u7684\u6587\u4EF6\u4F1A\u5728\u4E0B\u6B21\u540C\u6B65\u81EA\u52A8\u91CD\u8BD5\u3002" });
+      return;
+    }
+    el.createEl("p", {
+      text: `\u5171 ${paths.length} \u4E2A\u3002\u5931\u8D25\u7684\u6587\u4EF6\u4E0B\u4E00\u8F6E\u4F1A\u81EA\u52A8\u91CD\u8BD5\uFF1B\u5982\u679C\u4E00\u76F4\u5931\u8D25\uFF0C\u5148\u786E\u8BA4\u6587\u4EF6\u662F\u5426\u88AB\u522B\u7684\u7A0B\u5E8F\u5360\u7528\u3001\u662F\u5426\u8D85\u8FC7\u5355\u6587\u4EF6\u4E0A\u9650\u3002`
+    });
+    const pre = el.createEl("pre");
+    pre.style.whiteSpace = "pre-wrap";
+    pre.style.fontSize = "12px";
+    pre.style.maxHeight = "360px";
+    pre.style.overflow = "auto";
+    pre.setText(paths.join("\n"));
+    const btn = el.createEl("button", { text: "\u590D\u5236\u5168\u90E8\u8DEF\u5F84" });
+    btn.onclick = async () => {
+      const text = paths.join("\n");
+      try {
+        await navigator.clipboard.writeText(text);
+        new import_obsidian.Notice(`\u5DF2\u590D\u5236 ${paths.length} \u4E2A\u8DEF\u5F84`);
+      } catch (e) {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        ta.remove();
+        new import_obsidian.Notice(`\u5DF2\u590D\u5236 ${paths.length} \u4E2A\u8DEF\u5F84`);
+      }
+    };
   }
   onClose() {
     this.contentEl.empty();
@@ -3578,8 +4185,23 @@ var DeviceTokenModal = class extends import_obsidian.Modal {
         box.empty();
         const addRevoke = (row, id, name) => {
           const btn = row.createEl("button", { text: "\u89E3\u9664\u6388\u6743" });
+          let armed = false;
           btn.onclick = async () => {
             var _a3;
+            if (!armed) {
+              armed = true;
+              btn.setText("\u518D\u70B9\u4E00\u6B21\u786E\u8BA4");
+              globalThis.setTimeout(() => {
+                if (!armed) return;
+                armed = false;
+                try {
+                  btn.setText("\u89E3\u9664\u6388\u6743");
+                } catch (e) {
+                }
+              }, 5e3);
+              return;
+            }
+            armed = false;
             btn.setText("\u5904\u7406\u4E2D\u2026");
             try {
               await this.plugin.revokeToken(id, name);
@@ -3788,6 +4410,7 @@ var SyncSettingTab = class extends import_obsidian.PluginSettingTab {
       (t) => t.setValue(this.plugin.settings.vaultId).onChange(async (v) => {
         this.plugin.settings.vaultId = v.trim() || "main";
         await this.plugin.persist();
+        this.plugin.refreshConnectionSettings();
       })
     );
     new import_obsidian.Setting(containerEl).setName("\u8BBE\u5907\u540D").setDesc("\u51B2\u7A81\u526F\u672C\u4F1A\u5E26\u4E0A\u8FD9\u4E2A\u540D\u5B57\uFF0C\u65B9\u4FBF\u8BA4\u9886").addText(
@@ -3996,7 +4619,17 @@ var UpdateReadyModal = class extends import_obsidian.Modal {
       text: "\u91CD\u542F\u65B9\u6CD5\uFF1A\u5B8C\u5168\u9000\u51FA Obsidian\uFF08iPad / iPhone \u4ECE\u540E\u53F0\u5212\u6389\uFF09\uFF0C\u518D\u91CD\u65B0\u6253\u5F00\u3002"
     });
     const foot = el.createDiv({ cls: "cms-update-foot" });
-    const ok = foot.createEl("button", { text: "\u77E5\u9053\u4E86", cls: "mod-cta" });
+    const reload = foot.createEl("button", { text: "\u7ACB\u5373\u91CD\u542F", cls: "mod-cta" });
+    reload.onclick = () => {
+      var _a2, _b2;
+      try {
+        const done = (_b2 = (_a2 = this.app.commands) == null ? void 0 : _a2.executeCommandById) == null ? void 0 : _b2.call(_a2, "app:reload");
+        if (done !== true) throw new Error("reload command unavailable");
+      } catch (e) {
+        new import_obsidian.Notice("\u81EA\u52A8\u91CD\u542F\u4E0D\u53EF\u7528\uFF1A\u8BF7\u5B8C\u5168\u9000\u51FA Obsidian\uFF08iPad/iPhone \u4ECE\u540E\u53F0\u5212\u6389\uFF09\u518D\u91CD\u65B0\u6253\u5F00", 1e4);
+      }
+    };
+    const ok = foot.createEl("button", { text: "\u7A0D\u540E\u518D\u8BF4" });
     ok.onclick = () => this.close();
   }
   onClose() {
