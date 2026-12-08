@@ -34,6 +34,17 @@ var import_obsidian = require("obsidian");
 // src/changelog.ts
 var CHANGELOG = [
   {
+    version: "0.10.1",
+    date: "2026-12-08",
+    fixes: [
+      "\u540C\u8DEF\u5F84\u4ECE\u6587\u4EF6\u53D8\u6210\u76EE\u5F55\u65F6\u4E0D\u518D\u56E0\u65E7 hash \u76F8\u540C\u8BEF\u5224 noop\uFF0C\u7C7B\u578B\u51B2\u7A81\u4F1A\u8FDB\u5165\u8DF3\u8FC7/\u5F85\u5904\u7406\u800C\u4E0D\u662F\u9759\u9ED8\u5361\u4F4F",
+      "\u5927\u6587\u4EF6 mtime \u5BB9\u5DEE\u5728\u672C\u5730\u5339\u914D\u548C\u4E0A\u4F20\u540E\u7ADE\u6001\u5224\u65AD\u91CC\u7EDF\u4E00\u4E3A 2 \u79D2\uFF0C\u51CF\u5C11 iOS \u56DE\u5199\u6F02\u79FB\u5BFC\u81F4\u7684\u5047\u51B2\u7A81/\u91CD\u4F20",
+      "\u53D6\u6D88\u540C\u6B65\u540E\u7B49\u65E7\u8F6E\u771F\u6B63\u9000\u51FA\u518D\u653E\u5F00\uFF0C\u907F\u514D\u65E7\u8F6E\u672A\u7ED3\u675F\u65F6\u65B0\u4E00\u8F6E\u540C\u65F6\u5199\u7D22\u5F15",
+      "\u4ECE\u5386\u53F2\u7248\u672C\u6062\u590D\u4E0D\u518D\u8BEF\u6E05\u540C\u4E00\u6587\u4EF6\u7684\u5176\u4ED6\u51B2\u7A81\u526F\u672C\u8BB0\u5F55"
+    ],
+    items: []
+  },
+  {
     version: "0.10.0",
     date: "2026-12-08",
     fixes: [
@@ -2982,8 +2993,19 @@ ${this.settings.vaultId}`;
       }
     }
     const cur = await this.mtimeOf(path);
-    const tol = size > BIG_THRESHOLD ? 2e3 : 1;
-    return Math.abs(cur - rec.mtime) <= tol;
+    const drift = Math.abs(cur - rec.mtime);
+    if (size > BIG_THRESHOLD) {
+      if (drift <= 1) return true;
+      if (drift > 2e3) return false;
+      try {
+        const buf = await this.app.vault.readBinary(af);
+        const h = await hashForCompare(path, buf);
+        return !!h && h === rec.hash;
+      } catch (e) {
+        return false;
+      }
+    }
+    return drift <= 1;
   }
   /** 本地内容是否和服务端下发的这一版一致：文本走归一化哈希；任何一步读不到都算“不一致”（会备份） */
   async localMatchesRemote(af, path, buf) {
@@ -3109,7 +3131,7 @@ ${this.settings.vaultId}`;
     }
     const rec = this.files[e.path];
     const af = this.app.vault.getAbstractFileByPath(e.path);
-    if (rec && rec.hash === e.hash && af) return "noop";
+    if (rec && rec.hash === e.hash && af instanceof import_obsidian.TFile) return "noop";
     if (af && rec && !await this.localMatchesRecord(af, e.path, rec)) {
       this.dirty.add(e.path);
       return this.skipEntry(e);

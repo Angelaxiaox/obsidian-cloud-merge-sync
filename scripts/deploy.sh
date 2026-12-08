@@ -11,6 +11,10 @@ rm -rf dist
 mkdir -p dist
 cp main.js manifest.json styles.css dist/
 
+# 同时打一个可直接分发的 zip；GitHub Release 和服务器插件目录都用它
+VERSION=$(node -p "require('./manifest.json').version")
+(cd dist && zip -q "obsidian-cloud-merge-sync-${VERSION}.zip" main.js manifest.json styles.css)
+
 # 成品校验：版本、完整大小、tag 与 manifest 一致
 node - <<'JS'
 const fs = require("fs");

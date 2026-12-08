@@ -1,6 +1,6 @@
 {
   "name": "obsidian-cloud-merge-sync",
-  "version": "0.10.0",
+  "version": "0.10.1",
   "description": "Obsidian 同步插件：连自建的 obsync 服务端合并笔记，冲突两份都保留。",
   "private": true,
   "scripts": {

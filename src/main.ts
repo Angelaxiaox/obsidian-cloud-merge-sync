@@ -3026,10 +3026,23 @@ export default class CloudMergeSync extends Plugin {
 			}
 		}
 		const cur = await this.mtimeOf(path);
-		// 大文件在 iOS/文件提供者上回写 mtime 常差几百毫秒；这里和上传快路径用同一容差，
-		// 否则内容没变也会被判定成“本地改过”，触发冲突副本或反复标记 dirty。
-		const tol = size > BIG_THRESHOLD ? 2000 : 1;
-		return Math.abs(cur - rec.mtime) <= tol;
+		const drift = Math.abs(cur - rec.mtime);
+		if (size > BIG_THRESHOLD) {
+			// mtime 完全一致：按未改处理，避免每次全量都读大文件。
+			if (drift <= 1) return true;
+			// mtime 漂移在 2 秒内：可能是 iOS 回写，也可能是真编辑。
+			// 这时必须读一次内容哈希确认；只信 mtime 会在“内容变了但 mtime 接近”时覆盖本地稿。
+			if (drift > 2000) return false;
+			try {
+				const buf = await this.app.vault.readBinary(af);
+				const h = await hashForCompare(path, buf);
+				return !!h && h === rec.hash;
+			} catch {
+				// 读不到就按“可能改过”处理，宁可下一轮再试，不覆盖本地
+				return false;
+			}
+		}
+		return drift <= 1;
 	}
 
 	/** 本地内容是否和服务端下发的这一版一致：文本走归一化哈希；任何一步读不到都算“不一致”（会备份） */
@@ -3178,8 +3191,9 @@ export default class CloudMergeSync extends Plugin {
 
 		const rec = this.files[e.path];
 		const af = this.app.vault.getAbstractFileByPath(e.path);
-		// 本地文件被别人删了（比如排除期间手动删的）也要补回来，所以还要看文件在不在
-		if (rec && rec.hash === e.hash && af) return "noop";
+		// 本地文件被别人删了（比如排除期间手动删的）也要补回来，所以还要看文件在不在。
+		// 必须确认是 TFile：同路径变成目录时不能因为旧记录 hash 相同就 noop，否则类型冲突永远不暴露。
+		if (rec && rec.hash === e.hash && af instanceof TFile) return "noop";
 
 		if (af && rec && !(await this.localMatchesRecord(af, e.path, rec))) {
 			// 本地内容确实改过：不要覆盖，标记 dirty 让下一轮 push 合并；

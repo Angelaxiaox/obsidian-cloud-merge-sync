@@ -9,6 +9,17 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
 	{
+		version: "0.10.1",
+		date: "2026-12-08",
+		fixes: [
+			"同路径从文件变成目录时不再因旧 hash 相同误判 noop，类型冲突会进入跳过/待处理而不是静默卡住",
+			"大文件 mtime 容差在本地匹配和上传后竞态判断里统一为 2 秒，减少 iOS 回写漂移导致的假冲突/重传",
+			"取消同步后等旧轮真正退出再放开，避免旧轮未结束时新一轮同时写索引",
+			"从历史版本恢复不再误清同一文件的其他冲突副本记录",
+		],
+		items: [],
+	},
+	{
 		version: "0.10.0",
 		date: "2026-12-08",
 		fixes: [
