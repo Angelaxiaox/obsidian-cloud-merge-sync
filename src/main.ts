@@ -1878,14 +1878,30 @@ export default class CloudMergeSync extends Plugin {
 			}
 			this.noteIssue("conflict", f.path);
 			if (res.ours_hash) {
-				this.conflicts = this.conflicts.filter((c) => c.path !== f.path);
-				this.conflicts.push({
-					path: f.path,
-					oursHash: res.ours_hash,
-					theirsHash: res.theirs_hash ?? "",
-					ts: Date.now(),
-					conflictPath: res.conflict_path,
-				});
+				const cp = String(res.conflict_path ?? "");
+				const same = this.conflicts.find((c) => c.conflictPath === cp);
+				if (same) {
+					same.path = f.path;
+					same.oursHash = res.ours_hash;
+					same.theirsHash = res.theirs_hash ?? "";
+					same.ts = Date.now();
+				} else {
+					const legacy = this.conflicts.find((c) => c.path === f.path && !c.conflictPath);
+					if (legacy) {
+						legacy.conflictPath = cp;
+						legacy.oursHash = res.ours_hash;
+						legacy.theirsHash = res.theirs_hash ?? "";
+						legacy.ts = Date.now();
+					} else {
+						this.conflicts.push({
+							path: f.path,
+							oursHash: res.ours_hash,
+							theirsHash: res.theirs_hash ?? "",
+							ts: Date.now(),
+							conflictPath: cp,
+						});
+					}
+				}
 				if (this.conflicts.length > 200) this.conflicts.splice(0, this.conflicts.length - 200);
 			}
 		}
@@ -2950,13 +2966,14 @@ export default class CloudMergeSync extends Plugin {
 		if (!mainPath) return;
 		if (this.conflicts.some((c) => c.conflictPath === copyPath)) return;
 		const mainRec = this.files[mainPath];
-		const existing = this.conflicts.find((c) => c.path === mainPath);
-		if (existing) {
-			// 同一主文件又出现新副本：记录更新到最新一份，别让对比弹窗拿旧副本
-			existing.conflictPath = copyPath;
-			existing.theirsHash = copyHash;
-			existing.oursHash = mainRec?.hash ?? existing.oursHash;
-			existing.ts = Date.now();
+		// 旧记录没有 conflictPath：升级时把它补成当前副本；有 conflictPath 的不同副本
+		// 必须各留一条，否则旧副本会从 UI 消失、变成删不掉的孤儿。
+		const legacy = this.conflicts.find((c) => c.path === mainPath && !c.conflictPath);
+		if (legacy) {
+			legacy.conflictPath = copyPath;
+			legacy.theirsHash = copyHash;
+			legacy.oursHash = mainRec?.hash ?? legacy.oursHash;
+			legacy.ts = Date.now();
 			return;
 		}
 		this.conflicts.push({
@@ -3598,7 +3615,7 @@ export default class CloudMergeSync extends Plugin {
 		}
 	}
 
-	async openConflictResolver(file: TFile): Promise<void> {
+	async openConflictResolver(file: TFile, conflictPath = ""): Promise<void> {
 		let text = "";
 		try {
 			text = await this.app.vault.read(file);
@@ -3611,8 +3628,10 @@ export default class CloudMergeSync extends Plugin {
 			new Notice("这个文件没有冲突标记");
 			return;
 		}
-		const rec = this.conflicts.find((c) => c.path === file.path);
-		new ConflictResolveModal(this, file, text, hunks, rec?.conflictPath ?? "").open();
+		const rec = this.conflicts.find((c) =>
+			conflictPath ? c.conflictPath === conflictPath : c.path === file.path
+		);
+		new ConflictResolveModal(this, file, text, hunks, conflictPath || rec?.conflictPath || "").open();
 	}
 
 	/** 打开含冲突标记的文件时提醒一次，免得用户对着 <<<<<<< 发呆 */
@@ -3905,7 +3924,7 @@ class ConflictListModal extends Modal {
 					const fix = row.createEl("button", { text: "就地解决" });
 					fix.onclick = () => {
 						this.close();
-						void this.plugin.openConflictResolver(af);
+						void this.plugin.openConflictResolver(af, rec.conflictPath ?? "");
 					};
 				}
 				if (rec.conflictPath) {
@@ -4192,13 +4211,15 @@ class ConflictResolveModal extends Modal {
 					lines.splice(h.start, h.end - h.start + 1, ...repl);
 				}
 				await this.plugin.app.vault.modify(this.file, lines.join("\n"));
-				const rec = this.plugin.conflicts.find((c) => c.path === this.file.path);
+				const rec = this.plugin.conflicts.find((c) =>
+					this.conflictPath ? c.conflictPath === this.conflictPath : c.path === this.file.path
+				);
 				let copyDeleted = true;
 				if (rec?.conflictPath) {
 					copyDeleted = await this.plugin.deleteConflictCopy(rec, false);
 				}
 				if (copyDeleted) {
-					const usedCopy = rec?.conflictPath ?? "";
+					const usedCopy = this.conflictPath || rec?.conflictPath || "";
 					this.plugin.conflicts = this.plugin.conflicts.filter((c) => {
 						if (usedCopy) return c.conflictPath !== usedCopy;
 						return c.path !== this.file.path;
@@ -4323,13 +4344,17 @@ class FailedPathsModal extends Modal {
 				await navigator.clipboard.writeText(text);
 				new Notice(`已复制 ${paths.length} 个路径`);
 			} catch {
-				const ta = document.createElement("textarea");
-				ta.value = text;
-				document.body.appendChild(ta);
-				ta.select();
-				document.execCommand("copy");
-				ta.remove();
-				new Notice(`已复制 ${paths.length} 个路径`);
+				try {
+					const ta = document.createElement("textarea");
+					ta.value = text;
+					document.body.appendChild(ta);
+					ta.select();
+					document.execCommand("copy");
+					ta.remove();
+					new Notice(`已复制 ${paths.length} 个路径`);
+				} catch {
+					new Notice("复制失败，请手动选中上面的路径", 6000);
+				}
 			}
 		};
 	}

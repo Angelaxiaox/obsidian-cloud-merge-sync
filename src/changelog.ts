@@ -9,6 +9,16 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
 	{
+		version: "0.10.2",
+		date: "2026-12-08",
+		fixes: [
+			"冲突记录按 conflictPath 区分：同一主文件有多份副本时各留一条，不再互相覆盖成孤儿",
+			"就地解决按当前行传入的副本路径找记录，避免多副本时删错那一份",
+			"查看失败文件里的复制兜底加二次保护，剪贴板不可用时给出明确提示",
+		],
+		items: [],
+	},
+	{
 		version: "0.10.1",
 		date: "2026-12-08",
 		fixes: [

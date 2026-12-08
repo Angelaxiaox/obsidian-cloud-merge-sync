@@ -34,6 +34,16 @@ var import_obsidian = require("obsidian");
 // src/changelog.ts
 var CHANGELOG = [
   {
+    version: "0.10.2",
+    date: "2026-12-08",
+    fixes: [
+      "\u51B2\u7A81\u8BB0\u5F55\u6309 conflictPath \u533A\u5206\uFF1A\u540C\u4E00\u4E3B\u6587\u4EF6\u6709\u591A\u4EFD\u526F\u672C\u65F6\u5404\u7559\u4E00\u6761\uFF0C\u4E0D\u518D\u4E92\u76F8\u8986\u76D6\u6210\u5B64\u513F",
+      "\u5C31\u5730\u89E3\u51B3\u6309\u5F53\u524D\u884C\u4F20\u5165\u7684\u526F\u672C\u8DEF\u5F84\u627E\u8BB0\u5F55\uFF0C\u907F\u514D\u591A\u526F\u672C\u65F6\u5220\u9519\u90A3\u4E00\u4EFD",
+      "\u67E5\u770B\u5931\u8D25\u6587\u4EF6\u91CC\u7684\u590D\u5236\u515C\u5E95\u52A0\u4E8C\u6B21\u4FDD\u62A4\uFF0C\u526A\u8D34\u677F\u4E0D\u53EF\u7528\u65F6\u7ED9\u51FA\u660E\u786E\u63D0\u793A"
+    ],
+    items: []
+  },
+  {
     version: "0.10.1",
     date: "2026-12-08",
     fixes: [
@@ -1935,7 +1945,7 @@ ${this.settings.vaultId}`;
    * 返回 true 表示结果已应用到本地；false 表示本地在传输期间又变了。
    */
   async applyPushResult(f, res, beforeMtime, beforeSize) {
-    var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j, _k;
+    var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j, _k, _l, _m, _n;
     this.stats.push++;
     if (res.status === "moved" && res.moved_from) {
       this.stats.moved++;
@@ -1997,14 +2007,30 @@ ${this.settings.vaultId}`;
       }
       this.noteIssue("conflict", f.path);
       if (res.ours_hash) {
-        this.conflicts = this.conflicts.filter((c) => c.path !== f.path);
-        this.conflicts.push({
-          path: f.path,
-          oursHash: res.ours_hash,
-          theirsHash: (_g = res.theirs_hash) != null ? _g : "",
-          ts: Date.now(),
-          conflictPath: res.conflict_path
-        });
+        const cp = String((_g = res.conflict_path) != null ? _g : "");
+        const same = this.conflicts.find((c) => c.conflictPath === cp);
+        if (same) {
+          same.path = f.path;
+          same.oursHash = res.ours_hash;
+          same.theirsHash = (_h = res.theirs_hash) != null ? _h : "";
+          same.ts = Date.now();
+        } else {
+          const legacy = this.conflicts.find((c) => c.path === f.path && !c.conflictPath);
+          if (legacy) {
+            legacy.conflictPath = cp;
+            legacy.oursHash = res.ours_hash;
+            legacy.theirsHash = (_i = res.theirs_hash) != null ? _i : "";
+            legacy.ts = Date.now();
+          } else {
+            this.conflicts.push({
+              path: f.path,
+              oursHash: res.ours_hash,
+              theirsHash: (_j = res.theirs_hash) != null ? _j : "",
+              ts: Date.now(),
+              conflictPath: cp
+            });
+          }
+        }
         if (this.conflicts.length > 200) this.conflicts.splice(0, this.conflicts.length - 200);
       }
     }
@@ -2015,8 +2041,8 @@ ${this.settings.vaultId}`;
     const now = raced ? start : await this.currentStat(f.path);
     this.files[f.path] = {
       hash: res.hash,
-      mtime: now ? now.mtime : (_i = (_h = f.stat) == null ? void 0 : _h.mtime) != null ? _i : Date.now(),
-      size: now ? now.size : Number((_k = (_j = f.stat) == null ? void 0 : _j.size) != null ? _k : 0)
+      mtime: now ? now.mtime : (_l = (_k = f.stat) == null ? void 0 : _k.mtime) != null ? _l : Date.now(),
+      size: now ? now.size : Number((_n = (_m = f.stat) == null ? void 0 : _m.size) != null ? _n : 0)
     };
     return !raced;
   }
@@ -2924,12 +2950,12 @@ ${this.settings.vaultId}`;
     if (!mainPath) return;
     if (this.conflicts.some((c) => c.conflictPath === copyPath)) return;
     const mainRec = this.files[mainPath];
-    const existing = this.conflicts.find((c) => c.path === mainPath);
-    if (existing) {
-      existing.conflictPath = copyPath;
-      existing.theirsHash = copyHash;
-      existing.oursHash = (_a = mainRec == null ? void 0 : mainRec.hash) != null ? _a : existing.oursHash;
-      existing.ts = Date.now();
+    const legacy = this.conflicts.find((c) => c.path === mainPath && !c.conflictPath);
+    if (legacy) {
+      legacy.conflictPath = copyPath;
+      legacy.theirsHash = copyHash;
+      legacy.oursHash = (_a = mainRec == null ? void 0 : mainRec.hash) != null ? _a : legacy.oursHash;
+      legacy.ts = Date.now();
       return;
     }
     this.conflicts.push({
@@ -3494,8 +3520,8 @@ ${this.settings.vaultId}`;
       new import_obsidian.Notice("\u53D6\u6700\u8FD1\u5220\u9664\u5931\u8D25\uFF1A" + ((_a = e == null ? void 0 : e.message) != null ? _a : e), 6e3);
     }
   }
-  async openConflictResolver(file) {
-    var _a, _b;
+  async openConflictResolver(file, conflictPath = "") {
+    var _a;
     let text = "";
     try {
       text = await this.app.vault.read(file);
@@ -3508,8 +3534,10 @@ ${this.settings.vaultId}`;
       new import_obsidian.Notice("\u8FD9\u4E2A\u6587\u4EF6\u6CA1\u6709\u51B2\u7A81\u6807\u8BB0");
       return;
     }
-    const rec = this.conflicts.find((c) => c.path === file.path);
-    new ConflictResolveModal(this, file, text, hunks, (_b = rec == null ? void 0 : rec.conflictPath) != null ? _b : "").open();
+    const rec = this.conflicts.find(
+      (c) => conflictPath ? c.conflictPath === conflictPath : c.path === file.path
+    );
+    new ConflictResolveModal(this, file, text, hunks, conflictPath || (rec == null ? void 0 : rec.conflictPath) || "").open();
   }
   /** 打开含冲突标记的文件时提醒一次，免得用户对着 <<<<<<< 发呆 */
   async checkOpenFileConflict(file) {
@@ -3757,8 +3785,9 @@ var ConflictListModal = class extends import_obsidian.Modal {
         if (af instanceof import_obsidian.TFile || typeof (af == null ? void 0 : af.extension) === "string") {
           const fix = row.createEl("button", { text: "\u5C31\u5730\u89E3\u51B3" });
           fix.onclick = () => {
+            var _a2;
             this.close();
-            void this.plugin.openConflictResolver(af);
+            void this.plugin.openConflictResolver(af, (_a2 = rec.conflictPath) != null ? _a2 : "");
           };
         }
         if (rec.conflictPath) {
@@ -3993,7 +4022,7 @@ var ConflictResolveModal = class extends import_obsidian.Modal {
     const bar = el.createDiv({ cls: "cms-conflict-actions" });
     const apply = bar.createEl("button", { cls: "mod-cta", text: "\u5E94\u7528" });
     apply.onclick = async () => {
-      var _a2, _b2;
+      var _a2;
       apply.setText("\u5E94\u7528\u4E2D\u2026");
       try {
         const nowText = await this.plugin.app.vault.read(this.file);
@@ -4010,13 +4039,15 @@ var ConflictResolveModal = class extends import_obsidian.Modal {
           lines.splice(h.start, h.end - h.start + 1, ...repl);
         }
         await this.plugin.app.vault.modify(this.file, lines.join("\n"));
-        const rec = this.plugin.conflicts.find((c) => c.path === this.file.path);
+        const rec = this.plugin.conflicts.find(
+          (c) => this.conflictPath ? c.conflictPath === this.conflictPath : c.path === this.file.path
+        );
         let copyDeleted = true;
         if (rec == null ? void 0 : rec.conflictPath) {
           copyDeleted = await this.plugin.deleteConflictCopy(rec, false);
         }
         if (copyDeleted) {
-          const usedCopy = (_a2 = rec == null ? void 0 : rec.conflictPath) != null ? _a2 : "";
+          const usedCopy = this.conflictPath || (rec == null ? void 0 : rec.conflictPath) || "";
           this.plugin.conflicts = this.plugin.conflicts.filter((c) => {
             if (usedCopy) return c.conflictPath !== usedCopy;
             return c.path !== this.file.path;
@@ -4029,7 +4060,7 @@ var ConflictResolveModal = class extends import_obsidian.Modal {
         );
         this.close();
       } catch (e) {
-        new import_obsidian.Notice("\u5E94\u7528\u5931\u8D25\uFF1A" + ((_b2 = e == null ? void 0 : e.message) != null ? _b2 : e), 8e3);
+        new import_obsidian.Notice("\u5E94\u7528\u5931\u8D25\uFF1A" + ((_a2 = e == null ? void 0 : e.message) != null ? _a2 : e), 8e3);
         apply.setText("\u5E94\u7528");
       }
     };
@@ -4125,13 +4156,17 @@ var FailedPathsModal = class extends import_obsidian.Modal {
         await navigator.clipboard.writeText(text);
         new import_obsidian.Notice(`\u5DF2\u590D\u5236 ${paths.length} \u4E2A\u8DEF\u5F84`);
       } catch (e) {
-        const ta = document.createElement("textarea");
-        ta.value = text;
-        document.body.appendChild(ta);
-        ta.select();
-        document.execCommand("copy");
-        ta.remove();
-        new import_obsidian.Notice(`\u5DF2\u590D\u5236 ${paths.length} \u4E2A\u8DEF\u5F84`);
+        try {
+          const ta = document.createElement("textarea");
+          ta.value = text;
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand("copy");
+          ta.remove();
+          new import_obsidian.Notice(`\u5DF2\u590D\u5236 ${paths.length} \u4E2A\u8DEF\u5F84`);
+        } catch (e2) {
+          new import_obsidian.Notice("\u590D\u5236\u5931\u8D25\uFF0C\u8BF7\u624B\u52A8\u9009\u4E2D\u4E0A\u9762\u7684\u8DEF\u5F84", 6e3);
+        }
       }
     };
   }
