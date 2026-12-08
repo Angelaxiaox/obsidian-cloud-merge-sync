@@ -560,6 +560,14 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
     this.folderNeedChildrenNotified = /* @__PURE__ */ new Set();
     /** 正在把远端内容写回本地时，忽略自己触发的事件 */
     this.suppressEventsUntil = 0;
+    /** 按路径的写盘抑制：大文件写盘可能超过全局窗口，不能让它变成“用户编辑” */
+    this.remoteWriteUntil = /* @__PURE__ */ new Map();
+    /** 本轮因本地脏/读不到而跳过的 manifest 项；下一轮只重放这些，不再重放整段 */
+    this.deferred = /* @__PURE__ */ new Map();
+    this.skippedEntries = [];
+    /** 本轮问题计数：冲突/备份/拒绝删除/超限，结束时合并成一条提示 */
+    this.runIssues = { conflict: 0, backup: 0, deleteRefused: 0, oversize: 0, sample: [] };
+    this.persistTimer = null;
     this.conflictNoticeAt = {};
     this.watchStopped = true;
     this.watchGen = 0;
@@ -587,7 +595,7 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
     this.persistChain = Promise.resolve();
   }
   async onload() {
-    var _a, _b, _c, _d, _e, _f;
+    var _a, _b, _c, _d, _e, _f, _g;
     const data = (_a = await this.loadData()) != null ? _a : {};
     this.settings = { ...DEFAULTS, ...(_b = data.settings) != null ? _b : {} };
     if (!this.settings.deviceId) {
@@ -598,6 +606,11 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
     this.conflicts = (_d = data.conflicts) != null ? _d : [];
     this.logs = (_e = data.logs) != null ? _e : [];
     this.folders = (_f = data.folders) != null ? _f : {};
+    this.dirtyDeleted = new Set((_g = data.dirtyDeleted) != null ? _g : []);
+    this.renames = Array.isArray(data.renames) ? data.renames : [];
+    this.deferred = new Map(
+      (Array.isArray(data.pendingPull) ? data.pendingPull : []).map((e) => [e.path, e])
+    );
     void this.readDiskVersion();
     this.statusEl = this.addStatusBarItem();
     this.setStatus(this.settings.paused ? "\u4E91\u540C\u6B65 \xB7 \u5DF2\u6682\u505C" : "\u4E91\u540C\u6B65 \xB7 \u5F85\u547D");
@@ -741,6 +754,10 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
       globalThis.clearTimeout(this.pendingSyncTimer);
       this.pendingSyncTimer = null;
     }
+    if (this.persistTimer !== null) {
+      globalThis.clearTimeout(this.persistTimer);
+      this.persistTimer = null;
+    }
     try {
       (_b = (_a = this.progressNotice) == null ? void 0 : _a.hide) == null ? void 0 : _b.call(_a);
     } catch (e) {
@@ -775,38 +792,62 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
       else if (f instanceof import_obsidian.TFile || typeof (f == null ? void 0 : f.extension) === "string") this.noteRename(String((_b = f == null ? void 0 : f.path) != null ? _b : ""), oldPath);
     });
   }
-  isSelfEvent() {
-    return Date.now() < this.suppressEventsUntil;
+  isSelfEvent(path) {
+    if (Date.now() < this.suppressEventsUntil) return true;
+    if (!path) return false;
+    const until = this.remoteWriteUntil.get(path);
+    if (!until) return false;
+    if (Date.now() < until) return true;
+    this.remoteWriteUntil.delete(path);
+    return false;
   }
-  /** 远端写盘会触发 modify/create，别把它当成用户编辑 */
-  beginRemoteWrite() {
+  /** 远端写盘会触发 modify/create，别把它当成用户编辑；path 精确到文件，避免大文件写盘超时后自激 */
+  beginRemoteWrite(path) {
     this.suppressEventsUntil = Date.now() + 1500;
+    if (path) this.remoteWriteUntil.set(path, Date.now() + 5e3);
+    if (this.remoteWriteUntil.size > 512) {
+      const now = Date.now();
+      for (const [p, t] of this.remoteWriteUntil) {
+        if (t <= now) this.remoteWriteUntil.delete(p);
+      }
+    }
   }
   noteChange(path) {
-    if (this.isSelfEvent() || this.isExcluded(path)) return;
+    if (this.isSelfEvent(path) || this.isExcluded(path)) return;
+    let cancelled = this.dirtyDeleted.delete(path);
+    let i = path.indexOf("/");
+    while (i > 0) {
+      if (this.dirtyDeleted.delete(path.slice(0, i))) cancelled = true;
+      i = path.indexOf("/", i + 1);
+    }
     this.dirty.add(path);
     this.scheduleEditSync();
+    if (cancelled) this.schedulePersist();
   }
   noteDeleted(path) {
-    if (this.isSelfEvent() || this.isExcluded(path)) return;
+    if (this.isSelfEvent(path) || this.isExcluded(path)) return;
     this.dirtyDeleted.add(path);
     this.dirty.delete(path);
     this.scheduleEditSync();
+    this.schedulePersist();
   }
   noteRename(to, from) {
-    if (this.isSelfEvent() || !to || !from) return;
+    if (this.isSelfEvent(to) || this.isSelfEvent(from) || !to || !from) return;
     if (this.isExcluded(to) || this.isExcluded(from)) return;
     this.renames.push({ from, to });
     this.dirty.add(to);
     this.dirtyDeleted.add(from);
     this.scheduleEditSync();
+    this.schedulePersist();
   }
   /** 目录改名：复用 /v1/rename，服务端会递归迁移子路径和历史；文件/目录前缀的记录由 pushRenames 搬 */
   noteFolderRename(to, from) {
-    if (this.isSelfEvent() || !to || !from) return;
+    if (this.isSelfEvent(to) || this.isSelfEvent(from) || !to || !from) return;
     if (this.isExcluded(to) || this.isExcluded(from)) return;
     this.renames.push({ from, to });
+    this.dirtyDeleted.add(from);
     this.scheduleEditSync();
+    this.schedulePersist();
   }
   scheduleEditSync() {
     if (!this.settings.syncOnEdit || !this.settings.serverUrl) return;
@@ -886,7 +927,7 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
         continue;
       }
       if (!alive()) return;
-      await sleep(changed ? 800 : 1200);
+      await sleep(changed ? this.failCount > 0 ? 15e3 : 3e3 : 1200);
     }
   }
   /* --------------------------- 请求 --------------------------- */
@@ -1063,7 +1104,7 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
     }
   }
   async sync(manual, incremental = false) {
-    var _a;
+    var _a, _b, _c;
     if (this.settings.paused && !manual) return;
     if (this.syncing) {
       this.pendingSync = true;
@@ -1080,8 +1121,14 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
     this.clearRetry();
     const token = ++this.runToken;
     this.stats = { push: 0, pull: 0, del: 0, conflict: 0, moved: 0, dirs: 0, failed: 0, skipped: 0, kept: 0 };
+    this.runIssues = { conflict: 0, backup: 0, deleteRefused: 0, oversize: 0, sample: [] };
     this.progress = { phase: "", done: 0, total: 0, bytesDone: 0, bytesTotal: 0 };
     this.setStatus("\u4E91\u540C\u6B65 \xB7 \u540C\u6B65\u4E2D\u2026");
+    try {
+      (_b = (_a = this.progressNotice) == null ? void 0 : _a.hide) == null ? void 0 : _b.call(_a);
+    } catch (e) {
+    }
+    this.progressNotice = null;
     const notice = manual ? new import_obsidian.Notice("\u4E91\u540C\u6B65\u4E2D\u2026", 0) : null;
     this.progressNotice = manual ? notice : null;
     let ok = false;
@@ -1110,18 +1157,20 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
       this.failCount = 0;
       ok = true;
       const s = this.stats;
+      const issues = this.issueSummary();
       let msg = `\u4E0A\u4F20 ${s.push}\uFF5C\u4E0B\u8F7D ${s.pull}\uFF5C\u5220\u9664 ${s.del}` + (s.dirs ? `\uFF5C\u76EE\u5F55 ${s.dirs}` : "") + (s.conflict ? `\uFF5C\u51B2\u7A81 ${s.conflict}` : "") + (s.moved ? `\uFF5C\u91CD\u547D\u540D ${s.moved}` : "") + (s.skipped ? `\uFF5C\u8DF3\u8FC7 ${s.skipped}` : "") + (s.kept ? `\uFF5C\u4FDD\u7559\u672C\u5730 ${s.kept}` : "") + (s.failed ? `\uFF5C\u5931\u8D25 ${s.failed}` : "");
+      if (issues) msg += `\uFF5C${issues}`;
       this.recordLog(s.failed === 0, msg);
       this.progress = { phase: "", done: 0, total: 0, bytesDone: 0, bytesTotal: 0 };
       this.setStatus(
         s.failed ? `\u4E91\u540C\u6B65 \xB7 \u90E8\u5206\u5B8C\u6210\uFF0C${s.failed} \u4E2A\u5931\u8D25` : s.conflict ? `\u4E91\u540C\u6B65 \xB7 \u51B2\u7A81 ${s.conflict}` : `\u4E91\u540C\u6B65 \xB7 ${(/* @__PURE__ */ new Date()).toLocaleTimeString().slice(0, 5)}`
       );
-      if (manual || s.conflict || s.failed || s.push + s.pull + s.del + s.dirs > 0) {
+      if (manual || s.conflict || s.failed || issues || s.push + s.pull + s.del + s.dirs > 0) {
         if (s.failed) msg += "\uFF1B\u5931\u8D25\u7684\u6587\u4EF6\u4E0B\u6B21\u540C\u6B65\u4F1A\u81EA\u52A8\u91CD\u8BD5";
-        new import_obsidian.Notice(msg, s.conflict || s.failed ? 8e3 : 4e3);
+        new import_obsidian.Notice(msg, s.conflict || s.failed || issues ? 8e3 : 4e3);
       }
     } catch (e) {
-      const msg = String((_a = e == null ? void 0 : e.message) != null ? _a : e);
+      const msg = String((_c = e == null ? void 0 : e.message) != null ? _c : e);
       if (msg === SUPERSEDED) return;
       console.error("[cloud-merge-sync]", e);
       try {
@@ -1138,10 +1187,13 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
         new import_obsidian.Notice("\u540C\u6B65\u5931\u8D25\uFF1A" + msg, 1e4);
       }
     } finally {
+      try {
+        notice == null ? void 0 : notice.hide();
+      } catch (e) {
+      }
+      if (this.progressNotice === notice) this.progressNotice = null;
       if (token === this.runToken) {
         this.syncing = false;
-        this.progressNotice = null;
-        notice == null ? void 0 : notice.hide();
         this.kickQueuedUpdate();
         if (this.pendingSync || ok && this.stats.failed === 0 && (this.dirty.size || this.dirtyDeleted.size || this.renames.length)) {
           const runManual = this.pendingManual;
@@ -1151,7 +1203,7 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
           this.pendingSyncTimer = globalThis.setTimeout(() => {
             this.pendingSyncTimer = null;
             void this.sync(runManual, !runManual);
-          }, 600);
+          }, 1500);
         }
       }
     }
@@ -1621,6 +1673,14 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
     }
     const start = await this.currentStat(f.path);
     const raced = beforeMtime !== void 0 && (!start || Math.abs(start.mtime - beforeMtime) > 1 || start.size !== beforeSize);
+    if (res.status === "deleted-remotely") {
+      if (raced) {
+        this.dirty.add(f.path);
+        return false;
+      }
+      await this.handleDeletedRemotely(f, res);
+      return true;
+    }
     if (res.conflict_path) {
       this.stats.conflict++;
       const policy = (_a = this.settings.conflictPolicy) != null ? _a : "manual";
@@ -1649,7 +1709,7 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
               conflict_path: res.conflict_path
             });
             if (remoteBuf) {
-              this.beginRemoteWrite();
+              this.beginRemoteWrite(f.path);
               await this.app.vault.modifyBinary(f, remoteBuf);
             }
             const now2 = raced ? start : await this.currentStat(f.path);
@@ -1658,16 +1718,14 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
               mtime: now2 ? now2.mtime : Date.now(),
               size: now2 ? now2.size : Number((_f = (_e = f.stat) == null ? void 0 : _e.size) != null ? _f : 0)
             };
-            new import_obsidian.Notice(
-              `\u300C${f.path}\u300D\u51B2\u7A81\u5DF2\u6309${decision === "local" ? "\u672C\u5730" : "\u670D\u52A1\u7AEF\uFF08\u5E72\u51C0\u7248\uFF09"}\u81EA\u52A8\u89E3\u51B3`
-            );
+            this.noteIssue("conflict", f.path);
             return !raced;
           } catch (e) {
             console.warn("\u4E91\u540C\u6B65\uFF1A\u81EA\u52A8\u89E3\u51B3\u51B2\u7A81\u5931\u8D25", e);
           }
         }
       }
-      new import_obsidian.Notice(`\u300C${f.path}\u300D\u4E24\u8FB9\u90FD\u6539\u4E86\uFF0C\u5DF2\u4FDD\u7559\u526F\u672C\uFF1A${res.conflict_path}`, 1e4);
+      this.noteIssue("conflict", f.path);
       if (res.ours_hash) {
         this.conflicts = this.conflicts.filter((c) => c.path !== f.path);
         this.conflicts.push({
@@ -1681,7 +1739,7 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
       }
     }
     if (res.content_b64 && !raced) {
-      this.beginRemoteWrite();
+      this.beginRemoteWrite(f.path);
       await this.app.vault.modifyBinary(f, b64ToAb(res.content_b64));
     }
     const now = raced ? start : await this.currentStat(f.path);
@@ -1691,6 +1749,41 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
       size: now ? now.size : Number((_k = (_j = f.stat) == null ? void 0 : _j.size) != null ? _k : 0)
     };
     return !raced;
+  }
+  /** 服务端返回 deleted-remotely：不复活墓碑；本地没改就删，改过就留本地副本 */
+  async handleDeletedRemotely(f, res) {
+    const rec = this.files[f.path];
+    let same = false;
+    try {
+      const buf = await this.app.vault.readBinary(f);
+      const h = await hashForCompare(f.path, buf);
+      same = !!h && (h === res.hash || !!rec && h === rec.hash);
+    } catch (e) {
+      same = false;
+    }
+    if (same) {
+      this.beginRemoteWrite(f.path);
+      try {
+        await this.app.vault.trash(f, true);
+        this.stats.del++;
+      } catch (e) {
+      }
+      delete this.files[f.path];
+      this.dirty.delete(f.path);
+      this.deferred.delete(f.path);
+      return;
+    }
+    const copy = await this.preserveLocalCopy(f.path, f);
+    if (!copy) {
+      this.noteIssue("backup", f.path);
+      this.dirty.add(f.path);
+      return;
+    }
+    this.stats.kept++;
+    this.noteIssue("backup", f.path);
+    delete this.files[f.path];
+    this.dirty.delete(f.path);
+    this.deferred.delete(f.path);
   }
   /** 只有网络/超时、鉴权失败和 5xx 才值得中断整轮；4xx 和本地写盘错误都只影响单个文件 */
   isFatal(e) {
@@ -1727,6 +1820,23 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
     this.stats.failed++;
     this.failedPaths.add(path);
     console.warn("[cloud-merge-sync] \u5355\u6587\u4EF6\u5931\u8D25:", path, e);
+  }
+  /** 逐文件的问题只计数，结束时合并成一条提示，避免一轮弹十几个窗 */
+  noteIssue(kind, path) {
+    this.runIssues[kind]++;
+    if (this.runIssues.sample.length < 3 && !this.runIssues.sample.includes(path)) {
+      this.runIssues.sample.push(path);
+    }
+  }
+  issueSummary() {
+    const r = this.runIssues;
+    const parts = [];
+    if (r.backup) parts.push(`\u5907\u4EFD ${r.backup}`);
+    if (r.deleteRefused) parts.push(`\u62D2\u7EDD\u5220\u9664 ${r.deleteRefused}`);
+    if (r.oversize) parts.push(`\u8D85\u9650 ${r.oversize}`);
+    if (!parts.length) return "";
+    const sample = r.sample.length ? `\uFF08${r.sample.slice(0, 2).join("\u3001")}${r.sample.length > 2 ? " \u7B49" : ""}\uFF09` : "";
+    return parts.join("\uFF5C") + sample;
   }
   bulkDeleteHeaders() {
     return this.settings.allowBulkDelete ? { "X-Bulk-Delete-Confirm": "1" } : {};
@@ -1852,6 +1962,10 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
           this.bulkDeleteHeaders()
         );
         delete this.folders[p];
+        this.dirtyDeleted.delete(p);
+        for (const k of Array.from(this.deferred.keys())) {
+          if (k === p || k.startsWith(p + "/")) this.deferred.delete(k);
+        }
         this.folderNeedChildrenNotified.delete(p);
         this.stats.dirs++;
       } catch (e) {
@@ -1862,6 +1976,7 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
           break;
         }
         if (Number(e == null ? void 0 : e.status) === 409 && ((_a = e == null ? void 0 : e.json) == null ? void 0 : _a.status) === "need-children") {
+          this.dirtyDeleted.delete(p);
           const info = (_b = e.json) != null ? _b : {};
           const children = Array.isArray(info.children) ? info.children.map((x) => String(x)) : [];
           const childCount = Number((_c = info.child_count) != null ? _c : children.length);
@@ -2050,9 +2165,11 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
       }
       todo.push(f);
     }
-    let deletes = (incremental ? Array.from(this.dirtyDeleted) : Object.keys(this.files).filter((p) => !seen.has(p))).filter(
-      (p) => !seen.has(p) && !this.isExcluded(p)
+    const explicitDeletes = Array.from(this.dirtyDeleted).filter(
+      (p) => !this.isExcluded(p) && !this.folders[p]
     );
+    const inferredDeletes = incremental ? [] : Object.keys(this.files).filter((p) => !seen.has(p) && !this.isExcluded(p));
+    let deletes = Array.from(/* @__PURE__ */ new Set([...explicitDeletes, ...inferredDeletes]));
     if (!incremental && this.settings.lastRev > 0 && deletes.length && deletes.length <= 100) {
       const moved = await this.detectExternalMoves(all, deletes);
       if (moved.deletes.size) {
@@ -2064,12 +2181,39 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
     if (deletes.length) {
       const gone = [];
       for (const p of deletes) {
-        if (await this.pathExists(p)) {
-          seen.add(p);
-          rescued.push(p);
-        } else {
+        if (!await this.pathExists(p)) {
           gone.push(p);
+          continue;
         }
+        const rec = this.files[p];
+        const explicit = this.dirtyDeleted.has(p);
+        let same = false;
+        if (explicit && rec) {
+          const af = this.app.vault.getAbstractFileByPath(p);
+          if (af instanceof import_obsidian.TFile) {
+            try {
+              same = await this.localMatchesRecord(af, p, rec);
+            } catch (e) {
+              same = false;
+            }
+          }
+        }
+        if (explicit && rec && same) {
+          gone.push(p);
+          continue;
+        }
+        if (explicit && rec && !same) {
+          this.dirtyDeleted.delete(p);
+          this.stats.kept++;
+          continue;
+        }
+        if (explicit && !rec) {
+          this.dirtyDeleted.delete(p);
+          this.stats.kept++;
+          continue;
+        }
+        seen.add(p);
+        rescued.push(p);
       }
       deletes = gone;
     }
@@ -2077,8 +2221,22 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
     if (folderDeletes.length) {
       const goneFolders = [];
       for (const p of folderDeletes) {
-        if (await this.pathExists(p)) rescued.push(p);
-        else goneFolders.push(p);
+        if (!await this.pathExists(p)) {
+          goneFolders.push(p);
+          continue;
+        }
+        const af = this.app.vault.getAbstractFileByPath(p);
+        const empty = af && Array.isArray(af.children) ? af.children.length === 0 : false;
+        if (this.dirtyDeleted.has(p) && empty) {
+          try {
+            this.beginRemoteWrite(p);
+            await this.app.vault.adapter.rmdir(p, false);
+          } catch (e) {
+          }
+          goneFolders.push(p);
+          continue;
+        }
+        rescued.push(p);
       }
       folderDeletes = goneFolders;
     }
@@ -2086,7 +2244,12 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
       this.stats.kept += rescued.length;
       console.warn(`[cloud-merge-sync] \u7D22\u5F15\u6CA1\u52A0\u8F7D\u5168\uFF0C\u5DF2\u8DF3\u8FC7 ${rescued.length} \u4E2A\u5220\u9664`, rescued.slice(0, 5));
     }
-    this.assertDeleteSafety(all.length, tree.loaded, deletes, folderDeletes);
+    this.assertDeleteSafety(
+      all.length,
+      tree.loaded,
+      deletes.filter((p) => !this.dirtyDeleted.has(p)),
+      folderDeletes.filter((p) => !this.dirtyDeleted.has(p))
+    );
     this.progress = {
       phase: "push",
       done: 0,
@@ -2111,6 +2274,7 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
       }
       if (maxBytes > 0 && size > maxBytes) {
         this.stats.skipped++;
+        this.noteIssue("oversize", f.path);
         this.dirty.delete(f.path);
         this.progress.done++;
         this.progress.bytesDone += size;
@@ -2172,6 +2336,7 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
       const rec = this.files[p];
       if (!rec) {
         this.dirtyDeleted.delete(p);
+        this.deferred.delete(p);
         this.progress.done++;
         this.paint();
         continue;
@@ -2189,11 +2354,23 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
           this.bulkDeleteHeaders()
         );
         if (res.status === "conflict") {
-          new import_obsidian.Notice(`\u300C${p}\u300D\u5728\u522B\u5904\u88AB\u4FEE\u6539\u8FC7\uFF0C\u672C\u6B21\u4E0D\u5220\u9664`, 8e3);
+          this.noteIssue("deleteRefused", p);
           this.dirtyDeleted.delete(p);
+          this.deferred.delete(p);
+          try {
+            await this.pullOne({
+              path: p,
+              hash: res.hash,
+              mtime: res.mtime,
+              deleted: false
+            });
+          } catch (e) {
+            this.noteFailure(p, e);
+          }
         } else {
           delete this.files[p];
           this.dirtyDeleted.delete(p);
+          this.deferred.delete(p);
           this.stats.del++;
         }
       } catch (e) {
@@ -2215,13 +2392,7 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
       this.paint();
     }
     for (const p of Array.from(this.dirtyDeleted)) {
-      if (seen.has(p) || this.isExcluded(p)) this.dirtyDeleted.delete(p);
-    }
-    if (this.stats.skipped > 0) {
-      new import_obsidian.Notice(
-        `\u6709 ${this.stats.skipped} \u4E2A\u6587\u4EF6\u8D85\u8FC7\u5355\u6587\u4EF6\u4E0A\u9650 ${this.settings.maxFileMB}MB\uFF0C\u5DF2\u8DF3\u8FC7\uFF1B\u53EF\u5728\u8BBE\u7F6E\u91CC\u8C03\u5927`,
-        8e3
-      );
+      if (this.isExcluded(p)) this.dirtyDeleted.delete(p);
     }
     if (incremental) await this.persist();
   }
@@ -2230,10 +2401,19 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
     const since = forceFull ? 0 : this.settings.lastRev;
     const q = `/v1/manifest?vault=${encodeURIComponent(this.settings.vaultId)}&since=${since}`;
     const man = await this.getJson(q);
-    const entries = man.entries.filter((e) => !this.isExcluded(e.path));
+    const fresh = /* @__PURE__ */ new Map();
+    for (const e of man.entries) {
+      if (!this.isExcluded(e.path)) fresh.set(e.path, e);
+    }
+    for (const [p, e] of this.deferred) {
+      if (this.isExcluded(p)) continue;
+      if (!fresh.has(p)) fresh.set(p, e);
+    }
+    const entries = Array.from(fresh.values());
     const live = entries.filter((e) => !e.deleted && !e.dir);
     const failedBefore = this.stats.failed;
     this.pullSkipped = 0;
+    this.skippedEntries = [];
     this.progress = {
       phase: "pull",
       done: 0,
@@ -2260,8 +2440,9 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
       await this.pullBatch(entries, 1);
     }
     await this.cleanupDeletedDirs();
+    this.deferred = new Map(this.skippedEntries.map((e) => [e.path, e]));
     if (this.stats.failed === failedBefore) {
-      if (this.pullSkipped === 0) this.settings.lastRev = man.rev;
+      this.settings.lastRev = man.rev;
       return true;
     }
     return false;
@@ -2313,7 +2494,7 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
         continue;
       }
       try {
-        this.beginRemoteWrite();
+        this.beginRemoteWrite(p);
         await this.app.vault.adapter.rmdir(p, false);
         this.dirDeletes.delete(p);
         this.stats.del++;
@@ -2385,6 +2566,7 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
   async backupLocalFile(path, af) {
     const target = this.backupPathFor(path);
     const vault = this.app.vault;
+    this.beginRemoteWrite(target);
     if (typeof vault.copy === "function") {
       await vault.copy(af, target);
       return target;
@@ -2420,10 +2602,42 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
       return false;
     }
   }
+  hasPendingDeleteAncestor(p) {
+    let i = p.indexOf("/");
+    while (i > 0) {
+      if (this.dirtyDeleted.has(p.slice(0, i))) return true;
+      i = p.indexOf("/", i + 1);
+    }
+    return false;
+  }
+  skipEntry(e) {
+    this.skippedEntries.push(e);
+    return "skipped";
+  }
+  /** 把本地文件复制成同目录副本，再把主路径删掉；失败返回空串，调用方必须 skip，不能继续删 */
+  async preserveLocalCopy(path, af) {
+    try {
+      this.beginRemoteWrite(path);
+      const backup = await this.backupLocalFile(path, af);
+      this.beginRemoteWrite(path);
+      await this.app.vault.trash(af, true);
+      this.stats.del++;
+      return backup;
+    } catch (e) {
+      console.warn("[cloud-merge-sync] \u4FDD\u7559\u672C\u5730\u526F\u672C\u5931\u8D25\uFF0C\u6682\u4E0D\u5904\u7406\u8FD9\u6761\u5220\u9664:", path, e);
+      return "";
+    }
+  }
   async pullOne(e) {
-    var _a, _b;
+    var _a, _b, _c;
+    if (this.dirtyDeleted.has(e.path) || this.hasPendingDeleteAncestor(e.path)) {
+      return this.skipEntry(e);
+    }
     if (e.dir) {
       if (e.deleted) {
+        for (const k of Array.from(this.deferred.keys())) {
+          if (k === e.path || k.startsWith(e.path + "/")) this.deferred.delete(k);
+        }
         this.dirDeletes.add(e.path);
         delete this.folders[e.path];
         return "applied";
@@ -2434,6 +2648,8 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
       return "applied";
     }
     if (e.deleted) {
+      this.deferred.delete(e.path);
+      this.conflicts = this.conflicts.filter((c) => c.path !== e.path);
       const af2 = this.app.vault.getAbstractFileByPath(e.path);
       const rec2 = this.files[e.path];
       let localChanged = false;
@@ -2441,23 +2657,44 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
         localChanged = !await this.localMatchesRecord(af2, e.path, rec2);
       }
       if (af2 && rec2 && localChanged) {
+        const backup = await this.preserveLocalCopy(e.path, af2);
+        if (!backup) return this.skipEntry(e);
         this.stats.kept++;
-        this.dirty.add(e.path);
-        console.warn("[cloud-merge-sync] \u4E91\u7AEF\u5DF2\u5220\u9664\u4F46\u672C\u5730\u6709\u6539\u52A8\uFF0C\u5DF2\u4FDD\u7559\u672C\u5730\u6587\u4EF6:", e.path);
-        return "skipped";
+        this.noteIssue("backup", e.path);
+        delete this.files[e.path];
+        this.dirty.delete(e.path);
+        return "applied";
       }
       if (af2 && !rec2) {
+        if (!(af2 instanceof import_obsidian.TFile)) return this.skipEntry(e);
+        let rebuilt = false;
+        if (af2 instanceof import_obsidian.TFile) {
+          try {
+            const cur = await this.mtimeOf(e.path);
+            rebuilt = cur > Number((_a = e.mtime) != null ? _a : 0) + 5e3;
+          } catch (e2) {
+            rebuilt = false;
+          }
+        }
+        if (rebuilt) {
+          this.dirty.add(e.path);
+          return "applied";
+        }
+        const backup = await this.preserveLocalCopy(e.path, af2);
+        if (!backup) return this.skipEntry(e);
         this.stats.kept++;
-        this.dirty.add(e.path);
-        console.warn("[cloud-merge-sync] \u4E91\u7AEF\u5DF2\u5220\u9664\u4F46\u672C\u5730\u6709\u540C\u540D\u6587\u4EF6\u4E14\u65E0\u540C\u6B65\u8BB0\u5F55\uFF0C\u5DF2\u4FDD\u7559\u672C\u5730\u6587\u4EF6:", e.path);
-        return "skipped";
+        this.noteIssue("backup", e.path);
+        delete this.files[e.path];
+        this.dirty.delete(e.path);
+        return "applied";
       }
-      if (af2) {
-        this.beginRemoteWrite();
+      if (af2 instanceof import_obsidian.TFile) {
+        this.beginRemoteWrite(e.path);
         await this.app.vault.trash(af2, true);
         this.stats.del++;
       }
       delete this.files[e.path];
+      this.dirty.delete(e.path);
       return "applied";
     }
     const rec = this.files[e.path];
@@ -2465,7 +2702,7 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
     if (rec && rec.hash === e.hash && af) return "noop";
     if (af && rec && !await this.localMatchesRecord(af, e.path, rec)) {
       this.dirty.add(e.path);
-      return "skipped";
+      return this.skipEntry(e);
     }
     let buf = await this.getBin(
       `/v1/blob?vault=${encodeURIComponent(this.settings.vaultId)}&hash=${e.hash}`
@@ -2486,7 +2723,7 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
     const localAf = this.app.vault.getAbstractFileByPath(e.path);
     if (localAf && rec && !await this.localMatchesRecord(localAf, e.path, rec)) {
       this.dirty.add(e.path);
-      return "skipped";
+      return this.skipEntry(e);
     }
     if (localAf && !rec) {
       if (await this.localMatchesRemote(localAf, e.path, buf)) {
@@ -2503,12 +2740,12 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
       }
       let backup = "";
       try {
-        this.beginRemoteWrite();
+        this.beginRemoteWrite(e.path);
         backup = await this.backupLocalFile(e.path, localAf);
       } catch (err) {
-        throw new Error(`\u672C\u5730\u540C\u540D\u6587\u4EF6\u5907\u4EFD\u5931\u8D25\uFF0C\u5DF2\u8DF3\u8FC7\u8986\u76D6\uFF1A${(_a = err == null ? void 0 : err.message) != null ? _a : err}`);
+        throw new Error(`\u672C\u5730\u540C\u540D\u6587\u4EF6\u5907\u4EFD\u5931\u8D25\uFF0C\u5DF2\u8DF3\u8FC7\u8986\u76D6\uFF1A${(_b = err == null ? void 0 : err.message) != null ? _b : err}`);
       }
-      new import_obsidian.Notice(`\u300C${e.path}\u300D\u672C\u5730\u5DF2\u6709\u540C\u540D\u6587\u4EF6\uFF0C\u5DF2\u5907\u4EFD\u4E3A\u300C${backup}\u300D\uFF0C\u6B63\u5728\u7528\u670D\u52A1\u7AEF\u7248\u672C\u8986\u76D6`, 1e4);
+      this.noteIssue("backup", e.path);
     }
     this.beginRemoteWrite();
     await this.writeBinary(e.path, buf);
@@ -2516,7 +2753,7 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
     this.files[e.path] = {
       hash: e.hash,
       mtime: st ? st.mtime : await this.mtimeOf(e.path),
-      size: st ? st.size : Number((_b = e.size) != null ? _b : buf.byteLength)
+      size: st ? st.size : Number((_c = e.size) != null ? _c : buf.byteLength)
     };
     this.stats.pull++;
     this.notePulledConflict(e.path, e.hash);
@@ -2544,6 +2781,7 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
   }
   async writeBinary(path, buf) {
     await this.ensureFolder(path);
+    this.beginRemoteWrite(path);
     const af = this.app.vault.getAbstractFileByPath(path);
     if (af instanceof import_obsidian.TFile) {
       await this.app.vault.modifyBinary(af, buf);
@@ -2551,13 +2789,24 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
       await this.app.vault.createBinary(path, buf);
     }
   }
+  /** 队列变化 500ms 后落盘；只用于待删/待改名这类“丢了会出错”的状态 */
+  schedulePersist() {
+    if (this.persistTimer !== null) return;
+    this.persistTimer = globalThis.setTimeout(() => {
+      this.persistTimer = null;
+      void this.persist();
+    }, 500);
+  }
   async persist() {
     const snapshot = {
       settings: this.settings,
       files: this.files,
       conflicts: this.conflicts,
       logs: this.logs,
-      folders: this.folders
+      folders: this.folders,
+      dirtyDeleted: Array.from(this.dirtyDeleted),
+      renames: this.renames,
+      pendingPull: Array.from(this.deferred.values())
     };
     const prev = this.persistChain.catch(() => void 0);
     this.persistChain = prev.then(() => this.saveData(snapshot));
@@ -2607,37 +2856,78 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
     new ConflictListModal(this).open();
   }
   /** 把磁盘上遗留的冲突副本移进回收站，保留可恢复性，不让正文旁边越堆越多 */
+  /**
+   * 只归档“内容和主文件完全相同”的冲突副本。
+   * 旧实现见到 (conflict …) 就删，内容不同的副本也会被丢；这里必须先比哈希。
+   */
   async archiveConflictCopies() {
-    var _a;
-    const re = / \(conflict [^/]+ \d{8}-\d{6}\)/;
-    const copies = this.app.vault.getFiles().filter((f) => re.test(f.name));
-    let n = 0;
+    var _a, _b, _c, _d, _e;
+    const copies = this.app.vault.getFiles().filter((f) => !!this.conflictMainPath(f.path));
+    let removed = 0;
+    let kept = 0;
     for (const f of copies) {
-      const rec = this.files[f.path];
-      try {
-        await this.app.vault.trash(f, true);
-        delete this.files[f.path];
-        n++;
-      } catch (e) {
+      const mainPath = this.conflictMainPath(f.path);
+      const main = this.app.vault.getAbstractFileByPath(mainPath);
+      if (!(main instanceof import_obsidian.TFile)) {
+        kept++;
         continue;
       }
+      if (((_b = (_a = f.stat) == null ? void 0 : _a.size) != null ? _b : 0) > BIG_THRESHOLD || ((_d = (_c = main.stat) == null ? void 0 : _c.size) != null ? _d : 0) > BIG_THRESHOLD) {
+        kept++;
+        continue;
+      }
+      let copyHash = "";
       try {
-        await this.post(
+        copyHash = await hashForCompare(f.path, await this.app.vault.readBinary(f));
+        const mainHash = await hashForCompare(mainPath, await this.app.vault.readBinary(main));
+        if (!copyHash || !mainHash || copyHash !== mainHash) {
+          kept++;
+          continue;
+        }
+      } catch (e) {
+        kept++;
+        continue;
+      }
+      const rec = this.files[f.path];
+      try {
+        const res = await this.post(
           "/v1/delete",
           {
             vault: this.settings.vaultId,
             path: f.path,
             device: this.settings.deviceName,
-            base: (_a = rec == null ? void 0 : rec.hash) != null ? _a : ""
+            base: (_e = rec == null ? void 0 : rec.hash) != null ? _e : copyHash
           },
           12e4,
           this.bulkDeleteHeaders()
         );
+        if (res.status === "conflict") {
+          kept++;
+          continue;
+        }
       } catch (e) {
+        if (this.isBulkDeleteBlocked(e)) {
+          kept += copies.length - removed - kept;
+          break;
+        }
+        kept++;
+        continue;
       }
+      try {
+        this.beginRemoteWrite(f.path);
+        await this.app.vault.trash(f, true);
+      } catch (e) {
+        removed++;
+        continue;
+      }
+      delete this.files[f.path];
+      this.dirty.delete(f.path);
+      this.deferred.delete(f.path);
+      this.conflicts = this.conflicts.filter((c) => c.conflictPath !== f.path);
+      removed++;
     }
-    if (n) await this.persist();
-    return n;
+    if (removed) await this.persist();
+    return { removed, kept };
   }
   async fetchBlob(hash) {
     return await this.getBin(
@@ -2936,7 +3226,7 @@ var ConflictListModal = class extends import_obsidian.Modal {
       await this.plugin.persist();
       this.close();
     };
-    const archive = el.createEl("button", { text: "\u5F52\u6863\u5168\u90E8\u51B2\u7A81\u526F\u672C\u5230\u56DE\u6536\u7AD9" });
+    const archive = el.createEl("button", { text: "\u6E05\u7406\u5B8C\u5168\u91CD\u590D\u7684\u51B2\u7A81\u526F\u672C" });
     archive.style.marginTop = "12px";
     archive.style.marginLeft = "8px";
     let armed = false;
@@ -2946,9 +3236,12 @@ var ConflictListModal = class extends import_obsidian.Modal {
         archive.setText("\u518D\u70B9\u4E00\u6B21\u786E\u8BA4\u5F52\u6863");
         return;
       }
-      archive.setText("\u5F52\u6863\u4E2D\u2026");
-      const n = await this.plugin.archiveConflictCopies();
-      new import_obsidian.Notice(n ? `\u5DF2\u5F52\u6863 ${n} \u4E2A\u51B2\u7A81\u526F\u672C\uFF0C\u53EF\u5728\u56DE\u6536\u7AD9\u627E\u56DE` : "\u6CA1\u6709\u627E\u5230\u51B2\u7A81\u526F\u672C", 8e3);
+      archive.setText("\u6E05\u7406\u4E2D\u2026");
+      const r = await this.plugin.archiveConflictCopies();
+      new import_obsidian.Notice(
+        r.removed || r.kept ? `\u5DF2\u6E05\u7406 ${r.removed} \u4E2A\u5B8C\u5168\u91CD\u590D\u7684\u51B2\u7A81\u526F\u672C\uFF1B${r.kept} \u4E2A\u5185\u5BB9\u4E0D\u540C\u6216\u4E3B\u6587\u4EF6\u7F3A\u5931\uFF0C\u5DF2\u4FDD\u7559` : "\u6CA1\u6709\u627E\u5230\u51B2\u7A81\u526F\u672C",
+        8e3
+      );
       this.close();
     };
   }
