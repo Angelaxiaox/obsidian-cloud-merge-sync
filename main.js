@@ -34,6 +34,15 @@ var import_obsidian = require("obsidian");
 // src/changelog.ts
 var CHANGELOG = [
   {
+    version: "0.10.3",
+    date: "2026-12-08",
+    fixes: [
+      "\u5220\u9664/\u5F52\u6863\u51B2\u7A81\u526F\u672C\u65F6\u540C\u6B65\u6E05\u6389 dirtyDeleted\uFF0C\u907F\u514D\u6B8B\u7559\u5220\u9664\u610F\u56FE\u4E0B\u4E00\u8F6E\u518D\u649E\u670D\u52A1\u7AEF",
+      "\u670D\u52A1\u7AEF\u8FD4\u56DE\u7A7A conflict_path \u65F6\u4E0D\u518D\u8BEF\u5339\u914D\u65E7\u51B2\u7A81\u8BB0\u5F55"
+    ],
+    items: []
+  },
+  {
     version: "0.10.2",
     date: "2026-12-08",
     fixes: [
@@ -2008,7 +2017,7 @@ ${this.settings.vaultId}`;
       this.noteIssue("conflict", f.path);
       if (res.ours_hash) {
         const cp = String((_g = res.conflict_path) != null ? _g : "");
-        const same = this.conflicts.find((c) => c.conflictPath === cp);
+        const same = cp ? this.conflicts.find((c) => c.conflictPath === cp) : void 0;
         if (same) {
           same.path = f.path;
           same.oursHash = res.ours_hash;
@@ -3387,6 +3396,7 @@ ${this.settings.vaultId}`;
     }
     if (localRemoved) delete this.files[copyPath];
     this.dirty.delete(copyPath);
+    this.dirtyDeleted.delete(copyPath);
     this.deferred.delete(copyPath);
     if (removeRecord) {
       if (!localRemoved) {
@@ -3488,6 +3498,7 @@ ${this.settings.vaultId}`;
       }
       delete this.files[f.path];
       this.dirty.delete(f.path);
+      this.dirtyDeleted.delete(f.path);
       this.deferred.delete(f.path);
       this.conflicts = this.conflicts.filter((c) => c.conflictPath !== f.path);
       removed++;

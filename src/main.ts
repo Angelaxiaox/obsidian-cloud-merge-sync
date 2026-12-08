@@ -1879,7 +1879,7 @@ export default class CloudMergeSync extends Plugin {
 			this.noteIssue("conflict", f.path);
 			if (res.ours_hash) {
 				const cp = String(res.conflict_path ?? "");
-				const same = this.conflicts.find((c) => c.conflictPath === cp);
+				const same = cp ? this.conflicts.find((c) => c.conflictPath === cp) : undefined;
 				if (same) {
 					same.path = f.path;
 					same.oursHash = res.ours_hash;
@@ -3472,6 +3472,7 @@ export default class CloudMergeSync extends Plugin {
 		}
 		if (localRemoved) delete this.files[copyPath];
 		this.dirty.delete(copyPath);
+		this.dirtyDeleted.delete(copyPath);
 		this.deferred.delete(copyPath);
 		if (removeRecord) {
 			if (!localRemoved) {
@@ -3579,6 +3580,7 @@ export default class CloudMergeSync extends Plugin {
 			}
 			delete this.files[f.path];
 			this.dirty.delete(f.path);
+			this.dirtyDeleted.delete(f.path);
 			this.deferred.delete(f.path);
 			this.conflicts = this.conflicts.filter((c) => c.conflictPath !== f.path);
 			removed++;

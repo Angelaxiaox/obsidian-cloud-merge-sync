@@ -9,6 +9,15 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
 	{
+		version: "0.10.3",
+		date: "2026-12-08",
+		fixes: [
+			"删除/归档冲突副本时同步清掉 dirtyDeleted，避免残留删除意图下一轮再撞服务端",
+			"服务端返回空 conflict_path 时不再误匹配旧冲突记录",
+		],
+		items: [],
+	},
+	{
 		version: "0.10.2",
 		date: "2026-12-08",
 		fixes: [
