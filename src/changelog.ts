@@ -9,6 +9,14 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
 	{
+		version: "0.10.6",
+		date: "2026-12-09",
+		items: [
+			"搜索面板切换「当前笔记 / 全部笔记」不再闪跳：结果逐条追加、列表高度固定、点标签不抢焦点",
+			"搜索面板新增「最近搜索」：自动记住最近 12 个词，点一下重搜，可单条删除或一键清空",
+		],
+	},
+	{
 		version: "0.10.5",
 		date: "2026-12-09",
 		items: [

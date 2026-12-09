@@ -34,6 +34,14 @@ var import_obsidian = require("obsidian");
 // src/changelog.ts
 var CHANGELOG = [
   {
+    version: "0.10.6",
+    date: "2026-12-09",
+    items: [
+      "\u641C\u7D22\u9762\u677F\u5207\u6362\u300C\u5F53\u524D\u7B14\u8BB0 / \u5168\u90E8\u7B14\u8BB0\u300D\u4E0D\u518D\u95EA\u8DF3\uFF1A\u7ED3\u679C\u9010\u6761\u8FFD\u52A0\u3001\u5217\u8868\u9AD8\u5EA6\u56FA\u5B9A\u3001\u70B9\u6807\u7B7E\u4E0D\u62A2\u7126\u70B9",
+      "\u641C\u7D22\u9762\u677F\u65B0\u589E\u300C\u6700\u8FD1\u641C\u7D22\u300D\uFF1A\u81EA\u52A8\u8BB0\u4F4F\u6700\u8FD1 12 \u4E2A\u8BCD\uFF0C\u70B9\u4E00\u4E0B\u91CD\u641C\uFF0C\u53EF\u5355\u6761\u5220\u9664\u6216\u4E00\u952E\u6E05\u7A7A"
+    ]
+  },
+  {
     version: "0.10.5",
     date: "2026-12-09",
     items: [
@@ -537,6 +545,7 @@ var DEFAULTS = {
   installedVersion: "",
   lastRunVersion: "",
   excluded: ".git, .obsidian, .trash, node_modules",
+  searchHistory: [],
   lastRev: 0,
   lastSync: 0,
   lastFullRescan: 0,
@@ -3816,15 +3825,17 @@ var NoteSearchModal = class extends import_obsidian.Modal {
     super(plugin.app);
     this.scope = "current";
     this.hits = [];
+    /** 已经铺到列表里的条数，渐进搜索时只往后追加 */
+    this.rendered = 0;
     this.selected = 0;
     this.truncated = false;
     this.searching = false;
     this.composing = false;
     this.seq = 0;
     this.query = "";
-    this.lastPaintedQuery = "";
     this.timer = null;
     this.paintTimer = null;
+    this.rememberTimer = null;
     this.inputEl = null;
     this.listEl = null;
     this.statusEl = null;
@@ -3859,6 +3870,7 @@ var NoteSearchModal = class extends import_obsidian.Modal {
     const scopeBar = el.createDiv({ cls: "cms-search-scope" });
     const mk = (key, label) => {
       const b = scopeBar.createEl("button", { text: label });
+      b.addEventListener("pointerdown", (e) => e.preventDefault());
       b.onclick = () => {
         if (this.scope === key) return;
         this.scope = key;
@@ -3870,7 +3882,7 @@ var NoteSearchModal = class extends import_obsidian.Modal {
     mk("vault", "\u5168\u90E8\u7B14\u8BB0");
     this.statusEl = el.createDiv({ cls: "cms-search-status" });
     this.listEl = el.createDiv({ cls: "cms-search-list" });
-    this.render();
+    this.renderAll();
     window.setTimeout(() => {
       var _a2, _b2;
       return (_b2 = (_a2 = this.inputEl) == null ? void 0 : _a2.focus) == null ? void 0 : _b2.call(_a2);
@@ -3879,8 +3891,10 @@ var NoteSearchModal = class extends import_obsidian.Modal {
   onClose() {
     if (this.timer) window.clearTimeout(this.timer);
     if (this.paintTimer) window.clearTimeout(this.paintTimer);
+    if (this.rememberTimer) window.clearTimeout(this.rememberTimer);
     this.timer = null;
     this.paintTimer = null;
+    this.rememberTimer = null;
     this.contentEl.empty();
   }
   onKey(e) {
@@ -3905,6 +3919,10 @@ var NoteSearchModal = class extends import_obsidian.Modal {
   schedule(delay) {
     var _a, _b;
     if (this.timer) window.clearTimeout(this.timer);
+    if (this.rememberTimer) {
+      window.clearTimeout(this.rememberTimer);
+      this.rememberTimer = null;
+    }
     this.query = ((_b = (_a = this.inputEl) == null ? void 0 : _a.value) != null ? _b : "").trim();
     this.timer = window.setTimeout(() => void this.search(), delay);
   }
@@ -3918,21 +3936,21 @@ var NoteSearchModal = class extends import_obsidian.Modal {
     this.seq++;
     const seq = this.seq;
     this.hits = [];
+    this.rendered = 0;
     this.selected = 0;
     this.truncated = false;
-    this.lastPaintedQuery = "";
     if (!q) {
       this.searching = false;
-      this.render();
+      this.renderAll();
       return;
     }
     this.searching = true;
-    this.render();
+    this.renderAll();
     const active = this.app.workspace.getActiveFile();
     const files = this.scope === "current" ? active && active.extension === "md" ? [active] : [] : [].concat((_c = (_b = (_a = this.app.vault).getMarkdownFiles) == null ? void 0 : _b.call(_a)) != null ? _c : []);
     if (!files.length) {
       this.searching = false;
-      this.render();
+      this.updateStatus();
       return;
     }
     files.sort((a, b) => String(a.path).localeCompare(String(b.path)));
@@ -3976,51 +3994,69 @@ var NoteSearchModal = class extends import_obsidian.Modal {
     }
     if (seq !== this.seq) return;
     this.searching = false;
-    this.render();
+    this.paintProgress();
+    this.scheduleRemember();
   }
-  schedulePaint() {
-    if (this.paintTimer) return;
-    this.paintTimer = window.setTimeout(() => {
-      this.paintTimer = null;
-      this.render();
-    }, 60);
-  }
-  paintSelection() {
-    var _a;
-    if (!this.listEl) return;
-    const rows = this.listEl.children;
-    for (let i = 0; i < rows.length; i++) {
-      const row = rows[i];
-      row.classList.toggle("is-selected", i === this.selected);
+  updateStatus() {
+    if (!this.statusEl) return;
+    if (!this.query) {
+      this.statusEl.setText("\u8F93\u5165\u5173\u952E\u8BCD\uFF0C\u8FB9\u6253\u8FB9\u641C");
+      return;
     }
-    const cur = rows[this.selected];
-    (_a = cur == null ? void 0 : cur.scrollIntoView) == null ? void 0 : _a.call(cur, { block: "nearest" });
+    if (this.scope === "current" && !this.hasCurrentNote()) {
+      this.statusEl.setText("\u5F53\u524D\u6CA1\u6709\u6253\u5F00\u7684\u7B14\u8BB0\uFF0C\u70B9\u300C\u5168\u90E8\u7B14\u8BB0\u300D\u641C\u5168\u5E93");
+      return;
+    }
+    if (this.searching) {
+      this.statusEl.setText(`\u641C\u7D22\u4E2D\u2026\u3000\u5DF2\u627E\u5230 ${this.hits.length} \u6761`);
+      return;
+    }
+    if (!this.hits.length) {
+      this.statusEl.setText(`\u6CA1\u6709\u627E\u5230\u300C${this.query}\u300D`);
+      return;
+    }
+    this.statusEl.setText(
+      `\u5171 ${this.hits.length} \u6761${this.truncated ? "\uFF08\u5DF2\u8FBE\u4E0A\u9650\uFF0C\u53EA\u663E\u793A\u524D 300 \u6761\uFF09" : ""}\u3000\u2191\u2193 \u9009\u62E9\uFF0CEnter \u8DF3\u8F6C`
+    );
   }
-  render() {
+  /** 关键词/范围变化时整表重建；空输入时显示最近搜索 */
+  renderAll() {
     for (const key of ["current", "vault"]) {
       const b = this.scopeBtns[key];
       if (b) b.classList.toggle("is-active", this.scope === key);
     }
-    if (this.statusEl) {
-      if (!this.query) this.statusEl.setText("\u8F93\u5165\u5173\u952E\u8BCD\uFF0C\u8FB9\u6253\u8FB9\u641C");
-      else if (this.scope === "current" && !this.hasCurrentNote())
-        this.statusEl.setText("\u5F53\u524D\u6CA1\u6709\u6253\u5F00\u7684\u7B14\u8BB0\uFF0C\u70B9\u300C\u5168\u90E8\u7B14\u8BB0\u300D\u641C\u5168\u5E93");
-      else if (this.searching) this.statusEl.setText(`\u641C\u7D22\u4E2D\u2026\u3000\u5DF2\u627E\u5230 ${this.hits.length} \u6761`);
-      else if (!this.hits.length) this.statusEl.setText(`\u6CA1\u6709\u627E\u5230\u300C${this.query}\u300D`);
-      else
-        this.statusEl.setText(
-          `\u5171 ${this.hits.length} \u6761${this.truncated ? "\uFF08\u5DF2\u8FBE\u4E0A\u9650\uFF0C\u53EA\u663E\u793A\u524D 300 \u6761\uFF09" : ""}\u3000\u2191\u2193 \u9009\u62E9\uFF0CEnter \u8DF3\u8F6C`
-        );
+    if (!this.query) {
+      this.updateStatus();
+      this.renderHistory();
+      return;
     }
     if (!this.listEl) return;
-    const newQuery = this.query !== this.lastPaintedQuery;
-    const prevScroll = newQuery ? 0 : this.listEl.scrollTop;
-    this.lastPaintedQuery = this.query;
     this.listEl.empty();
-    if (!this.hits.length) return;
+    this.rendered = 0;
+    this.listEl.scrollTop = 0;
+    this.appendRows();
+    this.updateStatus();
+  }
+  /** 渐进结果最多 60ms 刷一次，避免每批都重排 */
+  schedulePaint() {
+    if (this.paintTimer) return;
+    this.paintTimer = window.setTimeout(() => {
+      this.paintTimer = null;
+      this.paintProgress();
+    }, 60);
+  }
+  /** 搜索过程中只往后追加，不从头上重建，列表不会跳 */
+  paintProgress() {
+    if (!this.listEl) return;
+    this.appendRows();
+    this.updateStatus();
+  }
+  appendRows() {
+    var _a, _b;
+    if (!this.listEl || this.rendered >= this.hits.length) return;
     const frag = document.createDocumentFragment();
-    this.hits.forEach((hit, idx) => {
-      var _a, _b;
+    for (let idx = this.rendered; idx < this.hits.length; idx++) {
+      const hit = this.hits[idx];
       const row = document.createElement("div");
       row.className = "cms-search-hit" + (idx === this.selected ? " is-selected" : "");
       const meta = document.createElement("div");
@@ -4037,13 +4073,102 @@ var NoteSearchModal = class extends import_obsidian.Modal {
         this.paintSelection();
       });
       frag.appendChild(row);
-    });
+    }
+    this.rendered = this.hits.length;
     this.listEl.appendChild(frag);
-    this.listEl.scrollTop = prevScroll;
+  }
+  paintSelection() {
+    var _a;
+    if (!this.listEl) return;
+    const rows = this.listEl.children;
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
+      row.classList.toggle("is-selected", i === this.selected);
+    }
+    const cur = rows[this.selected];
+    (_a = cur == null ? void 0 : cur.scrollIntoView) == null ? void 0 : _a.call(cur, { block: "nearest" });
+  }
+  /* ---------- 最近搜索 ---------- */
+  renderHistory() {
+    var _a;
+    if (!this.listEl) return;
+    this.listEl.empty();
+    this.rendered = 0;
+    const list = (_a = this.plugin.settings.searchHistory) != null ? _a : [];
+    if (!list.length) {
+      const empty = document.createElement("div");
+      empty.className = "cms-search-empty";
+      empty.textContent = "\u8FD8\u6CA1\u6709\u641C\u7D22\u8BB0\u5F55";
+      this.listEl.appendChild(empty);
+      return;
+    }
+    const head = document.createElement("div");
+    head.className = "cms-search-history-head";
+    head.textContent = "\u6700\u8FD1\u641C\u7D22";
+    this.listEl.appendChild(head);
+    list.forEach((word) => {
+      const row = document.createElement("div");
+      row.className = "cms-search-history-item";
+      const label = document.createElement("span");
+      label.textContent = word;
+      const del = document.createElement("button");
+      del.className = "cms-search-history-del";
+      del.textContent = "\xD7";
+      del.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this.removeHistory(word);
+      });
+      row.appendChild(label);
+      row.appendChild(del);
+      row.addEventListener("click", () => {
+        var _a2, _b;
+        if (this.inputEl) this.inputEl.value = word;
+        this.query = word;
+        this.schedule(0);
+        (_b = (_a2 = this.inputEl) == null ? void 0 : _a2.focus) == null ? void 0 : _b.call(_a2);
+      });
+      this.listEl.appendChild(row);
+    });
+    const clear = document.createElement("button");
+    clear.className = "cms-search-history-clear";
+    clear.textContent = "\u6E05\u7A7A\u641C\u7D22\u8BB0\u5F55";
+    clear.addEventListener("click", () => this.clearHistory());
+    this.listEl.appendChild(clear);
+  }
+  rememberQuery(word) {
+    var _a;
+    const w = String(word != null ? word : "").trim();
+    if (!w) return;
+    const list = (_a = this.plugin.settings.searchHistory) != null ? _a : [];
+    if (list[0] === w) return;
+    this.plugin.settings.searchHistory = [w, ...list.filter((x) => x !== w)].slice(0, 12);
+    void this.plugin.persist();
+  }
+  removeHistory(word) {
+    var _a;
+    this.plugin.settings.searchHistory = ((_a = this.plugin.settings.searchHistory) != null ? _a : []).filter((x) => x !== word);
+    void this.plugin.persist();
+    this.renderHistory();
+  }
+  clearHistory() {
+    this.plugin.settings.searchHistory = [];
+    void this.plugin.persist();
+    this.renderHistory();
+  }
+  /** 停下来 0.9 秒还没改词，说明这次搜索是认真的，记进历史 */
+  scheduleRemember() {
+    if (this.rememberTimer) window.clearTimeout(this.rememberTimer);
+    const word = this.query;
+    if (!word || !this.hits.length) return;
+    this.rememberTimer = window.setTimeout(() => {
+      this.rememberTimer = null;
+      if (this.query === word) this.rememberQuery(word);
+    }, 900);
   }
   async openHit(hit) {
     var _a, _b, _c, _d;
     const line = hit.line;
+    this.rememberQuery(this.query);
     this.close();
     try {
       const leaf = this.app.workspace.getLeaf(false);
