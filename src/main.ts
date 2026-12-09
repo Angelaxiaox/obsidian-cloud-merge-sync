@@ -54,7 +54,7 @@ const DEFAULTS: SyncSettings = {
 	vaultId: "main",
 	deviceName: "device",
 	deviceId: "",
-	autoSyncMinutes: 5,
+	autoSyncMinutes: 30,
 	syncOnFocus: true,
 	syncOnEdit: true,
 	realtime: true,
@@ -411,17 +411,23 @@ export default class CloudMergeSync extends Plugin {
 		this.statusEl = this.addStatusBarItem();
 		this.setStatus(this.settings.paused ? "云同步 · 已暂停" : "云同步 · 待命");
 
-		// 有未处理冲突时，点 ribbon 先处理冲突；没有冲突才是“立即同步”。
+		// 有未处理冲突时，点 ribbon 先处理冲突；没有冲突才是“立即同步”（增量，D9）。
 		this.ribbonEl = this.addRibbonIcon("refresh-cw", "云同步：立即同步", () => {
 			if (this.conflicts.length) this.showConflicts();
-			else void this.sync(true);
+			else void this.sync(false, true, false, "manual");
 		});
 		this.refreshConflictBadge();
 
 		this.addCommand({
 			id: "cloud-merge-sync-now",
-			name: "立即同步",
-			callback: () => this.sync(true, false, false, "manual"),
+			name: "立即同步（增量）",
+			callback: () => this.sync(false, true, false, "manual"),
+		});
+
+		this.addCommand({
+			id: "cloud-merge-full-reconcile",
+			name: "全量对账（扫描整个仓库）",
+			callback: () => this.sync(true, false, false, "manual-full"),
 		});
 
 		this.addCommand({
@@ -971,10 +977,14 @@ export default class CloudMergeSync extends Plugin {
 
 	private timer: number | null = null;
 
+	/** watch 连续失败 ≥3 次降级为 5 分钟轮询；成功一轮后自动恢复实时（Phase 2） */
+	private watchFailures = 0;
+	private watchDegraded = false;
+
 	restartTimer() {
 		this.stopTimer();
 		if (this.settings.paused) return;
-		const mins = Number(this.settings.autoSyncMinutes);
+		const mins = this.watchDegraded ? 5 : Number(this.settings.autoSyncMinutes);
 		if (!mins || mins <= 0) return;
 		this.timer = globalThis.setInterval(() => {
 			// 心跳只跑增量（A8）：拉 since=lastRev + 推队列，不做全量扫描。
@@ -1014,6 +1024,20 @@ export default class CloudMergeSync extends Plugin {
 		}
 	}
 
+	/** watch 失败计数；连续 3 次失败降级为 5 分钟轮询，返回 false 表示应退出循环 */
+	private watchBackoff(): boolean {
+		this.watchFailures++;
+		if (this.watchFailures >= 3) {
+			this.watchDegraded = true;
+			this.stopWatch();
+			this.restartTimer();
+			this.setStatus("云同步 · 实时降级，每 5 分钟检查");
+			new Notice("实时同步连续失败，已降级为每 5 分钟检查；恢复后自动回到实时", 8000);
+			return false;
+		}
+		return true;
+	}
+
 	private async watchLoop(gen: number): Promise<void> {
 		const alive = () => !this.watchStopped && gen === this.watchGen;
 		while (alive()) {
@@ -1032,6 +1056,7 @@ export default class CloudMergeSync extends Plugin {
 					35000
 				);
 				if (!alive()) return;
+				if (res.status === 200) this.watchFailures = 0;
 				if (res.status === 200 && res.json?.changed) {
 					changed = true;
 					if (this.syncing) this.pendingSync = true;
@@ -1044,12 +1069,14 @@ export default class CloudMergeSync extends Plugin {
 					new Notice("同步令牌已失效（401/403），实时同步已停止；请到插件设置更新令牌", 12000);
 					return;
 				} else if (res.status >= 400) {
+					if (!this.watchBackoff()) return;
 					await sleep(10000);
 					continue;
 				}
 			} catch (e) {
-				// 网络断开/服务端重启：等 10 秒再挂，不要刷屏
+				// 网络断开/服务端重启：等 10 秒再挂，不要刷屏；连续失败降级为定时轮询
 				if (!alive()) return;
+				if (!this.watchBackoff()) return;
 				await sleep(10000);
 				continue;
 			}
@@ -1658,6 +1685,13 @@ export default class CloudMergeSync extends Plugin {
 				this.progressTextEl = null;
 				this.syncing = false;
 				this.kickQueuedUpdate();
+				// 实时降级恢复：本轮成功就回到长轮询＋正常心跳间隔（Phase 2）
+				if (ok && this.watchDegraded) {
+					this.watchDegraded = false;
+					this.watchFailures = 0;
+					this.restartTimer();
+					this.startWatch();
+				}
 				// 同步过程中又有新改动 / 又被点了一次：结束后补一轮增量，不丢。
 				// 有失败文件时不要自动重排，否则一个坏文件会变成死循环。
 				// 补跑条件只统计“可推送”的队列（D5）：冲突副本/备份/排除项不算，
@@ -1708,31 +1742,31 @@ export default class CloudMergeSync extends Plugin {
 		}
 	}
 
-	/** 返回重试等待毫秒数；0 表示不重试（配置错或已放弃） */
+	/** 返回重试等待毫秒数；0 表示不重试（配置错或已放弃）。D8：1s/2s/5s/10s/30s＋抖动 */
 	private nextRetryDelay(msg: string): number {
 		if (!this.settings.autoRetry) return 0;
 		// 批量删除保护是“等用户确认”的终止态，自动重试只会反复弹窗。
 		if (msg.includes("安全检查：")) return 0;
 		// 4xx 是配置/权限问题，重试只会一直错；429 是限流，稍后必须再来
 		const m = /HTTP (\d{3})/.exec(msg);
-		if (m && Number(m[1]) === 429) {
-			if (this.failCount >= 8) return 0;
-			this.failCount++;
-			this.clearRetry();
-			const delay = Math.min(60000, 10000 * this.failCount);
-			this.setStatus(`云同步 · 被限流，${Math.round(delay / 1000)} 秒后重试`);
-			this.retryTimer = globalThis.setTimeout(() => {
-				this.retryTimer = null;
-				void this.sync(false, this.settings.schedulerMode !== "legacy", true, "retry");
-			}, delay);
-			return delay;
-		}
-		if (m && Number(m[1]) < 500) return 0;
+		const code = m ? Number(m[1]) : 0;
+		if (code && code < 500 && code !== 429) return 0;
 		if (this.failCount >= 8) return 0;
-		const delay = Math.min(30000, 3000 * Math.pow(2, this.failCount));
+		const table = [1000, 2000, 5000, 10000, 30000];
+		let delay = table[Math.min(this.failCount, table.length - 1)];
+		if (code === 429) {
+			// 服务端给了 Retry-After 就按它来，否则至少等 10 秒
+			const ra = /retry-after[:\s]+(\d+)/i.exec(msg);
+			delay = ra ? Math.max(1000, Number(ra[1]) * 1000) : Math.max(10000, delay);
+		}
+		delay = Math.round(delay * (0.8 + Math.random() * 0.4));
 		this.failCount++;
 		this.clearRetry();
-		this.setStatus(`云同步 · ${Math.round(delay / 1000)} 秒后重试`);
+		this.setStatus(
+			code === 429
+				? `云同步 · 被限流，${Math.round(delay / 1000)} 秒后重试`
+				: `云同步 · ${Math.round(delay / 1000)} 秒后重试`
+		);
 		this.retryTimer = globalThis.setTimeout(() => {
 			this.retryTimer = null;
 			void this.sync(false, this.settings.schedulerMode !== "legacy", true, "retry");
@@ -4231,7 +4265,8 @@ export default class CloudMergeSync extends Plugin {
 		await this.persist();
 		this.refreshConflictBadge();
 		new Notice(copyDeleted ? "已恢复，正在拉取到本地…" : "已恢复主文件，但冲突副本删除失败，可在冲突列表里重试", 8000);
-		await this.sync(true);
+		// 恢复只影响这一个文件：走增量拉取，不扫全库（D9）
+		await this.sync(false, true, true, "restore");
 	}
 
 	async restoreFolder(path: string): Promise<void> {
@@ -4243,7 +4278,8 @@ export default class CloudMergeSync extends Plugin {
 		});
 		await this.persist();
 		new Notice("已恢复整目录，正在拉取到本地…");
-		await this.sync(true);
+		// 目录恢复同样走增量：服务端 rev 已前进，since 游标会把目录和子项拉下来（D9）
+		await this.sync(false, true, true, "restore");
 	}
 
 	showConflicts(): void {
@@ -6134,8 +6170,8 @@ class SyncSettingTab extends PluginSettingTab {
 			);
 
 		new Setting(containerEl)
-			.setName("自动同步间隔")
-			.setDesc("0 表示只在启动时和手动触发；iOS 上系统会挂起定时器，建议靠手动或打开 App 时同步")
+			.setName("自动检查间隔（仅增量）")
+			.setDesc("分钟。心跳只拉服务端增量＋推本地改动队列，不扫全库；整库核对由下面的「每日全量对账」负责。0 表示只在启动和手动触发")
 			.addDropdown((d) => {
 				const cur = this.plugin.settings.autoSyncMinutes;
 				// 只留常用档位：iPad 上原生下拉的每一项都占一行，档位越多弹层越高
@@ -6150,6 +6186,39 @@ class SyncSettingTab extends PluginSettingTab {
 					this.plugin.restartTimer();
 				});
 			});
+
+		new Setting(containerEl)
+			.setName("每日全量对账")
+			.setDesc("隔多久做一次整库核对（扫描本地＋服务端清单对比）。到期后在活跃时自动执行，也可随时手动「全量对账」")
+			.addDropdown((d) =>
+				d
+					.addOption("12", "每 12 小时")
+					.addOption("24", "每 24 小时")
+					.addOption("48", "每 48 小时")
+					.addOption("168", "每 7 天")
+					.setValue(String(this.plugin.settings.fullReconcileHours ?? 24))
+					.onChange(async (v) => {
+						const n = Number(v);
+						if (!Number.isFinite(n) || n <= 0) return;
+						this.plugin.settings.fullReconcileHours = n;
+						await this.plugin.persist();
+					})
+			);
+
+		new Setting(containerEl)
+			.setName("调度模式")
+			.setDesc("半主动＝心跳只跑增量（推荐，省电省流量）；旧版兼容＝回到每次定时都全库扫描的旧行为，仅用于排查问题")
+			.addDropdown((d) =>
+				d
+					.addOption("semi-active", "半主动（推荐）")
+					.addOption("legacy", "旧版兼容（定时全量）")
+					.setValue(this.plugin.settings.schedulerMode ?? "semi-active")
+					.onChange(async (v) => {
+						this.plugin.settings.schedulerMode = v === "legacy" ? "legacy" : "semi-active";
+						await this.plugin.persist();
+						this.plugin.restartTimer();
+					})
+			);
 
 		new Setting(containerEl)
 			.setName("切回窗口就同步")
@@ -6344,8 +6413,9 @@ class SyncSettingTab extends PluginSettingTab {
 
 		new Setting(containerEl)
 			.setName("手动同步")
-			.setDesc("立即执行一次：先推本地改动，再拉服务端改动")
-			.addButton((b) => b.setButtonText("立即同步").setCta().onClick(() => this.plugin.sync(true)));
+			.setDesc("立即同步＝增量（推改动队列＋拉服务端增量，秒级）；全量对账＝扫描整个仓库核对，耗时长，按需使用")
+			.addButton((b) => b.setButtonText("立即同步").setCta().onClick(() => this.plugin.sync(false, true, false, "manual")))
+			.addButton((b) => b.setButtonText("全量对账").onClick(() => this.plugin.sync(true, false, false, "manual-full")));
 
 		// 版本信息放最下面，和其他插件的习惯一致
 		const run = this.plugin.runningVersion();
