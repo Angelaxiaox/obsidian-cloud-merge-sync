@@ -314,6 +314,7 @@ export default class CloudMergeSync extends Plugin {
 	private runIssues = { conflict: 0, backup: 0, deleteRefused: 0, oversize: 0, sample: [] as string[] };
 	private persistTimer: number | null = null;
 	private conflictNoticeAt: Record<string, number> = {};
+	private conflictNoticeCount = 0;
 	private watchStopped = true;
 	private watchGen = 0;
 	private watchTimer: number | null = null;
@@ -353,7 +354,11 @@ export default class CloudMergeSync extends Plugin {
 		this.statusEl = this.addStatusBarItem();
 		this.setStatus(this.settings.paused ? "云同步 · 已暂停" : "云同步 · 待命");
 
-		this.ribbonEl = this.addRibbonIcon("refresh-cw", "云同步：立即同步", () => this.sync(true));
+		// 有未处理冲突时，点 ribbon 先处理冲突；没有冲突才是“立即同步”。
+		this.ribbonEl = this.addRibbonIcon("refresh-cw", "云同步：立即同步", () => {
+			if (this.conflicts.length) this.showConflicts();
+			else void this.sync(true);
+		});
 		this.refreshConflictBadge();
 
 		this.addCommand({
@@ -662,7 +667,8 @@ export default class CloudMergeSync extends Plugin {
 		const mins = Number(this.settings.autoSyncMinutes);
 		if (!mins || mins <= 0) return;
 		this.timer = globalThis.setInterval(() => {
-			if (!this.syncing) void this.sync(false);
+			// 定时同步成功不弹条；失败/冲突仍会提示（mustTell）
+			if (!this.syncing) void this.sync(false, false, true);
 		}, mins * 60 * 1000);
 		this.registerInterval(this.timer);
 	}
@@ -1019,6 +1025,15 @@ export default class CloudMergeSync extends Plugin {
 		const key = this.connectionKey();
 		if (!this.settings.connKey) {
 			this.settings.connKey = key;
+			// 从没有 connKey 的旧版升级上来：先做一次安全对账，
+			// 避免升级后、首次同步前换了服务器/仓库却仍沿用旧 lastRev。
+			if (this.settings.lastRev > 0) {
+				this.settings.lastRev = 0;
+				this.settings.lastFullRescan = 0;
+				this.fullRescan = true;
+				await this.persist();
+				new Notice("首次启用连接校验，已重置同步游标并全量对账一次", 8000);
+			}
 			return;
 		}
 		if (this.settings.connKey === key) return;
@@ -1180,10 +1195,21 @@ export default class CloudMergeSync extends Plugin {
 				if (s.failed) msg += "；失败的文件下次同步会自动重试";
 				new Notice(msg, mustTell ? 8000 : 4000);
 			}
-			// manual 策略下，手动同步结束直接打开冲突列表；自动同步只亮 ribbon 角标
+			// manual 策略下，手动同步结束直接打开冲突列表；自动同步发现新冲突时提示一次，
+			// 不再只亮角标让用户完全不知道发生了什么。
 			if (manual && this.settings.conflictPolicy === "manual" && this.conflicts.length > 0) {
 				this.showConflicts();
+			} else if (
+				!manual &&
+				this.settings.conflictPolicy === "manual" &&
+				this.conflicts.length > this.conflictNoticeCount
+			) {
+				new Notice(
+					`有 ${this.conflicts.length} 个未处理冲突，打开命令面板「查看未处理的冲突」处理`,
+					8000
+				);
 			}
+			this.conflictNoticeCount = this.conflicts.length;
 		} catch (e: any) {
 			const msg = String(e?.message ?? e);
 			// 这一轮已经被新一轮接管（多半是后台回来强行续传），静默退出
@@ -3057,8 +3083,11 @@ export default class CloudMergeSync extends Plugin {
 
 	/** 主文件后到/后更新时，把冲突记录里的服务端版本补齐，避免对比弹窗取不到 ours */
 	private refreshConflictOursHash(path: string, hash: string): void {
+		if (!hash) return;
 		for (const c of this.conflicts) {
-			if (c.path === path && !c.oursHash) c.oursHash = hash;
+			// 主文件后来被别的设备更新过时，oursHash 要跟着更新；
+			// 只补空值会让“整份用服务器版”退回到冲突发生时的旧稿。
+			if (c.path === path) c.oursHash = hash;
 		}
 	}
 
@@ -3578,7 +3607,10 @@ export default class CloudMergeSync extends Plugin {
 		const dropped = before - this.conflicts.length;
 		await this.persist();
 		this.refreshConflictBadge();
-		return { removed: archived.removed + dropped, kept: this.conflicts.length };
+		// kept 要报“磁盘上还剩多少副本”，不是“还剩多少条记录”：
+		// 大文件副本、没有记录的历史副本都不会进 conflicts。
+		const remaining = this.app.vault.getFiles().filter((f) => !!this.conflictMainPath(f.path)).length;
+		return { removed: archived.removed + dropped, kept: remaining };
 	}
 
 	/** 把磁盘上遗留的冲突副本移进回收站，保留可恢复性，不让正文旁边越堆越多 */
@@ -3882,7 +3914,10 @@ class HistoryModal extends Modal {
 			};
 
 			const restoreBtn = row.createEl("button", { text: "恢复" });
-			if (v.missing) {
+			if (!v.hash) {
+				restoreBtn.setText("无正文");
+				restoreBtn.disabled = true;
+			} else if (v.missing) {
 				restoreBtn.setText("已过期");
 				restoreBtn.disabled = true;
 			} else if (head && v.hash === head.hash) {
@@ -4016,7 +4051,19 @@ class ConflictListModal extends Modal {
 				}
 				if (rec.conflictPath) {
 					const del = row.createEl("button", { text: "删除副本" });
+					let delArmed = false;
 					del.onclick = async () => {
+						if (!delArmed) {
+							delArmed = true;
+							del.setText("再点一次删除");
+							globalThis.setTimeout(() => {
+								if (!delArmed) return;
+								delArmed = false;
+								del.setText("删除副本");
+							}, 5000);
+							return;
+						}
+						delArmed = false;
 						del.setText("删除中…");
 						const ok = await this.plugin.deleteConflictCopy(rec);
 						if (ok) {
@@ -4034,8 +4081,21 @@ class ConflictListModal extends Modal {
 
 		const clear = el.createEl("button", { text: "清理可清记录与重复副本" });
 		clear.style.marginTop = "12px";
+		let clearArmed = false;
 		clear.onclick = async () => {
+			if (!clearArmed) {
+				clearArmed = true;
+				clear.setText("再点一次确认清理");
+				globalThis.setTimeout(() => {
+					if (!clearArmed) return;
+					clearArmed = false;
+					clear.setText("清理可清记录与重复副本");
+				}, 5000);
+				return;
+			}
+			clearArmed = false;
 			clear.setText("清理中…");
+			clear.disabled = true;
 			const r = await this.plugin.clearConflictRecords();
 			new Notice(
 				`已清理 ${r.removed} 条记录/副本；${r.kept} 个内容不同的副本仍保留，可逐条删除`,
@@ -4057,6 +4117,7 @@ class ConflictListModal extends Modal {
 				return;
 			}
 			archive.setText("清理中…");
+			archive.disabled = true;
 			const r = await this.plugin.archiveConflictCopies();
 			new Notice(
 				r.removed || r.kept
@@ -4884,7 +4945,7 @@ class SyncSettingTab extends PluginSettingTab {
 
 		new Setting(containerEl)
 			.setName("单文件上限（MB）")
-			.setDesc("超过就跳过并提示，避免手机内存被大附件打爆；0 表示不限制")
+			.setDesc("超过就跳过并提示；手机端 ≥4MB 的文件会整份读入内存，建议不超过 30MB；0 表示不限制")
 			.addText((t) =>
 				t.setValue(String(this.plugin.settings.maxFileMB ?? 50)).onChange(async (v) => {
 					const n = Number(v);
