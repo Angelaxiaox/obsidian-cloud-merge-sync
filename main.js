@@ -19,20 +19,54 @@ var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: tru
 // src/main.ts
 var main_exports = {};
 __export(main_exports, {
+  BaselineOrphanModal: () => BaselineOrphanModal,
   ChangelogModal: () => ChangelogModal,
   ConflictCompareModal: () => ConflictCompareModal,
   ConflictListModal: () => ConflictListModal,
   ConflictResolveModal: () => ConflictResolveModal,
   DeletedModal: () => DeletedModal,
   DeviceTokenModal: () => DeviceTokenModal,
+  EMPTY_QUEUED_SYNC: () => EMPTY_QUEUED_SYNC,
+  PATH_STATUS_BATCH: () => PATH_STATUS_BATCH,
+  PATH_STATUS_ENDPOINT: () => PATH_STATUS_ENDPOINT,
+  applyBaselineDecisionState: () => applyBaselineDecisionState,
+  candidateInferredDeletes: () => candidateInferredDeletes,
+  collectBaselineOrphans: () => collectBaselineOrphans,
   default: () => CloudMergeSync,
-  parseConflictHunks: () => parseConflictHunks
+  folderDirtyAfterDelete: () => folderDirtyAfterDelete,
+  folderShouldSkipDelete: () => folderShouldSkipDelete,
+  isLightSyncTrigger: () => isLightSyncTrigger,
+  isSoftWatchError: () => isSoftWatchError,
+  isSoftWatchHttpStatus: () => isSoftWatchHttpStatus,
+  mergeInferredDeletes: () => mergeInferredDeletes,
+  nextFullBackoffMs: () => nextFullBackoffMs,
+  parseConflictHunks: () => parseConflictHunks,
+  parsePathStatusResponse: () => parsePathStatusResponse,
+  pathStatusFromManifest: () => pathStatusFromManifest,
+  queueSyncRequest: () => queueSyncRequest,
+  queuedRerunArgs: () => queuedRerunArgs,
+  shouldIgnoreNoteEvent: () => shouldIgnoreNoteEvent,
+  shouldRunFull: () => shouldRunFull
 });
 module.exports = __toCommonJS(main_exports);
 var import_obsidian = require("obsidian");
 
 // src/changelog.ts
 var CHANGELOG = [
+  {
+    version: "0.11.2",
+    date: "2026-12-09",
+    items: [],
+    fixes: [
+      "iPad \u589E\u91CF\u6E38\u6807\u5361\u4F4F\u3001\u62C9\u4E0D\u5230\u521A\u6062\u590D\u7684\u6587\u6863\uFF1AfullRescan \u4E0D\u518D\u628A watch/\u7F16\u8F91\u5E26\u8FDB\u5168\u91CF since=0",
+      "\u9759\u9ED8\u540C\u6B65\u5931\u8D25\u53EA\u66F4\u65B0\u72B6\u6001\u680F\uFF0C\u4E0D\u518D\u9891\u7E41\u5F39\u5931\u8D25\u7A97\uFF1Bnginx 499 \u548C\u8D85\u65F6\u4E0D\u7B97 watch \u6545\u969C",
+      "\u91CD\u5EFA\u57FA\u7EBF\u540E\uFF0C\u672C\u5730\u6709\u800C\u4E91\u7AEF\u6CA1\u6709\u7684\u6587\u4EF6\u4F1A\u8FDB\u5F85\u51B3\u7B56\u5217\u8868\uFF0C\u4E0D\u518D\u9759\u9ED8\u5F53\u65B0\u5EFA\u4E0A\u4F20",
+      "\u540C\u6B65\u8FDB\u884C\u4E2D\u6392\u961F\u8865\u8DD1\u4F1A\u4FDD\u7559\u9759\u9ED8\uFF0Cwatch \u8865\u8DD1\u4E0D\u518D\u53D8\u6210\u5927\u58F0\u901A\u77E5",
+      "pendingInferredDeletes \u4F1A\u5728\u672C\u8F6E\u771F\u6B63\u6D88\u8D39\uFF0C\u4E0D\u518D\u53EA\u5199\u5165\u4E0D\u5904\u7406",
+      "\u5220\u9664\u51B2\u7A81\u526F\u672C\u548C (local) \u5907\u4EFD\u4E0D\u518D\u8BB0\u6210\u5F85\u5220",
+      "\u63A8\u65AD\u5220\u9664\u548C\u76EE\u5F55\u5220\u9664\u6539\u8D70 POST /v1/path-status \u6309\u8DEF\u5F84\u6838\u5BF9\uFF1B\u65E7\u670D\u52A1\u7AEF\u81EA\u52A8\u9000\u56DE\u5B8C\u6574\u6E05\u5355"
+    ]
+  },
   {
     version: "0.11.1",
     date: "2026-12-09",
@@ -566,6 +600,285 @@ var CHANGELOG = [
   }
 ];
 
+// src/sync-logic.ts
+var EMPTY_QUEUED_SYNC = {
+  pending: false,
+  manual: false,
+  quiet: true,
+  trigger: ""
+};
+function queueSyncRequest(cur, req) {
+  if (!cur.pending) {
+    return {
+      pending: true,
+      manual: req.manual,
+      quiet: req.quiet,
+      trigger: req.trigger || (req.manual ? "manual" : "")
+    };
+  }
+  const manual = cur.manual || req.manual;
+  const quiet = cur.quiet && req.quiet;
+  let trigger = cur.trigger;
+  if (req.manual || req.trigger === "manual" || req.trigger === "manual-full") {
+    trigger = req.trigger || "manual";
+  } else if (!trigger) {
+    trigger = req.trigger;
+  }
+  return { pending: true, manual, quiet, trigger };
+}
+function queuedRerunArgs(q) {
+  const trigger = q.trigger || (q.manual ? "manual" : "edit");
+  return {
+    manual: q.manual,
+    incremental: !q.manual,
+    quiet: q.quiet,
+    trigger
+  };
+}
+function collectBaselineOrphans(localPaths, remoteLive, skip) {
+  const out = [];
+  for (const p of localPaths) {
+    if (!p || skip(p) || remoteLive.has(p)) continue;
+    out.push(p);
+  }
+  out.sort();
+  return out;
+}
+function applyBaselineDecisionState(path, decision, state) {
+  if (decision === "exclude") {
+    state.heldLocal.delete(path);
+    state.dirty.delete(path);
+    if (!state.exclude.includes(path)) state.exclude.push(path);
+    return;
+  }
+  if (decision === "upload") {
+    state.heldLocal.delete(path);
+    state.dirty.add(path);
+    return;
+  }
+  state.heldLocal.add(path);
+  state.dirty.delete(path);
+}
+function folderDirtyAfterDelete(folderDirty, path) {
+  if (!path) return Array.from(folderDirty);
+  const prefix = path + "/";
+  return Array.from(folderDirty).filter((p) => p !== path && !p.startsWith(prefix));
+}
+function shouldIgnoreNoteEvent(flags) {
+  return flags.selfEvent || flags.excluded || flags.conflictCopy || flags.localBackup;
+}
+function mergeInferredDeletes(inferred, pending, skip) {
+  const out = /* @__PURE__ */ new Set();
+  for (const p of inferred) {
+    if (p && !skip(p)) out.add(p);
+  }
+  for (const p of pending) {
+    if (p && !skip(p)) out.add(p);
+  }
+  return Array.from(out);
+}
+function candidateInferredDeletes(trackedPaths, localPathSet, skip, alreadyPending, cap) {
+  const missing = [];
+  for (const p of trackedPaths) {
+    if (!p || skip(p) || localPathSet.has(p) || alreadyPending.has(p)) continue;
+    missing.push(p);
+  }
+  if (missing.length > cap) return { candidates: [], overCap: true };
+  return { candidates: missing, overCap: false };
+}
+var SMALL_REV_GAP = 64;
+var FULL_BACKOFF_INITIAL_MS = 3e4;
+var FULL_BACKOFF_MAX_MS = 15 * 60 * 1e3;
+function isLightSyncTrigger(trigger) {
+  return trigger === "watch" || trigger === "edit" || trigger === "retry" || trigger === "restore";
+}
+function nextFullBackoffMs(streak) {
+  if (streak <= 0) return 0;
+  const ms = FULL_BACKOFF_INITIAL_MS * Math.pow(2, streak - 1);
+  return Math.min(FULL_BACKOFF_MAX_MS, ms);
+}
+function shouldRunFull(i) {
+  var _a, _b, _c, _d;
+  const trigger = i.trigger || "";
+  if (i.lastRev === 0) return { runFull: true, reason: "first-sync" };
+  if (i.manual || trigger === "manual-full") return { runFull: true, reason: "manual-full" };
+  if (trigger === "manual") return { runFull: false, reason: "manual-incremental" };
+  const heavyOk = !isLightSyncTrigger(trigger);
+  const wantFull = i.pendingFullReconcile && heavyOk || i.fullRescan && heavyOk || i.legacy && !i.incremental && heavyOk;
+  if (!wantFull) return { runFull: false, reason: heavyOk ? "incremental" : "light-trigger" };
+  const now = (_a = i.now) != null ? _a : Date.now();
+  const failAt = (_b = i.lastFullFailAt) != null ? _b : 0;
+  const backoff = (_c = i.fullBackoffMs) != null ? _c : 0;
+  if (failAt > 0 && backoff > 0 && now - failAt < backoff) {
+    return { runFull: false, reason: "full-backoff" };
+  }
+  const known = (_d = i.knownServerRev) != null ? _d : 0;
+  if (known > i.lastRev && known - i.lastRev <= SMALL_REV_GAP) {
+    return { runFull: false, reason: "small-gap" };
+  }
+  return { runFull: true, reason: "heavy-full" };
+}
+function isSoftWatchHttpStatus(status) {
+  return status === 408 || status === 499;
+}
+function isSoftWatchError(msg) {
+  return /超时|timeout|abort|挂起|Failed to fetch|network|ECONNRESET|EPIPE|socket hang up/i.test(
+    String(msg != null ? msg : "")
+  );
+}
+var PATH_STATUS_ENDPOINT = "/v1/path-status";
+var PATH_STATUS_BATCH = 2048;
+function isPathStatusUnsupported(status) {
+  return status === 404 || status === 405 || status === 501;
+}
+function chunkPaths(paths, size = PATH_STATUS_BATCH) {
+  const out = [];
+  for (let i = 0; i < paths.length; i += size) out.push(paths.slice(i, i + size));
+  return out;
+}
+function normalizePathKind(raw, item) {
+  const s = String(raw != null ? raw : "").toLowerCase();
+  if (s === "live" || s === "ok" || s === "present" || s === "file" || s === "dir") return "live";
+  if (s === "deleted" || s === "tombstone" || s === "gone") return "deleted";
+  if (s === "absent" || s === "missing" || s === "none" || s === "unknown") return "absent";
+  if (item == null ? void 0 : item.deleted) return "deleted";
+  if (item && (item.hash || item.dir || item.is_dir)) return "live";
+  return null;
+}
+function boolField(item, ...keys) {
+  if (!item || typeof item !== "object") return void 0;
+  for (const k of keys) {
+    if (typeof item[k] === "boolean") return item[k];
+  }
+  return void 0;
+}
+function remotePathInfoFromItem(path, item) {
+  var _a, _b, _c, _d, _e, _f;
+  if (item == null) return { path, kind: "absent", dir: false };
+  if (typeof item === "string") {
+    return { path, kind: (_a = normalizePathKind(item)) != null ? _a : "absent", dir: false };
+  }
+  const dir = !!(item.dir || item.is_dir);
+  const kind = (_d = normalizePathKind((_c = (_b = item.status) != null ? _b : item.state) != null ? _c : item.kind, item)) != null ? _d : "absent";
+  const info = { path, kind, dir };
+  const files = (_e = boolField(item, "has_live_files", "hasLiveFiles")) != null ? _e : typeof item.live_file_count === "number" ? item.live_file_count > 0 : void 0;
+  const kids = (_f = boolField(item, "has_live_children", "hasLiveChildren")) != null ? _f : typeof item.live_child_count === "number" ? item.live_child_count > 0 : void 0;
+  if (typeof files === "boolean") info.hasLiveFiles = files;
+  if (typeof kids === "boolean") info.hasLiveChildren = kids;
+  if (kind !== "absent") {
+    info.entry = {
+      path,
+      hash: item.hash ? String(item.hash) : void 0,
+      size: item.size,
+      mtime: item.mtime,
+      rev: item.rev,
+      dir,
+      deleted: kind === "deleted"
+    };
+  }
+  return info;
+}
+function parsePathStatusResponse(body, requested) {
+  if (!body || typeof body !== "object") return null;
+  const arr = body.entries;
+  if (!Array.isArray(arr) || arr.length !== requested.length) return null;
+  return requested.map((p, i) => {
+    var _a;
+    const it = arr[i];
+    const info = remotePathInfoFromItem(String((_a = it == null ? void 0 : it.path) != null ? _a : p), it);
+    info.path = p;
+    if (info.entry) info.entry.path = p;
+    return info;
+  });
+}
+function pathStatusFromManifest(entries, requested) {
+  var _a;
+  const byPath = /* @__PURE__ */ new Map();
+  const liveFiles = [];
+  const liveHeads = [];
+  for (const e of entries != null ? entries : []) {
+    const p = String((_a = e == null ? void 0 : e.path) != null ? _a : "");
+    if (!p) continue;
+    byPath.set(p, e);
+    if (e.deleted) continue;
+    liveHeads.push(p);
+    if (!e.dir) liveFiles.push(p);
+  }
+  return requested.map((p) => {
+    const e = byPath.get(p);
+    let info;
+    if (!e) info = { path: p, kind: "absent", dir: false };
+    else if (e.deleted) {
+      info = {
+        path: p,
+        kind: "deleted",
+        dir: !!e.dir,
+        entry: {
+          path: p,
+          hash: e.hash,
+          size: e.size,
+          mtime: e.mtime,
+          rev: e.rev,
+          dir: !!e.dir,
+          deleted: true
+        }
+      };
+    } else {
+      info = {
+        path: p,
+        kind: "live",
+        dir: !!e.dir,
+        entry: {
+          path: p,
+          hash: e.hash,
+          size: e.size,
+          mtime: e.mtime,
+          rev: e.rev,
+          dir: !!e.dir,
+          deleted: false
+        }
+      };
+    }
+    info.hasLiveFiles = folderPrefixHasLiveFile(p, liveFiles);
+    info.hasLiveChildren = folderPrefixHasLiveHead(p, liveHeads);
+    return info;
+  });
+}
+function folderPrefixHasLiveFile(folder, liveFiles) {
+  const prefix = folder + "/";
+  for (const f of liveFiles) {
+    if (f.startsWith(prefix)) return true;
+  }
+  return false;
+}
+function folderPrefixHasLiveHead(folder, liveHeads) {
+  const prefix = folder + "/";
+  for (const f of liveHeads) {
+    if (f.startsWith(prefix)) return true;
+  }
+  return false;
+}
+function folderShouldSkipDelete(info) {
+  if (!info) return "unknown";
+  if (info.hasLiveFiles === true || info.hasLiveChildren === true) return true;
+  if (info.hasLiveFiles === false || info.hasLiveChildren === false) return false;
+  return "unknown";
+}
+function remoteLiveFromPathStatus(infos) {
+  const out = /* @__PURE__ */ new Set();
+  for (const i of infos) {
+    if (i.kind === "live" && !i.dir) out.add(i.path);
+  }
+  return out;
+}
+function pathStatusesReadyForPull(infos) {
+  var _a;
+  for (const i of infos) {
+    if (i.kind === "live" && !i.dir && !((_a = i.entry) == null ? void 0 : _a.hash)) return false;
+  }
+  return true;
+}
+
 // src/main.ts
 var DEFAULTS = {
   serverUrl: "",
@@ -734,12 +1047,24 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
     this.dirtyDeleted = /* @__PURE__ */ new Set();
     /** 新建的空目录待服务端确认；增量轮逐个创建，不做全树扫描 */
     this.folderDirty = /* @__PURE__ */ new Set();
-    /** 启动/resume 对账发现的本地缺失路径：不直接删，交给全量对账的删除核对与闸门 */
+    /** 启动/resume 对账发现的本地缺失路径：不直接删，交给删除核对与闸门（A3） */
     this.pendingInferredDeletes = /* @__PURE__ */ new Set();
+    /** D3：留本地、不上传；用户再编辑则从集合拿掉并按普通 dirty 推 */
+    this.heldLocal = /* @__PURE__ */ new Set();
+    /** D3：确认重建基线后，首轮（及中断后的续跑）要把本地独有文件交给用户决策 */
+    this.baselineOrphansPending = false;
+    /** 最近一次 since=0/forceFull 清单里的 live 文件路径，供 D3 决策用 */
+    this.lastFullManifestLive = /* @__PURE__ */ new Set();
     /** 需要一次全量对账；持久化，成功才清（I5） */
     this.pendingFullReconcile = false;
     this.lastFullReconcile = 0;
     this.lastFullAttempt = 0;
+    /** 全量失败退避：避免 iOS 被 watch 立刻再打 since=0 */
+    this.lastFullFailAt = 0;
+    this.fullFailStreak = 0;
+    this.fullBackoffMs = 0;
+    /** watch/清单见到的服务端 rev，用来判断「只落后一小段，先增量」 */
+    this.lastKnownServerRev = 0;
     this.schedulerVersion = 0;
     /** 只读闸门：rollback/epoch/tombstone-gap；用户确认前不推送不删除（D2） */
     this.readOnlyGate = "";
@@ -756,13 +1081,17 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
     this.pendingSync = false;
     /** 排队的那一轮是否是手动同步；手动排队要跑全量，不能降级成增量 */
     this.pendingManual = false;
+    /** 补跑是否沿用 quiet（D9：watch 排队不得变成弹窗） */
+    this.pendingQuiet = true;
+    /** 补跑沿用原来的 trigger，避免 watch 被改成 edit 后误升级/弹窗 */
+    this.pendingTrigger = "";
     /** 本轮拉取里因本地脏/读不到而跳过的文件数；有跳过就不前移 lastRev */
     this.pullSkipped = 0;
     /** 本轮拉取失败（非致命）的路径：这些路径先不要上传，避免拿旧 base 盲目合并 */
     this.pullFailed = /* @__PURE__ */ new Set();
     /** 补跑那一轮的 600ms 定时器，卸载时要能清掉 */
     this.pendingSyncTimer = null;
-    /** 排除项改了要重扫一遍：pull since=0 + 全量 push；不碰 lastRev，避免误走“首次同步”把本地删掉的文件拉回来 */
+    /** 排除项改了要重扫一遍：pull since=0 + 全量 push；不碰 lastRev，避免误走“首次同步”把本地删掉的文件拉回来。持久化，杀进程不丢。 */
     this.fullRescan = false;
     /** 本会话里反复失败的文件；换服务器/令牌后清空，别一直躲着它们 */
     this.failedPaths = /* @__PURE__ */ new Set();
@@ -788,6 +1117,8 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
     /** watch 连续失败 ≥3 次降级为 5 分钟轮询；成功一轮后自动恢复实时（Phase 2） */
     this.watchFailures = 0;
     this.watchDegraded = false;
+    /** 本会话确认服务端没有 /v1/path-status（404 后不再打，直接 since=0） */
+    this.pathStatusMissing = false;
     /** 最近一次有网络活动的时刻：判活用，iOS 挂起后靠它识别“假死” */
     this.lastTick = Date.now();
     /* --------------------------- 同步 --------------------------- */
@@ -1127,8 +1458,17 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
     }
   }
   noteChange(path) {
-    if (this.isSelfEvent(path) || this.isExcluded(path)) return;
-    if (this.isConflictCopyPath(path) || this.isLocalBackupPath(path)) return;
+    if (shouldIgnoreNoteEvent({
+      selfEvent: this.isSelfEvent(path),
+      excluded: this.isExcluded(path),
+      conflictCopy: this.isConflictCopyPath(path),
+      localBackup: this.isLocalBackupPath(path)
+    }))
+      return;
+    if (this.heldLocal.has(path)) {
+      this.heldLocal.delete(path);
+      this.scheduleQueuePersist();
+    }
     let cancelled = this.dirtyDeleted.delete(path);
     let i = path.indexOf("/");
     while (i > 0) {
@@ -1141,11 +1481,21 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
     if (cancelled) this.schedulePersist();
   }
   noteDeleted(path) {
-    if (this.isSelfEvent(path) || this.isExcluded(path)) return;
+    if (shouldIgnoreNoteEvent({
+      selfEvent: this.isSelfEvent(path),
+      excluded: this.isExcluded(path),
+      conflictCopy: this.isConflictCopyPath(path),
+      localBackup: this.isLocalBackupPath(path)
+    }))
+      return;
+    const kept = folderDirtyAfterDelete(this.folderDirty, path);
+    if (kept.length !== this.folderDirty.size) this.folderDirty = new Set(kept);
+    this.heldLocal.delete(path);
     this.dirtyDeleted.add(path);
     this.dirty.delete(path);
     this.scheduleEditSync();
     this.schedulePersist();
+    this.scheduleQueuePersist();
   }
   noteRename(to, from) {
     if (this.isSelfEvent(to) || this.isSelfEvent(from) || !to || !from) return;
@@ -1181,9 +1531,9 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
     this.scheduleQueuePersist();
     this.scheduleEditSync();
   }
-  /** 永不参与上传的路径：排除项/冲突副本/本地备份 */
+  /** 永不参与上传的路径：排除项/冲突副本/本地备份/D3 留本地 */
   isUnpushablePath(p) {
-    return this.isExcluded(p) || this.isConflictCopyPath(p) || this.isLocalBackupPath(p);
+    return this.isExcluded(p) || this.isConflictCopyPath(p) || this.isLocalBackupPath(p) || this.heldLocal.has(p);
   }
   /** 哈希确认的观测口径：hash_calls / hashed_bytes（B4 验收用） */
   async hashOf(buf, path) {
@@ -1327,6 +1677,19 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
     for (const p of Array.from(this.folderDirty)) {
       if (!localFolders.has(p) || this.folders[p]) this.folderDirty.delete(p);
     }
+    const localPathSet = new Set(localFiles.map((f) => String(f.path)));
+    const inferred = candidateInferredDeletes(
+      Object.keys(this.files),
+      localPathSet,
+      (p) => this.isUnpushablePath(p) || this.dirtyDeleted.has(p),
+      this.pendingInferredDeletes,
+      20
+    );
+    if (!inferred.overCap) {
+      for (const p of inferred.candidates) {
+        if (!await this.pathExists(p)) this.pendingInferredDeletes.add(p);
+      }
+    }
     this.lastLocalScanAt = Date.now();
     await this.persist();
     await this.persistQueue();
@@ -1381,7 +1744,7 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
     return true;
   }
   async watchLoop(gen) {
-    var _a;
+    var _a, _b, _c;
     const alive = () => !this.watchStopped && gen === this.watchGen;
     while (alive()) {
       let changed = false;
@@ -1398,16 +1761,23 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
           35e3
         );
         if (!alive()) return;
-        if (res.status === 200) this.watchFailures = 0;
-        if (res.status === 200 && ((_a = res.json) == null ? void 0 : _a.changed)) {
+        if (res.status === 200) {
+          this.watchFailures = 0;
+          const rev = Number((_a = res.json) == null ? void 0 : _a.rev);
+          if (rev > 0) this.lastKnownServerRev = rev;
+        }
+        if (res.status === 200 && ((_b = res.json) == null ? void 0 : _b.changed)) {
           changed = true;
-          if (this.syncing) this.pendingSync = true;
+          if (this.syncing) this.enqueueSync(false, true, "watch");
           else await this.sync(false, true, true, "watch");
         } else if (res.status === 401 || res.status === 403) {
           this.stopWatch();
           this.setStatus("\u4E91\u540C\u6B65 \xB7 \u4EE4\u724C\u5931\u6548");
           new import_obsidian.Notice("\u540C\u6B65\u4EE4\u724C\u5DF2\u5931\u6548\uFF08401/403\uFF09\uFF0C\u5B9E\u65F6\u540C\u6B65\u5DF2\u505C\u6B62\uFF1B\u8BF7\u5230\u63D2\u4EF6\u8BBE\u7F6E\u66F4\u65B0\u4EE4\u724C", 12e3);
           return;
+        } else if (isSoftWatchHttpStatus(res.status)) {
+          await sleep(1200);
+          continue;
         } else if (res.status >= 400) {
           if (!this.watchBackoff()) return;
           await sleep(1e4);
@@ -1415,6 +1785,10 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
         }
       } catch (e) {
         if (!alive()) return;
+        if (isSoftWatchError(String((_c = e == null ? void 0 : e.message) != null ? _c : e))) {
+          await sleep(1200);
+          continue;
+        }
         if (!this.watchBackoff()) return;
         await sleep(1e4);
         continue;
@@ -1623,8 +1997,7 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
     this.cancelRequested = true;
     this.cancelToken = this.currentToken;
     this.runToken++;
-    this.pendingSync = false;
-    this.pendingManual = false;
+    this.resetQueuedSync();
     try {
       (_b = (_a = this.progressNotice) == null ? void 0 : _a.hide) == null ? void 0 : _b.call(_a);
     } catch (e) {
@@ -1686,6 +2059,9 @@ ${this.settings.vaultId}`;
     this.failedPaths.clear();
     this.folderDirty.clear();
     this.pendingInferredDeletes.clear();
+    this.heldLocal.clear();
+    this.baselineOrphansPending = false;
+    this.lastFullManifestLive.clear();
     this.readOnlyGate = "";
     this.vaultEpoch = "";
     this.pendingEpoch = "";
@@ -1694,6 +2070,7 @@ ${this.settings.vaultId}`;
     this.fullRescan = true;
     this.pendingFullReconcile = true;
     await this.persist();
+    await this.persistQueue();
     this.refreshConflictBadge();
     new import_obsidian.Notice("\u670D\u52A1\u5668\u6216\u4ED3\u5E93\u5DF2\u53D8\u66F4\uFF0C\u5DF2\u91CD\u7F6E\u540C\u6B65\u7D22\u5F15\uFF1B\u672C\u8F6E\u4F1A\u5168\u91CF\u62C9\u53D6", 8e3);
   }
@@ -1724,12 +2101,45 @@ ${this.settings.vaultId}`;
     this.pendingEpoch = "";
     this.settings.lastRev = 0;
     this.pendingFullReconcile = true;
+    this.baselineOrphansPending = true;
+    this.lastFullManifestLive.clear();
     this.deferred.clear();
     this.pullFailed.clear();
     await this.persist();
     await this.persistQueue();
     this.startWatch();
     void this.sync(true, false, false, "manual");
+  }
+  /** 同步中再来一轮：记下 quiet/trigger，补跑时沿用（D9） */
+  enqueueSync(manual, quiet, trigger) {
+    const next = queueSyncRequest(this.queuedSyncSnapshot(), { manual, quiet, trigger });
+    this.pendingSync = next.pending;
+    this.pendingManual = next.manual;
+    this.pendingQuiet = next.quiet;
+    this.pendingTrigger = next.trigger;
+  }
+  queuedSyncSnapshot() {
+    return {
+      pending: this.pendingSync,
+      manual: this.pendingManual,
+      quiet: this.pendingQuiet,
+      trigger: this.pendingTrigger
+    };
+  }
+  resetQueuedSync() {
+    this.pendingSync = EMPTY_QUEUED_SYNC.pending;
+    this.pendingManual = EMPTY_QUEUED_SYNC.manual;
+    this.pendingQuiet = EMPTY_QUEUED_SYNC.quiet;
+    this.pendingTrigger = EMPTY_QUEUED_SYNC.trigger;
+  }
+  scheduleQueuedRerun() {
+    const args = queuedRerunArgs(this.queuedSyncSnapshot());
+    this.resetQueuedSync();
+    if (this.pendingSyncTimer !== null) globalThis.clearTimeout(this.pendingSyncTimer);
+    this.pendingSyncTimer = globalThis.setTimeout(() => {
+      this.pendingSyncTimer = null;
+      void this.sync(args.manual, args.incremental, args.quiet, args.trigger);
+    }, 1500);
   }
   /** 设置页用：当前闸门原因 */
   gateReason() {
@@ -1744,8 +2154,7 @@ ${this.settings.vaultId}`;
     }
     if (this.settings.paused && !manual) return;
     if (this.syncing) {
-      this.pendingSync = true;
-      this.pendingManual = this.pendingManual || manual;
+      this.enqueueSync(manual, quiet, trigger || (manual ? "manual" : ""));
       if (manual) new import_obsidian.Notice("\u6B63\u5728\u540C\u6B65\u4E2D\uFF0C\u5B8C\u6210\u540E\u518D\u8DD1\u4E00\u8F6E");
       return;
     }
@@ -1756,8 +2165,7 @@ ${this.settings.vaultId}`;
     this.cancelRequested = false;
     await this.ensureConnectionState();
     if (this.syncing) {
-      this.pendingSync = true;
-      this.pendingManual = this.pendingManual || manual;
+      this.enqueueSync(manual, quiet, trigger || (manual ? "manual" : ""));
       if (manual) new import_obsidian.Notice("\u6B63\u5728\u540C\u6B65\u4E2D\uFF0C\u5B8C\u6210\u540E\u518D\u8DD1\u4E00\u8F6E");
       return;
     }
@@ -1767,7 +2175,7 @@ ${this.settings.vaultId}`;
       return;
     }
     const legacy = this.settings.schedulerMode === "legacy";
-    if (!legacy && !this.fullRescan && !this.pendingFullReconcile && this.settings.lastRev > 0 && trigger !== "watch" && trigger !== "edit") {
+    if (!legacy && !this.fullRescan && !this.pendingFullReconcile && this.settings.lastRev > 0 && !isLightSyncTrigger(trigger)) {
       const hours = Number((_a = this.settings.fullReconcileHours) != null ? _a : 24) || 24;
       const last = this.lastFullReconcile || Number((_b = this.settings.lastFullRescan) != null ? _b : 0);
       if (Date.now() - last > hours * 3600 * 1e3 || Date.now() < last) {
@@ -1778,8 +2186,22 @@ ${this.settings.vaultId}`;
     if (legacy && !this.fullRescan && this.settings.lastRev > 0 && Date.now() - Number((_c = this.settings.lastFullRescan) != null ? _c : 0) > 7 * 24 * 3600 * 1e3) {
       this.fullRescan = true;
     }
-    const heavyOk = trigger !== "watch" && trigger !== "edit";
-    const runFull = manual || this.pendingFullReconcile && heavyOk || this.settings.lastRev === 0 || this.fullRescan || legacy && !incremental;
+    const fullDecision = shouldRunFull({
+      manual,
+      trigger,
+      lastRev: this.settings.lastRev,
+      fullRescan: this.fullRescan,
+      pendingFullReconcile: this.pendingFullReconcile,
+      legacy,
+      incremental,
+      knownServerRev: this.lastKnownServerRev,
+      lastFullFailAt: this.lastFullFailAt,
+      fullBackoffMs: this.fullBackoffMs
+    });
+    const runFull = fullDecision.runFull;
+    if (!runFull && (this.fullRescan || this.pendingFullReconcile) && (fullDecision.reason === "full-backoff" || fullDecision.reason === "small-gap")) {
+      console.warn("[cloud-merge-sync] \u63A8\u8FDF\u5168\u91CF\u5BF9\u8D26\uFF0C\u672C\u8F6E\u6539\u589E\u91CF\uFF1A", fullDecision.reason);
+    }
     this.syncing = true;
     this.lastTick = Date.now();
     this.clearRetry();
@@ -1801,7 +2223,7 @@ ${this.settings.vaultId}`;
     let autoNoticeTimer = null;
     if (manual) {
       this.progressNotice = this.makeProgressNotice();
-    } else {
+    } else if (!quiet) {
       autoNoticeTimer = globalThis.setTimeout(() => {
         if (this.syncing && token === this.runToken && !this.progressNotice) {
           this.progressNotice = this.makeProgressNotice();
@@ -1813,6 +2235,7 @@ ${this.settings.vaultId}`;
     try {
       if (runFull) {
         this.lastFullAttempt = Date.now();
+        void this.persistQueue();
         const first = this.settings.lastRev === 0;
         const pulled = await this.pullChanges(this.fullRescan);
         if (!pulled) {
@@ -1830,6 +2253,9 @@ ${this.settings.vaultId}`;
         this.lastFullReconcile = Date.now();
         this.pendingFullReconcile = false;
         this.pendingInferredDeletes.clear();
+        this.fullFailStreak = 0;
+        this.lastFullFailAt = 0;
+        this.fullBackoffMs = 0;
         await this.persistQueue();
       } else {
         this.statSweep();
@@ -1888,7 +2314,9 @@ ${this.settings.vaultId}`;
       this.setStatus("\u4E91\u540C\u6B65 \xB7 \u5931\u8D25");
       const wait = this.nextRetryDelay(msg);
       if (wait > 0) {
-        new import_obsidian.Notice(`\u540C\u6B65\u4E2D\u65AD\uFF1A${msg}\uFF1B${Math.round(wait / 1e3)} \u79D2\u540E\u81EA\u52A8\u7EED\u4F20`, 8e3);
+        if (!quiet) {
+          new import_obsidian.Notice(`\u540C\u6B65\u4E2D\u65AD\uFF1A${msg}\uFF1B${Math.round(wait / 1e3)} \u79D2\u540E\u81EA\u52A8\u7EED\u4F20`, 8e3);
+        }
       } else {
         new import_obsidian.Notice("\u540C\u6B65\u5931\u8D25\uFF1A" + msg, 1e4);
       }
@@ -1897,6 +2325,7 @@ ${this.settings.vaultId}`;
         globalThis.clearTimeout(autoNoticeTimer);
         autoNoticeTimer = null;
       }
+      if (!ok && runFull) this.noteFullFailure();
       if (token === this.runToken) {
         try {
           (_h = (_g = this.progressNotice) == null ? void 0 : _g.hide) == null ? void 0 : _h.call(_g);
@@ -1914,14 +2343,11 @@ ${this.settings.vaultId}`;
         }
         const pushableDirty = Array.from(this.dirty).some((p) => !this.isUnpushablePath(p));
         if (this.pendingSync || ok && this.stats.failed === 0 && (pushableDirty || this.dirtyDeleted.size || this.renames.length || this.folderDirty.size)) {
-          const runManual = this.pendingManual;
-          this.pendingSync = false;
-          this.pendingManual = false;
-          if (this.pendingSyncTimer !== null) globalThis.clearTimeout(this.pendingSyncTimer);
-          this.pendingSyncTimer = globalThis.setTimeout(() => {
-            this.pendingSyncTimer = null;
-            void this.sync(runManual, !runManual, false, runManual ? "manual" : "edit");
-          }, 1500);
+          if (!this.pendingSync) {
+            const t = trigger === "watch" || trigger === "edit" ? trigger : "edit";
+            this.enqueueSync(false, quiet, t);
+          }
+          this.scheduleQueuedRerun();
         }
       } else if (this.cancelRequested && token === this.cancelToken) {
         this.cancelRequested = false;
@@ -1929,13 +2355,7 @@ ${this.settings.vaultId}`;
         this.setStatus("\u4E91\u540C\u6B65 \xB7 \u5DF2\u53D6\u6D88");
         this.kickQueuedUpdate();
         if (this.pendingSync) {
-          const runManual = this.pendingManual;
-          this.pendingSync = false;
-          this.pendingManual = false;
-          this.pendingSyncTimer = globalThis.setTimeout(() => {
-            this.pendingSyncTimer = null;
-            void this.sync(runManual, !runManual, false, runManual ? "manual" : "edit");
-          }, 1500);
+          this.scheduleQueuedRerun();
         }
       }
     }
@@ -1972,11 +2392,22 @@ ${this.settings.vaultId}`;
     }, delay);
     return delay;
   }
+  /** 全量失败退避：同一轮 SUPERSEDE/finally 可能各走一次，2 秒内只记一回 */
+  noteFullFailure() {
+    const now = Date.now();
+    if (this.lastFullFailAt && now - this.lastFullFailAt < 2e3) return;
+    this.fullFailStreak++;
+    this.lastFullFailAt = now;
+    this.fullBackoffMs = nextFullBackoffMs(this.fullFailStreak);
+    void this.persistQueue();
+  }
   /** 从后台回来时，判断上次是不是“假死”，是就强行解锁；然后先本地对账再增量（A12/C5） */
   resumeFromBackground() {
     if (this.syncing && Date.now() - this.lastTick > 9e4) {
+      const wasFull = this.stats.mode === "full";
       this.runToken++;
       this.syncing = false;
+      if (wasFull) this.noteFullFailure();
       this.setStatus("\u4E91\u540C\u6B65 \xB7 \u8FDE\u63A5\u5DF2\u65AD\u5F00\uFF0C\u51C6\u5907\u7EED\u4F20");
     }
     void (async () => {
@@ -2228,7 +2659,9 @@ ${this.settings.vaultId}`;
     );
     this.settings.excluded = uniq.join(", ");
     this.fullRescan = true;
+    this.pendingFullReconcile = true;
     await this.persist();
+    await this.persistQueue();
   }
   isExcluded(p) {
     const segs = p.split("/");
@@ -2628,39 +3061,93 @@ ${this.settings.vaultId}`;
     return String((_c = e == null ? void 0 : e.message) != null ? _c : e);
   }
   /**
-   * 批量删除保护。手机端 Obsidian 刚更新/刚启动时，vault 的文件索引可能还没加载完，
-   * 这时全量扫描会看到“0 个或明显变少的文件”，旧逻辑会把它们当成用户删除并推到云端。
-   * 这里在发出任何 delete 之前做一次比例检查；文件和目录合并计算，分母是跟踪文件数 + 目录数。
-   * 确认要批量删除的人可以临时打开设置里的开关。
+   * 按路径问服务端状态：优先 POST /v1/path-status（{ vault, paths }，每批 ≤2048），
+   * 旧服务端 404/405/501 或响应缺字段时退回 GET manifest?since=0。
    */
+  async queryRemotePaths(paths, opts = {}) {
+    var _a;
+    const unique = Array.from(new Set(paths.filter(Boolean)));
+    if (!unique.length) return [];
+    if (!this.pathStatusMissing) {
+      try {
+        const merged = [];
+        for (const batch of chunkPaths(unique, PATH_STATUS_BATCH)) {
+          const body = await this.post(PATH_STATUS_ENDPOINT, {
+            vault: this.settings.vaultId,
+            paths: batch
+          });
+          const parsed = parsePathStatusResponse(body, batch);
+          if (!parsed) {
+            const err = new Error("path-status \u54CD\u5E94\u65E0\u6CD5\u89E3\u6790");
+            err.status = 400;
+            throw err;
+          }
+          const manRev = Number(body == null ? void 0 : body.rev);
+          if (manRev > 0) this.lastKnownServerRev = Math.max(this.lastKnownServerRev, manRev);
+          merged.push(...parsed);
+        }
+        if (!opts.needEntry || pathStatusesReadyForPull(merged)) return merged;
+        console.warn("[cloud-merge-sync] path-status \u7F3A hash\uFF0C\u6539\u7528\u5B8C\u6574\u6E05\u5355");
+      } catch (e) {
+        const status = Number((_a = e == null ? void 0 : e.status) != null ? _a : 0);
+        if (isPathStatusUnsupported(status)) {
+          this.pathStatusMissing = true;
+          console.warn("[cloud-merge-sync] \u670D\u52A1\u7AEF\u6CA1\u6709 path-status\uFF0C\u6539\u7528\u5B8C\u6574\u6E05\u5355");
+        } else if (status === 401 || status === 403) {
+          throw e;
+        } else if (this.isFatal(e) && status !== 400) {
+          throw e;
+        } else {
+          console.warn("[cloud-merge-sync] path-status \u5931\u8D25\uFF0C\u6539\u7528\u5B8C\u6574\u6E05\u5355:", e);
+        }
+      }
+    }
+    return this.queryRemotePathsViaManifest(unique);
+  }
+  async queryRemotePathsViaManifest(paths) {
+    const man = await this.getJson(
+      `/v1/manifest?vault=${encodeURIComponent(this.settings.vaultId)}&since=0`
+    );
+    const entries = Array.isArray(man == null ? void 0 : man.entries) ? man.entries : [];
+    this.lastFullManifestLive = /* @__PURE__ */ new Set();
+    for (const e of entries) {
+      if (!(e == null ? void 0 : e.deleted) && !(e == null ? void 0 : e.dir) && (e == null ? void 0 : e.path)) this.lastFullManifestLive.add(String(e.path));
+    }
+    const manRev = Number(man.rev);
+    if (manRev > 0) this.lastKnownServerRev = Math.max(this.lastKnownServerRev, manRev);
+    return pathStatusFromManifest(entries, paths);
+  }
   /**
-   * 推断删除达到阈值时，先按服务端权威清单核对，不再靠“本地没有”直接删云端：
+   * 推断删除达到阈值时，先按服务端权威状态核对，不再靠“本地没有”直接删云端：
    * - 服务端还活着：拉回本地（空目录建出来）；
    * - 服务端是墓碑：只清本地索引，不再发删除；
    * - 服务端没有：清掉陈旧索引。
    * 这样 12 个 manifest + 11 个 _resources 目录不会再凑成 23 条把整轮同步卡死。
    */
   async repairInferredMissing(fileDeletes, folderDeletes) {
+    var _a, _b;
     const repaired = /* @__PURE__ */ new Set();
     const token = this.runToken;
     const all = Array.from(/* @__PURE__ */ new Set([...fileDeletes, ...folderDeletes]));
     if (!all.length) return repaired;
-    const man = await this.getJson(
-      `/v1/manifest?vault=${encodeURIComponent(this.settings.vaultId)}&since=0`
-    );
-    const byPath = /* @__PURE__ */ new Map();
-    for (const e of man.entries) byPath.set(String(e.path), e);
+    const infos = await this.queryRemotePaths(all, { needEntry: true });
+    const byPath = new Map(infos.map((i) => [i.path, i]));
     for (const p of all) {
       if (token !== this.runToken) throw new Error(SUPERSEDED);
-      const e = byPath.get(p);
-      if (!e) {
+      const info = (_a = byPath.get(p)) != null ? _a : { path: p, kind: "absent", dir: false };
+      if (info.kind === "absent") {
         delete this.files[p];
         delete this.folders[p];
         repaired.add(p);
         continue;
       }
+      const entry = (_b = info.entry) != null ? _b : {
+        path: p,
+        deleted: info.kind === "deleted",
+        dir: info.dir
+      };
       try {
-        await this.pullOne(e);
+        await this.pullOne(entry);
         repaired.add(p);
       } catch (err) {
         if (this.isFatal(err)) throw err;
@@ -2671,6 +3158,12 @@ ${this.settings.vaultId}`;
     await this.cleanupDeletedDirs();
     return repaired;
   }
+  /**
+   * 批量删除保护。手机端 Obsidian 刚更新/刚启动时，vault 的文件索引可能还没加载完，
+   * 这时全量扫描会看到“0 个或明显变少的文件”，旧逻辑会把它们当成用户删除并推到云端。
+   * 这里在发出任何 delete 之前做一次比例检查；文件和目录合并计算，分母是跟踪文件数 + 目录数。
+   * 确认要批量删除的人可以临时打开设置里的开关。
+   */
   assertDeleteSafety(localFiles, localEntries, fileDeletes, folderDeletes = []) {
     if (this.settings.allowBulkDelete) return;
     const trackedFiles = Object.keys(this.files).length;
@@ -2767,16 +3260,12 @@ ${this.settings.vaultId}`;
     var _a, _b, _c, _d;
     if (!folderDeletes.length) return;
     const token = this.runToken;
-    let live = null;
+    let childByPath = null;
     try {
-      const man = await this.getJson(
-        `/v1/manifest?vault=${encodeURIComponent(this.settings.vaultId)}&since=0`
-      );
-      live = new Set(
-        man.entries.filter((e) => !e.deleted && !e.dir).map((e) => String(e.path))
-      );
+      const infos = await this.queryRemotePaths(folderDeletes);
+      childByPath = new Map(infos.map((i) => [i.path, i]));
     } catch (e) {
-      console.warn("[cloud-merge-sync] \u76EE\u5F55\u5220\u9664\u524D\u53D6 manifest \u5931\u8D25\uFF0C\u9000\u56DE\u9010\u4E2A\u5220\u9664:", e);
+      console.warn("[cloud-merge-sync] \u76EE\u5F55\u5220\u9664\u524D\u67E5\u8BE2\u8DEF\u5F84\u72B6\u6001\u5931\u8D25\uFF0C\u9000\u56DE\u9010\u4E2A\u5220\u9664:", e);
     }
     let aborted = false;
     for (const p of folderDeletes) {
@@ -2786,15 +3275,9 @@ ${this.settings.vaultId}`;
       if (this.app.vault.getAbstractFileByPath(p)) continue;
       const prefix = p + "/";
       if (Object.keys(this.files).some((f) => f === p || f.startsWith(prefix))) continue;
-      if (live) {
-        let hasLiveChild = false;
-        for (const f of live) {
-          if (f === p || f.startsWith(prefix)) {
-            hasLiveChild = true;
-            break;
-          }
-        }
-        if (hasLiveChild) {
+      if (childByPath) {
+        const skip = folderShouldSkipDelete(childByPath.get(p));
+        if (skip === true) {
           console.warn("[cloud-merge-sync] \u76EE\u5F55\u4ECD\u6709\u670D\u52A1\u7AEF\u5B58\u6D3B\u5B50\u9879\uFF0C\u4FDD\u7559\u5F85\u5220:", p);
           continue;
         }
@@ -3174,6 +3657,126 @@ ${this.settings.vaultId}`;
     return !aborted;
   }
   /**
+   * D3：重建基线后，本地有而完整远端清单没有的文件进待决策列表，禁止静默上传。
+   * 中断后续跑也会再问一次（baselineOrphansPending 落在 sync-queue.json）。
+   */
+  async ensureBaselineOrphanDecisions() {
+    if (!this.baselineOrphansPending) return;
+    let remote = this.lastFullManifestLive;
+    if (!remote.size) {
+      try {
+        const localFiles = this.app.vault.getFiles().map((f) => String(f.path)).filter(Boolean);
+        const infos = await this.queryRemotePaths(localFiles);
+        remote = this.lastFullManifestLive.size ? this.lastFullManifestLive : remoteLiveFromPathStatus(infos);
+      } catch (e) {
+        if (this.isFatal(e)) throw e;
+        return;
+      }
+    }
+    const localPaths = this.app.vault.getFiles().map((f) => f.path);
+    const orphans = collectBaselineOrphans(localPaths, remote, (p) => this.isUnpushablePath(p));
+    if (orphans.length) {
+      const decisions = await new BaselineOrphanModal(this.app, orphans).openAndWait();
+      await this.applyBaselineDecisions(orphans, decisions);
+    }
+    this.baselineOrphansPending = false;
+    await this.persistQueue();
+  }
+  async applyBaselineDecisions(paths, decisions) {
+    const state = {
+      heldLocal: this.heldLocal,
+      dirty: this.dirty,
+      exclude: this.getExcludeList()
+    };
+    for (const p of paths) {
+      const d = decisions[p] || "keep";
+      applyBaselineDecisionState(p, d, state);
+      if (d === "upload") delete this.files[p];
+    }
+    this.heldLocal = state.heldLocal;
+    this.dirty = state.dirty;
+    if (state.exclude.join(", ") !== this.getExcludeList().join(", ")) {
+      await this.setExcludeList(state.exclude);
+    }
+    await this.persistQueue();
+  }
+  /**
+   * 消费 pendingInferredDeletes：先按服务端清单核对，再过删除闸门，最后才发 delete。
+   * 增量轮用这条轻量路径；全量轮把集合并进推断删除走同一套闸门。
+   */
+  async processInferredFileDeletes(paths, localFiles, localEntries) {
+    const token = this.runToken;
+    let deletes = [];
+    for (const p of paths) {
+      if (this.isExcluded(p) || this.folders[p] || this.pullFailed.has(p) || !this.files[p]) {
+        this.pendingInferredDeletes.delete(p);
+        continue;
+      }
+      if (await this.pathExists(p)) {
+        this.pendingInferredDeletes.delete(p);
+        continue;
+      }
+      deletes.push(p);
+    }
+    if (!deletes.length) return;
+    if (!this.settings.allowBulkDelete && deletes.length <= 200) {
+      const repaired = await this.repairInferredMissing(deletes, []);
+      if (repaired.size) {
+        deletes = deletes.filter((p) => !repaired.has(p));
+        for (const p of repaired) this.pendingInferredDeletes.delete(p);
+        new import_obsidian.Notice(
+          `\u68C0\u6D4B\u5230 ${repaired.size} \u4E2A\u672C\u5730\u7F3A\u5931\u7684\u670D\u52A1\u7AEF\u6761\u76EE\uFF0C\u5DF2\u6309\u670D\u52A1\u7AEF\u6E05\u5355\u6838\u5BF9\uFF08\u80FD\u62C9\u56DE\u7684\u5DF2\u62C9\u56DE\uFF0C\u672A\u5220\u9664\u4E91\u7AEF\u6587\u4EF6\uFF09`,
+          8e3
+        );
+      }
+    }
+    if (!deletes.length) return;
+    this.assertDeleteSafety(localFiles, localEntries, deletes, []);
+    for (const p of deletes) {
+      if (token !== this.runToken) throw new Error(SUPERSEDED);
+      const rec = this.files[p];
+      if (!rec) {
+        this.pendingInferredDeletes.delete(p);
+        continue;
+      }
+      try {
+        const res = await this.post(
+          "/v1/delete",
+          {
+            vault: this.settings.vaultId,
+            path: p,
+            device: this.settings.deviceName,
+            base: rec.hash
+          },
+          12e4,
+          this.bulkDeleteHeaders()
+        );
+        if (res.status === "conflict") {
+          this.noteIssue("deleteRefused", p);
+          this.pendingInferredDeletes.delete(p);
+          try {
+            await this.pullOne({ path: p, hash: res.hash, mtime: res.mtime, deleted: false });
+          } catch (e) {
+            this.noteFailure(p, e);
+          }
+        } else {
+          delete this.files[p];
+          this.deferred.delete(p);
+          this.pendingInferredDeletes.delete(p);
+          this.stats.del++;
+        }
+      } catch (e) {
+        if (this.isBulkDeleteBlocked(e)) {
+          this.stats.failed++;
+          new import_obsidian.Notice(`\u670D\u52A1\u7AEF\u62D2\u7EDD\u6279\u91CF\u5220\u9664\uFF1A${this.serverErrorText(e)}`, 1e4);
+          break;
+        }
+        if (this.isFatal(e)) throw e;
+        this.noteFailure(p, e);
+      }
+    }
+  }
+  /**
    * 增量推送（A6）：只处理 dirty/dirtyDeleted/renames/folderDirty 队列。
    * 不调用 getFiles()/getAllLoadedFiles()/localFolders()，不做推断删除，
    * 不调用 detectExternalMoves()/repairInferredMissing()。
@@ -3181,6 +3784,7 @@ ${this.settings.vaultId}`;
   async pushDirty() {
     var _a, _b, _c, _d, _e;
     const token = this.runToken;
+    await this.ensureBaselineOrphanDecisions();
     await this.pushRenames();
     await this.pushFolderCreates();
     const maxBytes = Math.max(0, Number((_a = this.settings.maxFileMB) != null ? _a : 0)) * 1024 * 1024;
@@ -3240,12 +3844,21 @@ ${this.settings.vaultId}`;
     for (const p of Array.from(this.dirtyDeleted)) {
       if (this.isExcluded(p)) this.dirtyDeleted.delete(p);
     }
+    if (this.pendingInferredDeletes.size) {
+      const files = this.app.vault.getFiles();
+      let loaded = files.length;
+      for (const f of this.app.vault.getAllLoadedFiles()) {
+        if (f instanceof import_obsidian.TFolder || Array.isArray(f == null ? void 0 : f.children)) loaded++;
+      }
+      await this.processInferredFileDeletes(Array.from(this.pendingInferredDeletes), files.length, loaded);
+    }
     await this.persist();
     await this.persistQueue();
   }
   async pushChanges(incremental) {
     var _a, _b, _c;
     const token = this.runToken;
+    await this.ensureBaselineOrphanDecisions();
     await this.pushRenames();
     const tree = this.localFolders();
     await this.pushFolders(incremental, tree.dirs);
@@ -3259,7 +3872,8 @@ ${this.settings.vaultId}`;
     for (const f of all) {
       if (this.isExcluded(f.path)) continue;
       seen.add(f.path);
-      if (this.isConflictCopyPath(f.path) || this.isLocalBackupPath(f.path)) continue;
+      if (this.isConflictCopyPath(f.path) || this.isLocalBackupPath(f.path) || this.heldLocal.has(f.path))
+        continue;
       scanned++;
       if (scanned % 100 === 0) {
         this.progress.done = scanned;
@@ -3309,7 +3923,11 @@ ${this.settings.vaultId}`;
     const explicitDeletes = Array.from(this.dirtyDeleted).filter(
       (p) => !this.isExcluded(p) && !this.folders[p]
     );
-    const inferredDeletes = incremental ? [] : Object.keys(this.files).filter((p) => !seen.has(p) && !this.isExcluded(p));
+    const inferredDeletes = incremental ? [] : mergeInferredDeletes(
+      Object.keys(this.files).filter((p) => !seen.has(p) && !this.isExcluded(p)),
+      this.pendingInferredDeletes,
+      (p) => this.isExcluded(p)
+    );
     let deletes = Array.from(/* @__PURE__ */ new Set([...explicitDeletes, ...inferredDeletes]));
     if (!incremental && this.settings.lastRev > 0 && deletes.length && deletes.length <= 100) {
       const moved = await this.detectExternalMoves(all, deletes);
@@ -3497,6 +4115,14 @@ ${this.settings.vaultId}`;
     const q = `/v1/manifest?vault=${encodeURIComponent(this.settings.vaultId)}&since=${since}`;
     const man = await this.getJson(q);
     this.stats.manifestEntries = (_b = (_a = man.entries) == null ? void 0 : _a.length) != null ? _b : 0;
+    const manRev = Number(man.rev);
+    if (manRev > 0) this.lastKnownServerRev = Math.max(this.lastKnownServerRev, manRev);
+    if (since === 0 || forceFull) {
+      this.lastFullManifestLive = /* @__PURE__ */ new Set();
+      for (const e of man.entries) {
+        if (!(e == null ? void 0 : e.deleted) && !(e == null ? void 0 : e.dir) && (e == null ? void 0 : e.path)) this.lastFullManifestLive.add(String(e.path));
+      }
+    }
     const serverEpoch = String((_c = man.vault_epoch) != null ? _c : "");
     if (serverEpoch) {
       if (!this.vaultEpoch) {
@@ -3991,7 +4617,7 @@ ${this.settings.vaultId}`;
   }
   /** 读 sync-queue.json；缺失/损坏时用空队列重建，并强制一次全量补回旧版未落盘的 dirty */
   async loadQueue() {
-    var _a, _b, _c, _d, _e, _f, _g;
+    var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j;
     let q = null;
     try {
       const adapter = this.app.vault.adapter;
@@ -4010,13 +4636,19 @@ ${this.settings.vaultId}`;
     this.dirty = new Set(Array.isArray(q.dirty) ? q.dirty : []);
     this.folderDirty = new Set(Array.isArray(q.folderDirty) ? q.folderDirty : []);
     this.pendingInferredDeletes = new Set(Array.isArray(q.pendingInferredDeletes) ? q.pendingInferredDeletes : []);
+    this.heldLocal = new Set(Array.isArray(q.heldLocal) ? q.heldLocal : []);
+    this.baselineOrphansPending = !!q.baselineOrphansPending;
     this.pendingFullReconcile = !!q.pendingFullReconcile;
     this.lastFullReconcile = Number((_b = q.lastFullReconcile) != null ? _b : 0);
     this.lastFullAttempt = Number((_c = q.lastFullAttempt) != null ? _c : 0);
-    this.schedulerVersion = Number((_d = q.schedulerVersion) != null ? _d : 0);
-    this.readOnlyGate = String((_e = q.readOnlyGate) != null ? _e : "");
-    this.vaultEpoch = String((_f = q.vaultEpoch) != null ? _f : "");
-    this.pendingEpoch = String((_g = q.pendingEpoch) != null ? _g : "");
+    if (q.fullRescan) this.fullRescan = true;
+    this.lastFullFailAt = Number((_d = q.lastFullFailAt) != null ? _d : 0);
+    this.fullFailStreak = Number((_e = q.fullFailStreak) != null ? _e : 0);
+    this.fullBackoffMs = Number((_f = q.fullBackoffMs) != null ? _f : 0);
+    this.schedulerVersion = Number((_g = q.schedulerVersion) != null ? _g : 0);
+    this.readOnlyGate = String((_h = q.readOnlyGate) != null ? _h : "");
+    this.vaultEpoch = String((_i = q.vaultEpoch) != null ? _i : "");
+    this.pendingEpoch = String((_j = q.pendingEpoch) != null ? _j : "");
     if (this.schedulerVersion < 1) {
       this.schedulerVersion = 1;
       this.pendingFullReconcile = true;
@@ -4030,9 +4662,15 @@ ${this.settings.vaultId}`;
       dirty: Array.from(this.dirty),
       folderDirty: Array.from(this.folderDirty),
       pendingInferredDeletes: Array.from(this.pendingInferredDeletes),
+      heldLocal: Array.from(this.heldLocal),
+      baselineOrphansPending: this.baselineOrphansPending,
       pendingFullReconcile: this.pendingFullReconcile,
       lastFullReconcile: this.lastFullReconcile,
       lastFullAttempt: this.lastFullAttempt,
+      fullRescan: this.fullRescan,
+      lastFullFailAt: this.lastFullFailAt,
+      fullFailStreak: this.fullFailStreak,
+      fullBackoffMs: this.fullBackoffMs,
       schedulerVersion: this.schedulerVersion,
       readOnlyGate: this.readOnlyGate,
       vaultEpoch: this.vaultEpoch,
@@ -4519,6 +5157,111 @@ var BulkDeleteConfirmModal = class extends import_obsidian.Modal {
   onClose() {
     this.contentEl.empty();
     this.resolve(false);
+  }
+};
+var BaselineOrphanModal = class extends import_obsidian.Modal {
+  constructor(app, paths) {
+    super(app);
+    this.resolve = () => {
+    };
+    this.decisions = {};
+    this.settled = false;
+    this.paths = paths;
+  }
+  openAndWait() {
+    return new Promise((resolve) => {
+      this.resolve = resolve;
+      this.open();
+    });
+  }
+  finish(all) {
+    var _a;
+    if (this.settled) return;
+    this.settled = true;
+    const out = {};
+    for (const p of this.paths) {
+      out[p] = (_a = all != null ? all : this.decisions[p]) != null ? _a : "keep";
+    }
+    this.resolve(out);
+    this.close();
+  }
+  onOpen() {
+    var _a, _b;
+    (_b = (_a = this.modalEl) == null ? void 0 : _a.addClass) == null ? void 0 : _b.call(_a, "cms-modal");
+    const el = this.contentEl;
+    el.empty();
+    el.createEl("h3", { text: "\u8FD9\u4E9B\u6587\u4EF6\u4E91\u7AEF\u6CA1\u6709" });
+    el.createEl("p", {
+      text: `\u91CD\u5EFA\u57FA\u7EBF\u540E\uFF0C\u53D1\u73B0 ${this.paths.length} \u4E2A\u6587\u4EF6\u5728\u672C\u5730\u6709\u3001\u4F46\u5F53\u524D\u4E91\u7AEF\u5B8C\u6574\u6E05\u5355\u91CC\u6CA1\u6709\uFF08\u5220\u9664\u8BB0\u5F55\u53EF\u80FD\u5DF2\u8FC7\u671F\uFF09\u3002\u8BF7\u9009\u62E9\u600E\u4E48\u5904\u7406\uFF0C\u4E0D\u4F1A\u81EA\u52A8\u4E0A\u4F20\u3002`
+    });
+    el.createEl("p", {
+      text: "\u7559\u672C\u5730\uFF1A\u53EA\u7559\u5728\u8FD9\u53F0\u8BBE\u5907\u3002\u6392\u9664\uFF1A\u52A0\u5165\u4E0D\u540C\u6B65\u5217\u8868\u3002\u4E0A\u4F20\uFF1A\u4F5C\u4E3A\u65B0\u6587\u4EF6\u4F20\u5230\u4E91\u7AEF\u3002\u5173\u6389\u7A97\u53E3\u7B49\u4E8E\u5168\u90E8\u7559\u672C\u5730\u3002",
+      cls: "setting-item-description"
+    });
+    const bulk = el.createDiv({ cls: "modal-button-container" });
+    const keepAll = bulk.createEl("button", { text: "\u5168\u90E8\u7559\u672C\u5730" });
+    keepAll.onclick = () => this.finish("keep");
+    const exclAll = bulk.createEl("button", { text: "\u5168\u90E8\u6392\u9664" });
+    exclAll.onclick = () => this.finish("exclude");
+    const upAll = bulk.createEl("button", { text: "\u5168\u90E8\u4E0A\u4F20", cls: "mod-cta" });
+    upAll.onclick = () => this.finish("upload");
+    const box = el.createDiv();
+    box.style.maxHeight = "min(50vh, 420px)";
+    box.style.overflowY = "auto";
+    box.style.margin = "8px 0 12px";
+    const paintRow = (row2, path) => {
+      const cur = this.decisions[path] || "";
+      row2.empty();
+      row2.style.display = "flex";
+      row2.style.alignItems = "center";
+      row2.style.flexWrap = "wrap";
+      row2.style.gap = "8px";
+      row2.style.padding = "6px 0";
+      row2.style.borderBottom = "1px solid var(--background-modifier-border)";
+      const name = row2.createEl("span", { text: path });
+      name.style.flex = "1 1 180px";
+      name.style.fontSize = "13px";
+      name.style.wordBreak = "break-all";
+      if (cur) {
+        name.style.color = "var(--text-muted)";
+        const mark = row2.createEl("span", {
+          text: cur === "keep" ? "\u7559\u672C\u5730" : cur === "exclude" ? "\u6392\u9664" : "\u4E0A\u4F20"
+        });
+        mark.style.fontSize = "11px";
+        mark.style.color = "var(--text-muted)";
+      }
+      const mk = (label, d, cls) => {
+        var _a2, _b2;
+        const b = row2.createEl("button", { text: label });
+        if (cls) (_a2 = b.addClass) == null ? void 0 : _a2.call(b, cls);
+        if (cur === d) (_b2 = b.setAttribute) == null ? void 0 : _b2.call(b, "disabled", "true");
+        b.onclick = () => {
+          this.decisions[path] = d;
+          paintRow(row2, path);
+        };
+      };
+      mk("\u7559\u672C\u5730", "keep");
+      mk("\u6392\u9664", "exclude");
+      mk("\u4E0A\u4F20", "upload");
+    };
+    for (const p of this.paths) {
+      const row2 = box.createDiv();
+      paintRow(row2, p);
+    }
+    const row = el.createDiv({ cls: "modal-button-container" });
+    const cancel = row.createEl("button", { text: "\u5168\u90E8\u7559\u672C\u5730\u5E76\u5173\u95ED" });
+    cancel.onclick = () => this.finish("keep");
+    const done = row.createEl("button", { text: "\u5B8C\u6210", cls: "mod-cta" });
+    done.onclick = () => this.finish();
+  }
+  onClose() {
+    var _a;
+    this.contentEl.empty();
+    if (this.settled) return;
+    this.settled = true;
+    const out = {};
+    for (const p of this.paths) out[p] = (_a = this.decisions[p]) != null ? _a : "keep";
+    this.resolve(out);
   }
 };
 var NoteSearchModal = class extends import_obsidian.Modal {
@@ -5738,7 +6481,9 @@ var SyncSettingTab = class extends import_obsidian.PluginSettingTab {
     containerEl.addClass("cms-settings");
     if (this.plugin.gateReason()) {
       const why = this.plugin.gateReason() === "epoch" ? "\u670D\u52A1\u5668\u4ED3\u5E93\u88AB\u91CD\u5EFA\uFF08\u6362\u5E93\uFF09" : this.plugin.gateReason() === "rollback" ? "\u670D\u52A1\u5668\u7248\u672C\u56DE\u9000" : "\u79BB\u7EBF\u8FC7\u4E45\uFF0C\u90E8\u5206\u5220\u9664\u8BB0\u5F55\u5DF2\u8FC7\u671F";
-      new import_obsidian.Setting(containerEl).setName("\u26A0\uFE0F \u540C\u6B65\u4FDD\u62A4\u4E2D").setDesc(`${why}\u3002\u786E\u8BA4\u524D\u4E0D\u4F1A\u63A8\u9001\u6216\u5220\u9664\u3002\u786E\u8BA4\u540E\u5C06\u4FDD\u7559\u672C\u5730\u6587\u4EF6\u3001\u6309\u670D\u52A1\u7AEF\u6E05\u5355\u91CD\u5EFA\u57FA\u7EBF\uFF08\u540C\u5185\u5BB9\u4E0D\u91CD\u4E0B\uFF09\u3002`).addButton(
+      new import_obsidian.Setting(containerEl).setName("\u26A0\uFE0F \u540C\u6B65\u4FDD\u62A4\u4E2D").setDesc(
+        `${why}\u3002\u786E\u8BA4\u524D\u4E0D\u4F1A\u63A8\u9001\u6216\u5220\u9664\u3002\u786E\u8BA4\u540E\u6309\u670D\u52A1\u7AEF\u6E05\u5355\u91CD\u5EFA\u57FA\u7EBF\uFF08\u540C\u5185\u5BB9\u4E0D\u91CD\u4E0B\uFF09\uFF1B\u672C\u5730\u6709\u800C\u4E91\u7AEF\u6CA1\u6709\u7684\u6587\u4EF6\u4F1A\u8BA9\u4F60\u9009\u62E9\u7559\u672C\u5730 / \u6392\u9664 / \u4E0A\u4F20\uFF0C\u4E0D\u4F1A\u9759\u9ED8\u63A8\u56DE\u4E91\u7AEF\u3002`
+      ).addButton(
         (b) => b.setButtonText("\u786E\u8BA4\u5E76\u91CD\u5EFA\u540C\u6B65\u57FA\u7EBF").setWarning().onClick(async () => {
           await this.plugin.confirmRebuildBaseline();
           this.display();
