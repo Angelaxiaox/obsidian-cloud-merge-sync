@@ -437,3 +437,102 @@ export function pathStatusesReadyForPull(infos: RemotePathInfo[]): boolean {
 	}
 	return true;
 }
+
+/* ---------------------- 队列文件原子写 / 恢复 ---------------------- */
+
+export const QUEUE_TMP_SUFFIX = ".tmp";
+export const QUEUE_BAK_SUFFIX = ".bak";
+
+/** Obsidian DataAdapter 里我们用到的文本文件接口 */
+export type TextFileAdapter = {
+	exists(path: string): Promise<boolean>;
+	read(path: string): Promise<string>;
+	write(path: string, data: string): Promise<void>;
+	rename(from: string, to: string): Promise<void>;
+	remove(path: string): Promise<void>;
+	stat?(path: string): Promise<{ mtime?: number; size?: number } | null>;
+};
+
+export function isDestExistsError(e: unknown): boolean {
+	const msg = String((e as any)?.message ?? e ?? "");
+	return /already exists|EEXIST|file exists|destination.*exists/i.test(msg);
+}
+
+/** sync-queue.json 合法快照：对象（非数组），损坏/半截 JSON 返回 null */
+export function parseQueueSnapshot(raw: string): Record<string, unknown> | null {
+	try {
+		const q = JSON.parse(raw);
+		if (!q || typeof q !== "object" || Array.isArray(q)) return null;
+		return q as Record<string, unknown>;
+	} catch {
+		return null;
+	}
+}
+
+export type QueueCandidate = {
+	ok: boolean;
+	mtime: number;
+};
+
+/**
+ * 启动时选哪份队列。tmp 合法且不比 dest 旧（mtime >= dest）就用 tmp，避免 rename
+ * 失败后把 dirty 丢在 .tmp 里。dest 缺失时 bak 兜底（dest→bak 旋转中途崩溃）。
+ * mtime 都拿不到时偏向 tmp：那是刚写完、还没换上去的完整快照。
+ */
+export function chooseQueueFile(
+	dest: QueueCandidate,
+	tmp: QueueCandidate,
+	bak?: QueueCandidate
+): "dest" | "tmp" | "bak" | "none" {
+	if (tmp.ok && dest.ok) return tmp.mtime >= dest.mtime ? "tmp" : "dest";
+	if (tmp.ok) return "tmp";
+	if (dest.ok) return "dest";
+	if (bak?.ok) return "bak";
+	return "none";
+}
+
+async function ignoreFail(fn: () => Promise<unknown>): Promise<void> {
+	try {
+		await fn();
+	} catch {
+		/* 清理失败不影响主路径 */
+	}
+}
+
+/**
+ * 先写完整 tmp，再换成 dest。Obsidian 桌面/iOS 的 adapter.rename 都不会覆盖已存在
+ * 的目标（桌面抛 Destination file already exists!），所以 dest 在时先旋转到 .bak。
+ * 不会截断 dest：崩溃最多留下完整 dest / tmp / bak 之一。
+ */
+export async function atomicWriteText(adapter: TextFileAdapter, dest: string, data: string): Promise<void> {
+	const tmp = dest + QUEUE_TMP_SUFFIX;
+	const bak = dest + QUEUE_BAK_SUFFIX;
+	await adapter.write(tmp, data);
+	let destExists = false;
+	try {
+		destExists = await adapter.exists(dest);
+	} catch {
+		destExists = false;
+	}
+	if (destExists) {
+		await ignoreFail(() => adapter.remove(bak));
+		try {
+			await adapter.rename(dest, bak);
+		} catch {
+			// 旋转失败就删 dest：tmp 已是完整新快照，loadQueue 能从 tmp 恢复
+			await ignoreFail(() => adapter.remove(dest));
+		}
+	}
+	try {
+		await adapter.rename(tmp, dest);
+	} catch (e) {
+		// dest 仍在或 iOS 文案不同：write 可覆盖；tmp 仍是完整备份
+		if (!destExists && !isDestExistsError(e)) {
+			const still = await adapter.exists(dest).catch(() => false);
+			if (!still) throw e;
+		}
+		await adapter.write(dest, data);
+		await ignoreFail(() => adapter.remove(tmp));
+	}
+	await ignoreFail(() => adapter.remove(bak));
+}

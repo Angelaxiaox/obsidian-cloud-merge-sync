@@ -19,13 +19,19 @@ import {
 	shouldIgnoreNoteEvent,
 	shouldRunFull,
 	parsePathStatusResponse,
+	parseQueueSnapshot,
 	pathStatusFromManifest,
 	pathStatusesReadyForPull,
 	remoteLiveFromPathStatus,
 	isPathStatusUnsupported,
+	isDestExistsError,
 	chunkPaths,
 	folderShouldSkipDelete,
 	PATH_STATUS_BATCH,
+	atomicWriteText,
+	chooseQueueFile,
+	QUEUE_TMP_SUFFIX,
+	QUEUE_BAK_SUFFIX,
 } from "../src/sync-logic";
 
 describe("D3 collectBaselineOrphans", () => {
@@ -474,5 +480,88 @@ describe("path-status query (since=0 replacement)", () => {
 		assert.equal(chunkPaths(Array.from({ length: 2049 }, (_, i) => `p${i}`)).length, 2);
 		assert.equal(chunkPaths(Array.from({ length: 2048 }, (_, i) => `p${i}`)).length, 1);
 		assert.equal(chunkPaths(["a", "b", "c"], 2).length, 2);
+	});
+});
+
+describe("queue snapshot choose + parse", () => {
+	it("prefers newer valid tmp over dest", () => {
+		assert.equal(chooseQueueFile({ ok: true, mtime: 10 }, { ok: true, mtime: 20 }), "tmp");
+		assert.equal(chooseQueueFile({ ok: true, mtime: 20 }, { ok: true, mtime: 20 }), "tmp");
+		assert.equal(chooseQueueFile({ ok: true, mtime: 30 }, { ok: true, mtime: 20 }), "dest");
+	});
+
+	it("uses tmp when dest is missing or invalid", () => {
+		assert.equal(chooseQueueFile({ ok: false, mtime: 0 }, { ok: true, mtime: 5 }), "tmp");
+	});
+
+	it("falls back to bak when dest and tmp are unusable", () => {
+		assert.equal(
+			chooseQueueFile({ ok: false, mtime: 0 }, { ok: false, mtime: 0 }, { ok: true, mtime: 1 }),
+			"bak"
+		);
+		assert.equal(chooseQueueFile({ ok: false, mtime: 0 }, { ok: false, mtime: 0 }), "none");
+	});
+
+	it("rejects truncated JSON and arrays", () => {
+		assert.equal(parseQueueSnapshot("{"), null);
+		assert.equal(parseQueueSnapshot("[]"), null);
+		assert.equal(parseQueueSnapshot("null"), null);
+		assert.deepEqual(parseQueueSnapshot('{"dirty":["a.md"]}'), { dirty: ["a.md"] });
+	});
+
+	it("isDestExistsError matches Obsidian desktop wording", () => {
+		assert.equal(isDestExistsError(new Error("Destination file already exists!")), true);
+		assert.equal(isDestExistsError("EEXIST: file already exists"), true);
+		assert.equal(isDestExistsError(new Error("ENOENT")), false);
+	});
+});
+
+describe("atomicWriteText", () => {
+	function memAdapter() {
+		const files = new Map<string, string>();
+		const ops: string[] = [];
+		return {
+			files,
+			ops,
+			async exists(path: string) {
+				return files.has(path);
+			},
+			async read(path: string) {
+				if (!files.has(path)) throw new Error("ENOENT " + path);
+				return files.get(path)!;
+			},
+			async write(path: string, data: string) {
+				ops.push("write:" + path);
+				files.set(path, data);
+			},
+			async rename(from: string, to: string) {
+				ops.push("rename:" + from + "->" + to);
+				if (files.has(to)) throw new Error("Destination file already exists!");
+				if (!files.has(from)) throw new Error("ENOENT " + from);
+				files.set(to, files.get(from)!);
+				files.delete(from);
+			},
+			async remove(path: string) {
+				ops.push("remove:" + path);
+				files.delete(path);
+			},
+		};
+	}
+
+	it("replaces dest when it already exists without leaving a truncated dest", async () => {
+		const a = memAdapter();
+		await a.write("q.json", '{"dirty":[]}');
+		await atomicWriteText(a, "q.json", '{"dirty":["a.md"]}');
+		assert.equal(await a.read("q.json"), '{"dirty":["a.md"]}');
+		assert.equal(await a.exists("q.json" + QUEUE_TMP_SUFFIX), false);
+		assert.equal(await a.exists("q.json" + QUEUE_BAK_SUFFIX), false);
+		assert.ok(JSON.parse(await a.read("q.json")).dirty.includes("a.md"));
+	});
+
+	it("creates dest on first write", async () => {
+		const a = memAdapter();
+		await atomicWriteText(a, "q.json", '{"v":1}');
+		assert.equal(await a.read("q.json"), '{"v":1}');
+		assert.equal(await a.exists("q.json" + QUEUE_TMP_SUFFIX), false);
 	});
 });

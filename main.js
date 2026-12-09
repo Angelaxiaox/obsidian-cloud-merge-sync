@@ -54,6 +54,16 @@ var import_obsidian = require("obsidian");
 // src/changelog.ts
 var CHANGELOG = [
   {
+    version: "0.11.3",
+    date: "2026-12-09",
+    items: [],
+    fixes: [
+      "\u961F\u5217\u843D\u76D8\uFF1A\u76EE\u6807\u6587\u4EF6\u5DF2\u5B58\u5728\u65F6\u4E5F\u80FD\u66FF\u6362 sync-queue.json\uFF0C\u4E0D\u518D\u56E0 Destination file already exists \u5728\u4E0A\u4F20\u524D\u6574\u8F6E\u5931\u8D25",
+      "\u542F\u52A8\u65F6\u82E5 sync-queue.json.tmp \u662F\u66F4\u65B0\u7684\u5408\u6CD5\u5FEB\u7167\u5219\u7528\u5B83\u6062\u590D\uFF0C\u907F\u514D rename \u5931\u8D25\u540E\u4E22\u6389 dirty",
+      "\u9759\u9ED8\u540C\u6B65\uFF08\u7F16\u8F91/watch/\u91CD\u8BD5\uFF09\u8FDE\u7EED\u5931\u8D25\u540E\u4E0D\u518D\u5F39\u300C\u540C\u6B65\u5931\u8D25\u300D\u7A97\uFF0C\u53EA\u66F4\u65B0\u72B6\u6001\u680F\uFF1B\u624B\u52A8\u540C\u6B65\u4ECD\u63D0\u793A"
+    ]
+  },
+  {
     version: "0.11.2",
     date: "2026-12-09",
     items: [],
@@ -877,6 +887,65 @@ function pathStatusesReadyForPull(infos) {
     if (i.kind === "live" && !i.dir && !((_a = i.entry) == null ? void 0 : _a.hash)) return false;
   }
   return true;
+}
+var QUEUE_TMP_SUFFIX = ".tmp";
+var QUEUE_BAK_SUFFIX = ".bak";
+function isDestExistsError(e) {
+  var _a, _b;
+  const msg = String((_b = (_a = e == null ? void 0 : e.message) != null ? _a : e) != null ? _b : "");
+  return /already exists|EEXIST|file exists|destination.*exists/i.test(msg);
+}
+function parseQueueSnapshot(raw) {
+  try {
+    const q = JSON.parse(raw);
+    if (!q || typeof q !== "object" || Array.isArray(q)) return null;
+    return q;
+  } catch (e) {
+    return null;
+  }
+}
+function chooseQueueFile(dest, tmp, bak) {
+  if (tmp.ok && dest.ok) return tmp.mtime >= dest.mtime ? "tmp" : "dest";
+  if (tmp.ok) return "tmp";
+  if (dest.ok) return "dest";
+  if (bak == null ? void 0 : bak.ok) return "bak";
+  return "none";
+}
+async function ignoreFail(fn) {
+  try {
+    await fn();
+  } catch (e) {
+  }
+}
+async function atomicWriteText(adapter, dest, data) {
+  const tmp = dest + QUEUE_TMP_SUFFIX;
+  const bak = dest + QUEUE_BAK_SUFFIX;
+  await adapter.write(tmp, data);
+  let destExists = false;
+  try {
+    destExists = await adapter.exists(dest);
+  } catch (e) {
+    destExists = false;
+  }
+  if (destExists) {
+    await ignoreFail(() => adapter.remove(bak));
+    try {
+      await adapter.rename(dest, bak);
+    } catch (e) {
+      await ignoreFail(() => adapter.remove(dest));
+    }
+  }
+  try {
+    await adapter.rename(tmp, dest);
+  } catch (e) {
+    if (!destExists && !isDestExistsError(e)) {
+      const still = await adapter.exists(dest).catch(() => false);
+      if (!still) throw e;
+    }
+    await adapter.write(dest, data);
+    await ignoreFail(() => adapter.remove(tmp));
+  }
+  await ignoreFail(() => adapter.remove(bak));
 }
 
 // src/main.ts
@@ -2317,7 +2386,7 @@ ${this.settings.vaultId}`;
         if (!quiet) {
           new import_obsidian.Notice(`\u540C\u6B65\u4E2D\u65AD\uFF1A${msg}\uFF1B${Math.round(wait / 1e3)} \u79D2\u540E\u81EA\u52A8\u7EED\u4F20`, 8e3);
         }
-      } else {
+      } else if (!quiet) {
         new import_obsidian.Notice("\u540C\u6B65\u5931\u8D25\uFF1A" + msg, 1e4);
       }
     } finally {
@@ -3804,7 +3873,9 @@ ${this.settings.vaultId}`;
       }
       const rec = this.files[p];
       const size = (_c = (_b = af.stat) == null ? void 0 : _b.size) != null ? _c : 0;
-      if (rec && typeof rec.size === "number" && size === rec.size && Math.abs(((_e = (_d = af.stat) == null ? void 0 : _d.mtime) != null ? _e : 0) - rec.mtime) <= 2e3) {
+      const sizeMatches = rec && typeof rec.size === "number" && size === rec.size;
+      const mtimeClose = rec && Math.abs(((_e = (_d = af.stat) == null ? void 0 : _d.mtime) != null ? _e : 0) - rec.mtime) <= 2e3;
+      if (sizeMatches && (mtimeClose || size <= BIG_THRESHOLD)) {
         if (size > BIG_THRESHOLD) {
           this.dirty.delete(p);
           continue;
@@ -4615,16 +4686,47 @@ ${this.settings.vaultId}`;
   queuePath() {
     return `${this.pluginDir()}/sync-queue.json`;
   }
+  /** 读一份队列候选：不存在/损坏 → ok=false；mtime 来自 adapter.stat */
+  async readQueueCandidate(adapter, path) {
+    var _a;
+    try {
+      if (!await adapter.exists(path)) return { ok: false, mtime: 0, data: null };
+      let mtime = 0;
+      try {
+        const st = adapter.stat ? await adapter.stat(path) : null;
+        mtime = Number((_a = st == null ? void 0 : st.mtime) != null ? _a : 0) || 0;
+      } catch (e) {
+      }
+      const parsed = parseQueueSnapshot(await adapter.read(path));
+      if (!parsed) return { ok: false, mtime, data: null };
+      return { ok: true, mtime, data: parsed };
+    } catch (e) {
+      console.warn("[cloud-merge-sync] \u961F\u5217\u6587\u4EF6\u8BFB\u53D6\u5931\u8D25:", path, e);
+      return { ok: false, mtime: 0, data: null };
+    }
+  }
   /** 读 sync-queue.json；缺失/损坏时用空队列重建，并强制一次全量补回旧版未落盘的 dirty */
   async loadQueue() {
     var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j;
+    const adapter = this.app.vault.adapter;
+    const p = this.queuePath();
+    const dest = await this.readQueueCandidate(adapter, p);
+    const tmp = await this.readQueueCandidate(adapter, p + QUEUE_TMP_SUFFIX);
+    const bak = await this.readQueueCandidate(adapter, p + QUEUE_BAK_SUFFIX);
+    const which = chooseQueueFile(dest, tmp, bak);
     let q = null;
-    try {
-      const adapter = this.app.vault.adapter;
-      const p = this.queuePath();
-      if (await adapter.exists(p)) q = JSON.parse(await adapter.read(p));
-    } catch (e) {
-      console.warn("[cloud-merge-sync] sync-queue.json \u8BFB\u53D6\u5931\u8D25\uFF0C\u6309\u7A7A\u961F\u5217\u91CD\u5EFA:", e);
+    if (which === "tmp") {
+      q = tmp.data;
+      console.warn(
+        "[cloud-merge-sync] \u4ECE sync-queue.json.tmp \u6062\u590D\u961F\u5217\uFF08dirty",
+        Array.isArray(q == null ? void 0 : q.dirty) ? q.dirty.length : 0,
+        "\uFF09"
+      );
+    } else if (which === "bak") {
+      q = bak.data;
+      console.warn("[cloud-merge-sync] \u4ECE sync-queue.json.bak \u6062\u590D\u961F\u5217");
+    } else if (which === "dest") {
+      q = dest.data;
     }
     if (!q || typeof q !== "object") {
       this.pendingFullReconcile = true;
@@ -4649,13 +4751,14 @@ ${this.settings.vaultId}`;
     this.readOnlyGate = String((_h = q.readOnlyGate) != null ? _h : "");
     this.vaultEpoch = String((_i = q.vaultEpoch) != null ? _i : "");
     this.pendingEpoch = String((_j = q.pendingEpoch) != null ? _j : "");
+    const needRewrite = which === "tmp" || which === "bak" || this.schedulerVersion < 1;
     if (this.schedulerVersion < 1) {
       this.schedulerVersion = 1;
       this.pendingFullReconcile = true;
-      await this.persistQueue();
     }
+    if (needRewrite) await this.persistQueue();
   }
-  /** 原子写队列：临时文件 + rename；串行化避免并发互相覆盖 */
+  /** 原子写队列：完整 tmp + 替换 dest（目标已存在也能成功）；串行化避免并发互相覆盖 */
   persistQueue() {
     const snapshot = {
       version: 1,
@@ -4679,10 +4782,7 @@ ${this.settings.vaultId}`;
     const prev = this.queueChain.catch(() => void 0);
     this.queueChain = prev.then(async () => {
       const adapter = this.app.vault.adapter;
-      const p = this.queuePath();
-      const tmp = p + ".tmp";
-      await adapter.write(tmp, JSON.stringify(snapshot));
-      await adapter.rename(tmp, p);
+      await atomicWriteText(adapter, this.queuePath(), JSON.stringify(snapshot));
     });
     return this.queueChain;
   }
