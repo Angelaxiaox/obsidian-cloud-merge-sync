@@ -27,6 +27,7 @@ __export(main_exports, {
   DeletedModal: () => DeletedModal,
   DeviceTokenModal: () => DeviceTokenModal,
   EMPTY_QUEUED_SYNC: () => EMPTY_QUEUED_SYNC,
+  PATH_STATUS_ENDPOINT: () => PATH_STATUS_ENDPOINT,
   applyBaselineDecisionState: () => applyBaselineDecisionState,
   candidateInferredDeletes: () => candidateInferredDeletes,
   collectBaselineOrphans: () => collectBaselineOrphans,
@@ -38,6 +39,8 @@ __export(main_exports, {
   mergeInferredDeletes: () => mergeInferredDeletes,
   nextFullBackoffMs: () => nextFullBackoffMs,
   parseConflictHunks: () => parseConflictHunks,
+  parsePathStatusResponse: () => parsePathStatusResponse,
+  pathStatusFromManifest: () => pathStatusFromManifest,
   queueSyncRequest: () => queueSyncRequest,
   queuedRerunArgs: () => queuedRerunArgs,
   shouldIgnoreNoteEvent: () => shouldIgnoreNoteEvent,
@@ -707,6 +710,158 @@ function isSoftWatchError(msg) {
     String(msg != null ? msg : "")
   );
 }
+var PATH_STATUS_ENDPOINT = "/v1/path-status";
+var PATH_STATUS_BATCH = 200;
+function isPathStatusUnsupported(status) {
+  return status === 404 || status === 405 || status === 501;
+}
+function chunkPaths(paths, size = PATH_STATUS_BATCH) {
+  const out = [];
+  for (let i = 0; i < paths.length; i += size) out.push(paths.slice(i, i + size));
+  return out;
+}
+function normalizePathKind(raw, item) {
+  const s = String(raw != null ? raw : "").toLowerCase();
+  if (s === "live" || s === "ok" || s === "present" || s === "file" || s === "dir") return "live";
+  if (s === "deleted" || s === "tombstone" || s === "gone") return "deleted";
+  if (s === "absent" || s === "missing" || s === "none" || s === "unknown") return "absent";
+  if (item == null ? void 0 : item.deleted) return "deleted";
+  if (item && (item.hash || item.dir || item.is_dir)) return "live";
+  return null;
+}
+function liveChildrenFlag(item) {
+  if (!item || typeof item !== "object") return void 0;
+  if (typeof item.has_live_children === "boolean") return item.has_live_children;
+  if (typeof item.hasLiveChildren === "boolean") return item.hasLiveChildren;
+  if (typeof item.live_child_count === "number") return item.live_child_count > 0;
+  if (typeof item.child_count === "number") return item.child_count > 0;
+  if (Array.isArray(item.children)) return item.children.length > 0;
+  return void 0;
+}
+function remotePathInfoFromItem(path, item) {
+  var _a, _b, _c, _d;
+  if (item == null) return { path, kind: "absent", dir: false };
+  if (typeof item === "string") {
+    return { path, kind: (_a = normalizePathKind(item)) != null ? _a : "absent", dir: false };
+  }
+  const dir = !!(item.dir || item.is_dir);
+  const kind = (_d = normalizePathKind((_c = (_b = item.status) != null ? _b : item.state) != null ? _c : item.kind, item)) != null ? _d : "absent";
+  const info = { path, kind, dir };
+  const kids = liveChildrenFlag(item);
+  if (typeof kids === "boolean") info.hasLiveChildren = kids;
+  if (kind !== "absent") {
+    info.entry = {
+      path,
+      hash: item.hash ? String(item.hash) : void 0,
+      size: item.size,
+      mtime: item.mtime,
+      rev: item.rev,
+      dir,
+      deleted: kind === "deleted"
+    };
+  }
+  return info;
+}
+function parsePathStatusResponse(body, requested) {
+  var _a, _b, _c;
+  if (!body || typeof body !== "object") return null;
+  const map = /* @__PURE__ */ new Map();
+  const dict = body.paths;
+  const hasDict = dict && typeof dict === "object" && !Array.isArray(dict);
+  if (hasDict) {
+    for (const [p, v] of Object.entries(dict)) {
+      if (!p) continue;
+      map.set(p, remotePathInfoFromItem(p, v));
+    }
+  }
+  const arr = (_b = (_a = body.entries) != null ? _a : body.results) != null ? _b : body.files;
+  if (Array.isArray(arr)) {
+    for (const it of arr) {
+      const p = String((_c = it == null ? void 0 : it.path) != null ? _c : "");
+      if (!p) continue;
+      map.set(p, remotePathInfoFromItem(p, it));
+    }
+  }
+  if (!hasDict && !Array.isArray(arr)) return null;
+  return requested.map((p) => {
+    var _a2;
+    return (_a2 = map.get(p)) != null ? _a2 : { path: p, kind: "absent", dir: false };
+  });
+}
+function pathStatusFromManifest(entries, requested, opts = {}) {
+  var _a;
+  const byPath = /* @__PURE__ */ new Map();
+  const liveFiles = [];
+  for (const e of entries != null ? entries : []) {
+    const p = String((_a = e == null ? void 0 : e.path) != null ? _a : "");
+    if (!p) continue;
+    byPath.set(p, e);
+    if (!e.deleted && !e.dir) liveFiles.push(p);
+  }
+  return requested.map((p) => {
+    const e = byPath.get(p);
+    let info;
+    if (!e) info = { path: p, kind: "absent", dir: false };
+    else if (e.deleted) {
+      info = {
+        path: p,
+        kind: "deleted",
+        dir: !!e.dir,
+        entry: {
+          path: p,
+          hash: e.hash,
+          size: e.size,
+          mtime: e.mtime,
+          rev: e.rev,
+          dir: !!e.dir,
+          deleted: true
+        }
+      };
+    } else {
+      info = {
+        path: p,
+        kind: "live",
+        dir: !!e.dir,
+        entry: {
+          path: p,
+          hash: e.hash,
+          size: e.size,
+          mtime: e.mtime,
+          rev: e.rev,
+          dir: !!e.dir,
+          deleted: false
+        }
+      };
+    }
+    if (opts.children) info.hasLiveChildren = folderPrefixHasLiveFile(p, liveFiles);
+    return info;
+  });
+}
+function folderPrefixHasLiveFile(folder, liveFiles) {
+  const prefix = folder + "/";
+  for (const f of liveFiles) {
+    if (f === folder || f.startsWith(prefix)) return true;
+  }
+  return false;
+}
+function folderHasLiveChildren(folder, info) {
+  if (info && typeof info.hasLiveChildren === "boolean") return info.hasLiveChildren;
+  return "unknown";
+}
+function remoteLiveFromPathStatus(infos) {
+  const out = /* @__PURE__ */ new Set();
+  for (const i of infos) {
+    if (i.kind === "live" && !i.dir) out.add(i.path);
+  }
+  return out;
+}
+function pathStatusesReadyForPull(infos) {
+  var _a;
+  for (const i of infos) {
+    if (i.kind === "live" && !i.dir && !((_a = i.entry) == null ? void 0 : _a.hash)) return false;
+  }
+  return true;
+}
 
 // src/main.ts
 var DEFAULTS = {
@@ -946,6 +1101,8 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
     /** watch 连续失败 ≥3 次降级为 5 分钟轮询；成功一轮后自动恢复实时（Phase 2） */
     this.watchFailures = 0;
     this.watchDegraded = false;
+    /** 本会话确认服务端没有 /v1/path-status（404 后不再打，直接 since=0） */
+    this.pathStatusMissing = false;
     /** 最近一次有网络活动的时刻：判活用，iOS 挂起后靠它识别“假死” */
     this.lastTick = Date.now();
     /* --------------------------- 同步 --------------------------- */
@@ -2888,39 +3045,92 @@ ${this.settings.vaultId}`;
     return String((_c = e == null ? void 0 : e.message) != null ? _c : e);
   }
   /**
-   * 批量删除保护。手机端 Obsidian 刚更新/刚启动时，vault 的文件索引可能还没加载完，
-   * 这时全量扫描会看到“0 个或明显变少的文件”，旧逻辑会把它们当成用户删除并推到云端。
-   * 这里在发出任何 delete 之前做一次比例检查；文件和目录合并计算，分母是跟踪文件数 + 目录数。
-   * 确认要批量删除的人可以临时打开设置里的开关。
+   * 按路径问服务端状态：优先 POST /v1/path-status（路径未最终确定），
+   * 旧服务端 404 或响应缺字段时退回 GET manifest?since=0。
    */
+  async queryRemotePaths(paths, opts = {}) {
+    var _a;
+    const unique = Array.from(new Set(paths.filter(Boolean)));
+    if (!unique.length) return [];
+    if (!this.pathStatusMissing) {
+      try {
+        const merged = [];
+        for (const batch of chunkPaths(unique)) {
+          const body = await this.post(PATH_STATUS_ENDPOINT, {
+            vault: this.settings.vaultId,
+            paths: batch,
+            children: !!opts.children
+          });
+          const parsed = parsePathStatusResponse(body, batch);
+          if (!parsed) {
+            const err = new Error("path-status \u54CD\u5E94\u65E0\u6CD5\u89E3\u6790");
+            err.status = 400;
+            throw err;
+          }
+          merged.push(...parsed);
+        }
+        if (!opts.needEntry || pathStatusesReadyForPull(merged)) return merged;
+        console.warn("[cloud-merge-sync] path-status \u7F3A hash\uFF0C\u6539\u7528\u5B8C\u6574\u6E05\u5355");
+      } catch (e) {
+        const status = Number((_a = e == null ? void 0 : e.status) != null ? _a : 0);
+        if (isPathStatusUnsupported(status)) {
+          this.pathStatusMissing = true;
+          console.warn("[cloud-merge-sync] \u670D\u52A1\u7AEF\u6CA1\u6709 path-status\uFF0C\u6539\u7528\u5B8C\u6574\u6E05\u5355");
+        } else if (status === 401 || status === 403) {
+          throw e;
+        } else if (this.isFatal(e) && status !== 400) {
+          throw e;
+        } else {
+          console.warn("[cloud-merge-sync] path-status \u5931\u8D25\uFF0C\u6539\u7528\u5B8C\u6574\u6E05\u5355:", e);
+        }
+      }
+    }
+    return this.queryRemotePathsViaManifest(unique, opts);
+  }
+  async queryRemotePathsViaManifest(paths, opts = {}) {
+    const man = await this.getJson(
+      `/v1/manifest?vault=${encodeURIComponent(this.settings.vaultId)}&since=0`
+    );
+    const entries = Array.isArray(man == null ? void 0 : man.entries) ? man.entries : [];
+    this.lastFullManifestLive = /* @__PURE__ */ new Set();
+    for (const e of entries) {
+      if (!(e == null ? void 0 : e.deleted) && !(e == null ? void 0 : e.dir) && (e == null ? void 0 : e.path)) this.lastFullManifestLive.add(String(e.path));
+    }
+    const manRev = Number(man.rev);
+    if (manRev > 0) this.lastKnownServerRev = Math.max(this.lastKnownServerRev, manRev);
+    return pathStatusFromManifest(entries, paths, { children: !!opts.children });
+  }
   /**
-   * 推断删除达到阈值时，先按服务端权威清单核对，不再靠“本地没有”直接删云端：
+   * 推断删除达到阈值时，先按服务端权威状态核对，不再靠“本地没有”直接删云端：
    * - 服务端还活着：拉回本地（空目录建出来）；
    * - 服务端是墓碑：只清本地索引，不再发删除；
    * - 服务端没有：清掉陈旧索引。
    * 这样 12 个 manifest + 11 个 _resources 目录不会再凑成 23 条把整轮同步卡死。
    */
   async repairInferredMissing(fileDeletes, folderDeletes) {
+    var _a, _b;
     const repaired = /* @__PURE__ */ new Set();
     const token = this.runToken;
     const all = Array.from(/* @__PURE__ */ new Set([...fileDeletes, ...folderDeletes]));
     if (!all.length) return repaired;
-    const man = await this.getJson(
-      `/v1/manifest?vault=${encodeURIComponent(this.settings.vaultId)}&since=0`
-    );
-    const byPath = /* @__PURE__ */ new Map();
-    for (const e of man.entries) byPath.set(String(e.path), e);
+    const infos = await this.queryRemotePaths(all, { needEntry: true });
+    const byPath = new Map(infos.map((i) => [i.path, i]));
     for (const p of all) {
       if (token !== this.runToken) throw new Error(SUPERSEDED);
-      const e = byPath.get(p);
-      if (!e) {
+      const info = (_a = byPath.get(p)) != null ? _a : { path: p, kind: "absent", dir: false };
+      if (info.kind === "absent") {
         delete this.files[p];
         delete this.folders[p];
         repaired.add(p);
         continue;
       }
+      const entry = (_b = info.entry) != null ? _b : {
+        path: p,
+        deleted: info.kind === "deleted",
+        dir: info.dir
+      };
       try {
-        await this.pullOne(e);
+        await this.pullOne(entry);
         repaired.add(p);
       } catch (err) {
         if (this.isFatal(err)) throw err;
@@ -2931,6 +3141,12 @@ ${this.settings.vaultId}`;
     await this.cleanupDeletedDirs();
     return repaired;
   }
+  /**
+   * 批量删除保护。手机端 Obsidian 刚更新/刚启动时，vault 的文件索引可能还没加载完，
+   * 这时全量扫描会看到“0 个或明显变少的文件”，旧逻辑会把它们当成用户删除并推到云端。
+   * 这里在发出任何 delete 之前做一次比例检查；文件和目录合并计算，分母是跟踪文件数 + 目录数。
+   * 确认要批量删除的人可以临时打开设置里的开关。
+   */
   assertDeleteSafety(localFiles, localEntries, fileDeletes, folderDeletes = []) {
     if (this.settings.allowBulkDelete) return;
     const trackedFiles = Object.keys(this.files).length;
@@ -3027,16 +3243,12 @@ ${this.settings.vaultId}`;
     var _a, _b, _c, _d;
     if (!folderDeletes.length) return;
     const token = this.runToken;
-    let live = null;
+    let childByPath = null;
     try {
-      const man = await this.getJson(
-        `/v1/manifest?vault=${encodeURIComponent(this.settings.vaultId)}&since=0`
-      );
-      live = new Set(
-        man.entries.filter((e) => !e.deleted && !e.dir).map((e) => String(e.path))
-      );
+      const infos = await this.queryRemotePaths(folderDeletes, { children: true });
+      childByPath = new Map(infos.map((i) => [i.path, i]));
     } catch (e) {
-      console.warn("[cloud-merge-sync] \u76EE\u5F55\u5220\u9664\u524D\u53D6 manifest \u5931\u8D25\uFF0C\u9000\u56DE\u9010\u4E2A\u5220\u9664:", e);
+      console.warn("[cloud-merge-sync] \u76EE\u5F55\u5220\u9664\u524D\u67E5\u8BE2\u8DEF\u5F84\u72B6\u6001\u5931\u8D25\uFF0C\u9000\u56DE\u9010\u4E2A\u5220\u9664:", e);
     }
     let aborted = false;
     for (const p of folderDeletes) {
@@ -3046,15 +3258,9 @@ ${this.settings.vaultId}`;
       if (this.app.vault.getAbstractFileByPath(p)) continue;
       const prefix = p + "/";
       if (Object.keys(this.files).some((f) => f === p || f.startsWith(prefix))) continue;
-      if (live) {
-        let hasLiveChild = false;
-        for (const f of live) {
-          if (f === p || f.startsWith(prefix)) {
-            hasLiveChild = true;
-            break;
-          }
-        }
-        if (hasLiveChild) {
+      if (childByPath) {
+        const kids = folderHasLiveChildren(p, childByPath.get(p));
+        if (kids === true) {
           console.warn("[cloud-merge-sync] \u76EE\u5F55\u4ECD\u6709\u670D\u52A1\u7AEF\u5B58\u6D3B\u5B50\u9879\uFF0C\u4FDD\u7559\u5F85\u5220:", p);
           continue;
         }
@@ -3442,14 +3648,9 @@ ${this.settings.vaultId}`;
     let remote = this.lastFullManifestLive;
     if (!remote.size) {
       try {
-        const man = await this.getJson(
-          `/v1/manifest?vault=${encodeURIComponent(this.settings.vaultId)}&since=0`
-        );
-        remote = /* @__PURE__ */ new Set();
-        for (const e of man.entries) {
-          if (!(e == null ? void 0 : e.deleted) && !(e == null ? void 0 : e.dir) && (e == null ? void 0 : e.path)) remote.add(String(e.path));
-        }
-        this.lastFullManifestLive = remote;
+        const localFiles = this.app.vault.getFiles().map((f) => String(f.path)).filter(Boolean);
+        const infos = await this.queryRemotePaths(localFiles);
+        remote = this.lastFullManifestLive.size ? this.lastFullManifestLive : remoteLiveFromPathStatus(infos);
       } catch (e) {
         if (this.isFatal(e)) throw e;
         return;

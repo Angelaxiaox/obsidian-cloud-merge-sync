@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import CloudMergeSync, { BaselineOrphanModal } from "../src/main";
 import { TFile, notices } from "obsidian";
-import { mergeInferredDeletes } from "../src/sync-logic";
+import { mergeInferredDeletes, PATH_STATUS_ENDPOINT } from "../src/sync-logic";
 
 function mockApp(files: { path: string }[] = []) {
 	const byPath = new Map(files.map((f) => [f.path, f]));
@@ -372,5 +372,153 @@ describe("persist fullRescan / backoff across restart", () => {
 		assert.equal((p2 as any).lastFullFailAt, 42);
 		assert.equal((p2 as any).fullFailStreak, 3);
 		assert.equal((p2 as any).fullBackoffMs, 120000);
+	});
+});
+
+describe("queryRemotePaths + repair / folder deletes", () => {
+	function httpErr(status: number, msg = ""): any {
+		const e: any = new Error(`HTTP ${status} ${msg}`);
+		e.status = status;
+		return e;
+	}
+
+	it("repairInferredMissing prefers path-status: absent clears index, never POSTs delete", async () => {
+		const p = plugin();
+		p.settings.serverUrl = "http://127.0.0.1:9";
+		(p as any).files["gone.md"] = { hash: "abc", mtime: 1, size: 1 };
+		const posts: string[] = [];
+		const gets: string[] = [];
+		(p as any).post = async (url: string) => {
+			posts.push(url);
+			if (url === PATH_STATUS_ENDPOINT) return { paths: { "gone.md": { status: "absent" } } };
+			throw new Error("unexpected POST " + url);
+		};
+		(p as any).getJson = async (q: string) => {
+			gets.push(q);
+			throw new Error("should not GET manifest");
+		};
+		(p as any).pullOne = async () => {
+			throw new Error("absent must not pull");
+		};
+		const repaired = await (p as any).repairInferredMissing(["gone.md"], []);
+		assert.ok(repaired.has("gone.md"));
+		assert.equal((p as any).files["gone.md"], undefined);
+		assert.deepEqual(posts, [PATH_STATUS_ENDPOINT]);
+		assert.equal(gets.length, 0);
+	});
+
+	it("repairInferredMissing pulls live and tombstones, never deletes the cloud copy", async () => {
+		const p = plugin();
+		p.settings.serverUrl = "http://127.0.0.1:9";
+		const pulled: any[] = [];
+		(p as any).post = async (url: string) => {
+			if (url === PATH_STATUS_ENDPOINT) {
+				return {
+					paths: {
+						"live.md": { status: "live", hash: "hhh", mtime: 2, size: 3 },
+						"tomb.md": { status: "deleted", dir: false },
+					},
+				};
+			}
+			throw new Error("must not POST /v1/delete during repair, got " + url);
+		};
+		(p as any).getJson = async () => {
+			throw new Error("no manifest");
+		};
+		(p as any).pullOne = async (e: any) => {
+			pulled.push(e);
+			return "applied";
+		};
+		await (p as any).repairInferredMissing(["live.md", "tomb.md"], []);
+		assert.equal(pulled.length, 2);
+		assert.equal(pulled[0].hash, "hhh");
+		assert.equal(pulled[1].deleted, true);
+	});
+
+	it("404 on path-status falls back to since=0 and remembers to skip the new API", async () => {
+		const p = plugin();
+		p.settings.serverUrl = "http://127.0.0.1:9";
+		let posts = 0;
+		const gets: string[] = [];
+		(p as any).post = async (url: string) => {
+			posts++;
+			throw httpErr(404);
+		};
+		(p as any).getJson = async (q: string) => {
+			gets.push(q);
+			return { rev: 9, entries: [{ path: "gone.md", deleted: true, hash: "g" }] };
+		};
+		const pulled: any[] = [];
+		(p as any).pullOne = async (e: any) => {
+			pulled.push(e);
+			return "applied";
+		};
+		await (p as any).repairInferredMissing(["gone.md"], []);
+		await (p as any).repairInferredMissing(["gone.md"], []);
+		assert.equal(posts, 1, "404 should cache missing and not retry path-status");
+		assert.ok(gets.every((q) => q.includes("since=0")));
+		assert.equal(gets.length, 2);
+		assert.equal(pulled[0].deleted, true);
+	});
+
+	it("pushFolderDeletes skips a folder that still has live children", async () => {
+		const p = plugin();
+		p.settings.serverUrl = "http://127.0.0.1:9";
+		(p as any).folders["proj"] = true;
+		(p as any).dirtyDeleted.add("proj");
+		const deletes: string[] = [];
+		(p as any).post = async (url: string, body: any) => {
+			if (url === PATH_STATUS_ENDPOINT) {
+				return { paths: { proj: { status: "live", dir: true, has_live_children: true } } };
+			}
+			if (url === "/v1/delete") deletes.push(body.path);
+			return { status: "ok" };
+		};
+		await (p as any).pushFolderDeletes(["proj"]);
+		assert.deepEqual(deletes, []);
+		assert.equal((p as any).folders["proj"], true);
+		assert.ok((p as any).dirtyDeleted.has("proj"));
+	});
+
+	it("pushFolderDeletes deletes when path-status says no live children", async () => {
+		const p = plugin();
+		p.settings.serverUrl = "http://127.0.0.1:9";
+		(p as any).folders["empty"] = true;
+		(p as any).dirtyDeleted.add("empty");
+		const deletes: string[] = [];
+		(p as any).post = async (url: string, body: any) => {
+			if (url === PATH_STATUS_ENDPOINT) {
+				return { paths: { empty: { status: "absent", has_live_children: false } } };
+			}
+			if (url === "/v1/delete") {
+				deletes.push(body.path);
+				return { status: "ok" };
+			}
+			throw new Error("unexpected POST " + url);
+		};
+		await (p as any).pushFolderDeletes(["empty"]);
+		assert.deepEqual(deletes, ["empty"]);
+		assert.equal((p as any).folders["empty"], undefined);
+	});
+
+	it("baseline orphans use path-status of local files, not since=0, when the API exists", async () => {
+		const p = plugin([{ path: "keep.md" }]);
+		p.settings.serverUrl = "http://127.0.0.1:9";
+		(p as any).baselineOrphansPending = true;
+		const gets: string[] = [];
+		(p as any).post = async (url: string) => {
+			if (url === PATH_STATUS_ENDPOINT) {
+				return { paths: { "keep.md": { status: "live", hash: "k" } } };
+			}
+			throw new Error("unexpected POST " + url);
+		};
+		(p as any).getJson = async (q: string) => {
+			gets.push(q);
+			throw new Error("should not GET since=0");
+		};
+		await (p as any).ensureBaselineOrphanDecisions();
+		assert.equal(gets.length, 0);
+		assert.equal((p as any).baselineOrphansPending, false);
+		assert.equal((p as any).lastFullManifestLive.size, 0, "must not pretend a partial query is the full live set");
 	});
 });

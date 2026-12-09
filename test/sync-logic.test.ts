@@ -18,6 +18,13 @@ import {
 	queuedRerunArgs,
 	shouldIgnoreNoteEvent,
 	shouldRunFull,
+	parsePathStatusResponse,
+	pathStatusFromManifest,
+	pathStatusesReadyForPull,
+	remoteLiveFromPathStatus,
+	isPathStatusUnsupported,
+	chunkPaths,
+	folderHasLiveChildren,
 } from "../src/sync-logic";
 
 describe("D3 collectBaselineOrphans", () => {
@@ -259,5 +266,84 @@ describe("full backoff and watch 499", () => {
 		assert.equal(isSoftWatchError("网络超时（连接被挂起）"), true);
 		assert.equal(isSoftWatchError("request aborted"), true);
 		assert.equal(isSoftWatchError("HTTP 500 boom"), false);
+	});
+});
+
+describe("path-status query (since=0 replacement)", () => {
+	it("parses map and entries shapes, treats omitted requested paths as absent", () => {
+		const map = parsePathStatusResponse(
+			{
+				paths: {
+					"a.md": { status: "live", hash: "aaa", mtime: 1, size: 2 },
+					"b.md": { status: "deleted" },
+					"dir": { status: "live", dir: true, has_live_children: true },
+				},
+			},
+			["a.md", "b.md", "dir", "ghost.md"]
+		);
+		assert.ok(map);
+		assert.equal(map[0].kind, "live");
+		assert.equal(map[0].entry?.hash, "aaa");
+		assert.equal(map[1].kind, "deleted");
+		assert.equal(map[1].entry?.deleted, true);
+		assert.equal(map[2].dir, true);
+		assert.equal(map[2].hasLiveChildren, true);
+		assert.equal(map[3].kind, "absent");
+
+		const arr = parsePathStatusResponse(
+			{ entries: [{ path: "a.md", status: "tombstone" }] },
+			["a.md"]
+		);
+		assert.equal(arr?.[0].kind, "deleted");
+		assert.equal(parsePathStatusResponse({ ok: true }, ["a.md"]), null);
+	});
+
+	it("maps a since=0 manifest to the same statuses, including live children", () => {
+		const entries = [
+			{ path: "keep.md", hash: "k", deleted: false },
+			{ path: "gone.md", hash: "g", deleted: true },
+			{ path: "proj/a.md", hash: "p", deleted: false },
+			{ path: "proj", dir: true, deleted: false },
+			{ path: "empty", dir: true, deleted: false },
+		];
+		const infos = pathStatusFromManifest(entries, ["keep.md", "gone.md", "missing.md", "proj", "empty"], {
+			children: true,
+		});
+		assert.equal(infos[0].kind, "live");
+		assert.equal(infos[1].kind, "deleted");
+		assert.equal(infos[2].kind, "absent");
+		assert.equal(infos[3].hasLiveChildren, true);
+		assert.equal(infos[4].hasLiveChildren, false);
+	});
+
+	it("D3 live set from path-status matches file-only, not dirs or tombstones", () => {
+		const live = remoteLiveFromPathStatus([
+			{ path: "a.md", kind: "live", dir: false },
+			{ path: "dir", kind: "live", dir: true },
+			{ path: "old.md", kind: "deleted", dir: false },
+			{ path: "ghost.md", kind: "absent", dir: false },
+		]);
+		assert.deepEqual(Array.from(live), ["a.md"]);
+		const orphans = collectBaselineOrphans(["a.md", "ghost.md", "dir/x.md"], live, () => false);
+		assert.deepEqual(orphans, ["dir/x.md", "ghost.md"]);
+	});
+
+	it("live files without hash are not ready to pull", () => {
+		assert.equal(
+			pathStatusesReadyForPull([{ path: "a.md", kind: "live", dir: false, entry: { path: "a.md" } }]),
+			false
+		);
+		assert.equal(
+			pathStatusesReadyForPull([
+				{ path: "a.md", kind: "live", dir: false, entry: { path: "a.md", hash: "h" } },
+			]),
+			true
+		);
+		assert.equal(isPathStatusUnsupported(404), true);
+		assert.equal(isPathStatusUnsupported(405), true);
+		assert.equal(isPathStatusUnsupported(400), false);
+		assert.equal(chunkPaths(["a", "b", "c"], 2).length, 2);
+		assert.equal(folderHasLiveChildren("proj", { path: "proj", kind: "live", dir: true, hasLiveChildren: true }), true);
+		assert.equal(folderHasLiveChildren("proj", { path: "proj", kind: "absent", dir: true }), "unknown");
 	});
 });

@@ -229,3 +229,192 @@ export function isSoftWatchError(msg: string): boolean {
 		String(msg ?? "")
 	);
 }
+
+/**
+ * 按路径查询服务端状态（推断删除核对 / 目录删前探活）。
+ * 路径和请求体是暂定的：服务端落地后只改这一处。404/405/501 视为旧服务端，退回 since=0 清单。
+ */
+export const PATH_STATUS_ENDPOINT = "/v1/path-status";
+export const PATH_STATUS_BATCH = 200;
+
+export type RemotePathKind = "live" | "deleted" | "absent";
+
+export type RemotePathInfo = {
+	path: string;
+	kind: RemotePathKind;
+	dir: boolean;
+	hasLiveChildren?: boolean;
+	/** 给 pullOne 用的清单形条目；live/deleted 才有 */
+	entry?: {
+		path: string;
+		hash?: string;
+		size?: number;
+		mtime?: number;
+		rev?: number;
+		dir?: boolean;
+		deleted?: boolean;
+	};
+};
+
+export function isPathStatusUnsupported(status: number): boolean {
+	return status === 404 || status === 405 || status === 501;
+}
+
+export function chunkPaths(paths: string[], size = PATH_STATUS_BATCH): string[][] {
+	const out: string[][] = [];
+	for (let i = 0; i < paths.length; i += size) out.push(paths.slice(i, i + size));
+	return out;
+}
+
+function normalizePathKind(raw: unknown, item?: any): RemotePathKind | null {
+	const s = String(raw ?? "").toLowerCase();
+	if (s === "live" || s === "ok" || s === "present" || s === "file" || s === "dir") return "live";
+	if (s === "deleted" || s === "tombstone" || s === "gone") return "deleted";
+	if (s === "absent" || s === "missing" || s === "none" || s === "unknown") return "absent";
+	if (item?.deleted) return "deleted";
+	if (item && (item.hash || item.dir || item.is_dir)) return "live";
+	return null;
+}
+
+function liveChildrenFlag(item: any): boolean | undefined {
+	if (!item || typeof item !== "object") return undefined;
+	if (typeof item.has_live_children === "boolean") return item.has_live_children;
+	if (typeof item.hasLiveChildren === "boolean") return item.hasLiveChildren;
+	if (typeof item.live_child_count === "number") return item.live_child_count > 0;
+	if (typeof item.child_count === "number") return item.child_count > 0;
+	if (Array.isArray(item.children)) return item.children.length > 0;
+	return undefined;
+}
+
+export function remotePathInfoFromItem(path: string, item: any): RemotePathInfo {
+	if (item == null) return { path, kind: "absent", dir: false };
+	if (typeof item === "string") {
+		return { path, kind: normalizePathKind(item) ?? "absent", dir: false };
+	}
+	const dir = !!(item.dir || item.is_dir);
+	const kind = normalizePathKind(item.status ?? item.state ?? item.kind, item) ?? "absent";
+	const info: RemotePathInfo = { path, kind, dir };
+	const kids = liveChildrenFlag(item);
+	if (typeof kids === "boolean") info.hasLiveChildren = kids;
+	if (kind !== "absent") {
+		info.entry = {
+			path,
+			hash: item.hash ? String(item.hash) : undefined,
+			size: item.size,
+			mtime: item.mtime,
+			rev: item.rev,
+			dir,
+			deleted: kind === "deleted",
+		};
+	}
+	return info;
+}
+
+/** 解析按路径查询的响应；形状不对返回 null，让调用方退回完整清单 */
+export function parsePathStatusResponse(body: any, requested: string[]): RemotePathInfo[] | null {
+	if (!body || typeof body !== "object") return null;
+	const map = new Map<string, RemotePathInfo>();
+	const dict = body.paths;
+	const hasDict = dict && typeof dict === "object" && !Array.isArray(dict);
+	if (hasDict) {
+		for (const [p, v] of Object.entries(dict as Record<string, unknown>)) {
+			if (!p) continue;
+			map.set(p, remotePathInfoFromItem(p, v));
+		}
+	}
+	const arr = body.entries ?? body.results ?? body.files;
+	if (Array.isArray(arr)) {
+		for (const it of arr) {
+			const p = String(it?.path ?? "");
+			if (!p) continue;
+			map.set(p, remotePathInfoFromItem(p, it));
+		}
+	}
+	if (!hasDict && !Array.isArray(arr)) return null;
+	return requested.map((p) => map.get(p) ?? { path: p, kind: "absent", dir: false });
+}
+
+/** since=0 完整清单 → 与按路径查询相同的状态（含目录是否还有存活子文件） */
+export function pathStatusFromManifest(
+	entries: any[],
+	requested: string[],
+	opts: { children?: boolean } = {}
+): RemotePathInfo[] {
+	const byPath = new Map<string, any>();
+	const liveFiles: string[] = [];
+	for (const e of entries ?? []) {
+		const p = String(e?.path ?? "");
+		if (!p) continue;
+		byPath.set(p, e);
+		if (!e.deleted && !e.dir) liveFiles.push(p);
+	}
+	return requested.map((p) => {
+		const e = byPath.get(p);
+		let info: RemotePathInfo;
+		if (!e) info = { path: p, kind: "absent", dir: false };
+		else if (e.deleted) {
+			info = {
+				path: p,
+				kind: "deleted",
+				dir: !!e.dir,
+				entry: {
+					path: p,
+					hash: e.hash,
+					size: e.size,
+					mtime: e.mtime,
+					rev: e.rev,
+					dir: !!e.dir,
+					deleted: true,
+				},
+			};
+		} else {
+			info = {
+				path: p,
+				kind: "live",
+				dir: !!e.dir,
+				entry: {
+					path: p,
+					hash: e.hash,
+					size: e.size,
+					mtime: e.mtime,
+					rev: e.rev,
+					dir: !!e.dir,
+					deleted: false,
+				},
+			};
+		}
+		if (opts.children) info.hasLiveChildren = folderPrefixHasLiveFile(p, liveFiles);
+		return info;
+	});
+}
+
+export function folderPrefixHasLiveFile(folder: string, liveFiles: Iterable<string>): boolean {
+	const prefix = folder + "/";
+	for (const f of liveFiles) {
+		if (f === folder || f.startsWith(prefix)) return true;
+	}
+	return false;
+}
+
+/** true/false 已知；unknown 表示探活失败，调用方按旧逻辑去删、靠 409 need-children */
+export function folderHasLiveChildren(folder: string, info: RemotePathInfo | undefined): boolean | "unknown" {
+	if (info && typeof info.hasLiveChildren === "boolean") return info.hasLiveChildren;
+	return "unknown";
+}
+
+/** 存活文件（非目录、非墓碑）才算进 D3 的远端 live 集 */
+export function remoteLiveFromPathStatus(infos: RemotePathInfo[]): Set<string> {
+	const out = new Set<string>();
+	for (const i of infos) {
+		if (i.kind === "live" && !i.dir) out.add(i.path);
+	}
+	return out;
+}
+
+/** 要把 live 文件拉回来时，响应里必须带 hash，否则退回完整清单 */
+export function pathStatusesReadyForPull(infos: RemotePathInfo[]): boolean {
+	for (const i of infos) {
+		if (i.kind === "live" && !i.dir && !i.entry?.hash) return false;
+	}
+	return true;
+}

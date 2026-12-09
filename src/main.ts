@@ -6,17 +6,26 @@ import {
 	candidateInferredDeletes,
 	collectBaselineOrphans,
 	folderDirtyAfterDelete,
+	PATH_STATUS_ENDPOINT,
+	chunkPaths,
+	folderHasLiveChildren,
 	isLightSyncTrigger,
+	isPathStatusUnsupported,
 	isSoftWatchError,
 	isSoftWatchHttpStatus,
 	mergeInferredDeletes,
 	nextFullBackoffMs,
+	parsePathStatusResponse,
+	pathStatusFromManifest,
+	pathStatusesReadyForPull,
 	queueSyncRequest,
 	queuedRerunArgs,
+	remoteLiveFromPathStatus,
 	shouldIgnoreNoteEvent,
 	shouldRunFull,
 	type BaselineDecision,
 	type QueuedSync,
+	type RemotePathInfo,
 } from "./sync-logic";
 
 /* ---------------------------- 配置 ---------------------------- */
@@ -1068,6 +1077,8 @@ export default class CloudMergeSync extends Plugin {
 	/** watch 连续失败 ≥3 次降级为 5 分钟轮询；成功一轮后自动恢复实时（Phase 2） */
 	private watchFailures = 0;
 	private watchDegraded = false;
+	/** 本会话确认服务端没有 /v1/path-status（404 后不再打，直接 since=0） */
+	private pathStatusMissing = false;
 
 	restartTimer() {
 		this.stopTimer();
@@ -2712,13 +2723,70 @@ export default class CloudMergeSync extends Plugin {
 	}
 
 	/**
-	 * 批量删除保护。手机端 Obsidian 刚更新/刚启动时，vault 的文件索引可能还没加载完，
-	 * 这时全量扫描会看到“0 个或明显变少的文件”，旧逻辑会把它们当成用户删除并推到云端。
-	 * 这里在发出任何 delete 之前做一次比例检查；文件和目录合并计算，分母是跟踪文件数 + 目录数。
-	 * 确认要批量删除的人可以临时打开设置里的开关。
+	 * 按路径问服务端状态：优先 POST /v1/path-status（路径未最终确定），
+	 * 旧服务端 404 或响应缺字段时退回 GET manifest?since=0。
 	 */
+	private async queryRemotePaths(
+		paths: string[],
+		opts: { children?: boolean; needEntry?: boolean } = {}
+	): Promise<RemotePathInfo[]> {
+		const unique = Array.from(new Set(paths.filter(Boolean)));
+		if (!unique.length) return [];
+		if (!this.pathStatusMissing) {
+			try {
+				const merged: RemotePathInfo[] = [];
+				for (const batch of chunkPaths(unique)) {
+					const body = await this.post(PATH_STATUS_ENDPOINT, {
+						vault: this.settings.vaultId,
+						paths: batch,
+						children: !!opts.children,
+					});
+					const parsed = parsePathStatusResponse(body, batch);
+					if (!parsed) {
+						const err: any = new Error("path-status 响应无法解析");
+						err.status = 400;
+						throw err;
+					}
+					merged.push(...parsed);
+				}
+				if (!opts.needEntry || pathStatusesReadyForPull(merged)) return merged;
+				console.warn("[cloud-merge-sync] path-status 缺 hash，改用完整清单");
+			} catch (e: any) {
+				const status = Number(e?.status ?? 0);
+				if (isPathStatusUnsupported(status)) {
+					this.pathStatusMissing = true;
+					console.warn("[cloud-merge-sync] 服务端没有 path-status，改用完整清单");
+				} else if (status === 401 || status === 403) {
+					throw e;
+				} else if (this.isFatal(e) && status !== 400) {
+					throw e;
+				} else {
+					console.warn("[cloud-merge-sync] path-status 失败，改用完整清单:", e);
+				}
+			}
+		}
+		return this.queryRemotePathsViaManifest(unique, opts);
+	}
+
+	private async queryRemotePathsViaManifest(
+		paths: string[],
+		opts: { children?: boolean } = {}
+	): Promise<RemotePathInfo[]> {
+		const man = await this.getJson(
+			`/v1/manifest?vault=${encodeURIComponent(this.settings.vaultId)}&since=0`
+		);
+		const entries = Array.isArray(man?.entries) ? man.entries : [];
+		this.lastFullManifestLive = new Set<string>();
+		for (const e of entries) {
+			if (!e?.deleted && !e?.dir && e?.path) this.lastFullManifestLive.add(String(e.path));
+		}
+		const manRev = Number(man.rev);
+		if (manRev > 0) this.lastKnownServerRev = Math.max(this.lastKnownServerRev, manRev);
+		return pathStatusFromManifest(entries, paths, { children: !!opts.children });
+	}
+
 	/**
-	 * 推断删除达到阈值时，先按服务端权威清单核对，不再靠“本地没有”直接删云端：
+	 * 推断删除达到阈值时，先按服务端权威状态核对，不再靠“本地没有”直接删云端：
 	 * - 服务端还活着：拉回本地（空目录建出来）；
 	 * - 服务端是墓碑：只清本地索引，不再发删除；
 	 * - 服务端没有：清掉陈旧索引。
@@ -2729,22 +2797,24 @@ export default class CloudMergeSync extends Plugin {
 		const token = this.runToken;
 		const all = Array.from(new Set([...fileDeletes, ...folderDeletes]));
 		if (!all.length) return repaired;
-		const man = await this.getJson(
-			`/v1/manifest?vault=${encodeURIComponent(this.settings.vaultId)}&since=0`
-		);
-		const byPath = new Map<string, any>();
-		for (const e of man.entries as any[]) byPath.set(String(e.path), e);
+		const infos = await this.queryRemotePaths(all, { needEntry: true });
+		const byPath = new Map(infos.map((i) => [i.path, i]));
 		for (const p of all) {
 			if (token !== this.runToken) throw new Error(SUPERSEDED);
-			const e = byPath.get(p);
-			if (!e) {
+			const info = byPath.get(p) ?? { path: p, kind: "absent" as const, dir: false };
+			if (info.kind === "absent") {
 				delete this.files[p];
 				delete this.folders[p];
 				repaired.add(p);
 				continue;
 			}
+			const entry = info.entry ?? {
+				path: p,
+				deleted: info.kind === "deleted",
+				dir: info.dir,
+			};
 			try {
-				await this.pullOne(e);
+				await this.pullOne(entry);
 				repaired.add(p);
 			} catch (err) {
 				if (this.isFatal(err)) throw err;
@@ -2757,6 +2827,12 @@ export default class CloudMergeSync extends Plugin {
 		return repaired;
 	}
 
+	/**
+	 * 批量删除保护。手机端 Obsidian 刚更新/刚启动时，vault 的文件索引可能还没加载完，
+	 * 这时全量扫描会看到“0 个或明显变少的文件”，旧逻辑会把它们当成用户删除并推到云端。
+	 * 这里在发出任何 delete 之前做一次比例检查；文件和目录合并计算，分母是跟踪文件数 + 目录数。
+	 * 确认要批量删除的人可以临时打开设置里的开关。
+	 */
 	private assertDeleteSafety(
 		localFiles: number,
 		localEntries: number,
@@ -2872,18 +2948,12 @@ export default class CloudMergeSync extends Plugin {
 		// 目录删除前先取一次服务端全量清单：只要还有存活子项就整目录跳过，
 		// 保留 dirtyDeleted，等子项处理完下一轮再删。不要先发请求、等服务端 409
 		// need-children 再把删除意图清掉——那样目录会被永久放弃。
-		let live: Set<string> | null = null;
+		let childByPath: Map<string, RemotePathInfo> | null = null;
 		try {
-			const man = await this.getJson(
-				`/v1/manifest?vault=${encodeURIComponent(this.settings.vaultId)}&since=0`
-			);
-			live = new Set(
-				(man.entries as any[])
-					.filter((e) => !e.deleted && !e.dir)
-					.map((e) => String(e.path))
-			);
+			const infos = await this.queryRemotePaths(folderDeletes, { children: true });
+			childByPath = new Map(infos.map((i) => [i.path, i]));
 		} catch (e) {
-			console.warn("[cloud-merge-sync] 目录删除前取 manifest 失败，退回逐个删除:", e);
+			console.warn("[cloud-merge-sync] 目录删除前查询路径状态失败，退回逐个删除:", e);
 		}
 		let aborted = false;
 		for (const p of folderDeletes) {
@@ -2894,15 +2964,9 @@ export default class CloudMergeSync extends Plugin {
 			if (this.app.vault.getAbstractFileByPath(p)) continue;
 			const prefix = p + "/";
 			if (Object.keys(this.files).some((f) => f === p || f.startsWith(prefix))) continue;
-			if (live) {
-				let hasLiveChild = false;
-				for (const f of live) {
-					if (f === p || f.startsWith(prefix)) {
-						hasLiveChild = true;
-						break;
-					}
-				}
-				if (hasLiveChild) {
+			if (childByPath) {
+				const kids = folderHasLiveChildren(p, childByPath.get(p));
+				if (kids === true) {
 					console.warn("[cloud-merge-sync] 目录仍有服务端存活子项，保留待删:", p);
 					continue;
 				}
@@ -3315,17 +3379,15 @@ export default class CloudMergeSync extends Plugin {
 		let remote = this.lastFullManifestLive;
 		if (!remote.size) {
 			try {
-				const man = await this.getJson(
-					`/v1/manifest?vault=${encodeURIComponent(this.settings.vaultId)}&since=0`
-				);
-				remote = new Set<string>();
-				for (const e of man.entries as any[]) {
-					if (!e?.deleted && !e?.dir && e?.path) remote.add(String(e.path));
-				}
-				this.lastFullManifestLive = remote;
+				// 孤儿 = 本地文件不在远端存活文件集。问本地路径的 live/deleted/absent
+				// 与拉完整清单再做差集等价，不需要远端独有文件。tombstone/目录都不算 live。
+				const localFiles = this.app.vault.getFiles().map((f) => String(f.path)).filter(Boolean);
+				const infos = await this.queryRemotePaths(localFiles);
+				// 退回 since=0 时 viaManifest 会填完整 live 集；按路径查询只覆盖本地路径，不要写进 lastFullManifestLive
+				remote = this.lastFullManifestLive.size ? this.lastFullManifestLive : remoteLiveFromPathStatus(infos);
 			} catch (e) {
 				if (this.isFatal(e)) throw e;
-				// 拿不到完整清单就先不推这些路径，留到下一轮再问，避免静默当新建上传
+				// 拿不到状态就先不推这些路径，留到下一轮再问，避免静默当新建上传
 				return;
 			}
 		}
@@ -7101,6 +7163,9 @@ export {
 	nextFullBackoffMs,
 	isSoftWatchHttpStatus,
 	isSoftWatchError,
+	PATH_STATUS_ENDPOINT,
+	parsePathStatusResponse,
+	pathStatusFromManifest,
 	EMPTY_QUEUED_SYNC,
 } from "./sync-logic";
 
