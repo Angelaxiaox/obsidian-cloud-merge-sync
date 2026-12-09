@@ -34,6 +34,16 @@ var import_obsidian = require("obsidian");
 // src/changelog.ts
 var CHANGELOG = [
   {
+    version: "0.10.7",
+    date: "2026-12-09",
+    fixes: [
+      "\u641C\u7D22\u9762\u677F\u9AD8\u5EA6\u56FA\u5B9A\uFF0C\u5207\u6362\u300C\u5F53\u524D\u7B14\u8BB0 / \u5168\u90E8\u7B14\u8BB0\u300D\u65F6\u7A97\u53E3\u4E0D\u518D\u8DF3\u52A8",
+      "\u641C\u7D22\u65F6\u5148\u4FDD\u7559\u65E7\u7ED3\u679C\uFF0C\u7B49\u65B0\u7ED3\u679C\u5230\u8FBE\u518D\u6574\u4F53\u66FF\u6362\uFF0C\u4E0D\u518D\u95EA\u6210\u7A7A\u767D",
+      "\u8303\u56F4\u6807\u7B7E\u70B9\u51FB\u4E0D\u518D\u62A2\u7126\u70B9\uFF0C\u952E\u76D8\u4E0D\u4F1A\u56E0\u4E3A\u5207\u6362\u800C\u6536\u8D77"
+    ],
+    items: []
+  },
+  {
     version: "0.10.6",
     date: "2026-12-09",
     items: [
@@ -3827,6 +3837,8 @@ var NoteSearchModal = class extends import_obsidian.Modal {
     this.hits = [];
     /** 已经铺到列表里的条数，渐进搜索时只往后追加 */
     this.rendered = 0;
+    /** 列表里还是上一次的结果，等新结果第一批到达时再整体替换 */
+    this.staleList = false;
     this.selected = 0;
     this.truncated = false;
     this.searching = false;
@@ -3870,7 +3882,9 @@ var NoteSearchModal = class extends import_obsidian.Modal {
     const scopeBar = el.createDiv({ cls: "cms-search-scope" });
     const mk = (key, label) => {
       const b = scopeBar.createEl("button", { text: label });
+      b.tabIndex = -1;
       b.addEventListener("pointerdown", (e) => e.preventDefault());
+      b.addEventListener("mousedown", (e) => e.preventDefault());
       b.onclick = () => {
         if (this.scope === key) return;
         this.scope = key;
@@ -3931,7 +3945,7 @@ var NoteSearchModal = class extends import_obsidian.Modal {
     return !!f && f.extension === "md";
   }
   async search() {
-    var _a, _b, _c, _d;
+    var _a, _b, _c, _d, _e, _f;
     const q = this.query.toLowerCase();
     this.seq++;
     const seq = this.seq;
@@ -3939,13 +3953,15 @@ var NoteSearchModal = class extends import_obsidian.Modal {
     this.rendered = 0;
     this.selected = 0;
     this.truncated = false;
+    this.paintScope();
     if (!q) {
       this.searching = false;
       this.renderAll();
       return;
     }
     this.searching = true;
-    this.renderAll();
+    this.staleList = !!(this.listEl && this.listEl.children.length);
+    this.updateStatus();
     const active = this.app.workspace.getActiveFile();
     const files = this.scope === "current" ? active && active.extension === "md" ? [active] : [] : [].concat((_c = (_b = (_a = this.app.vault).getMarkdownFiles) == null ? void 0 : _b.call(_a)) != null ? _c : []);
     if (!files.length) {
@@ -3994,6 +4010,10 @@ var NoteSearchModal = class extends import_obsidian.Modal {
     }
     if (seq !== this.seq) return;
     this.searching = false;
+    if (!this.hits.length && this.staleList) {
+      (_f = (_e = this.listEl) == null ? void 0 : _e.empty) == null ? void 0 : _f.call(_e);
+      this.staleList = false;
+    }
     this.paintProgress();
     this.scheduleRemember();
   }
@@ -4019,12 +4039,16 @@ var NoteSearchModal = class extends import_obsidian.Modal {
       `\u5171 ${this.hits.length} \u6761${this.truncated ? "\uFF08\u5DF2\u8FBE\u4E0A\u9650\uFF0C\u53EA\u663E\u793A\u524D 300 \u6761\uFF09" : ""}\u3000\u2191\u2193 \u9009\u62E9\uFF0CEnter \u8DF3\u8F6C`
     );
   }
-  /** 关键词/范围变化时整表重建；空输入时显示最近搜索 */
-  renderAll() {
+  paintScope() {
     for (const key of ["current", "vault"]) {
       const b = this.scopeBtns[key];
       if (b) b.classList.toggle("is-active", this.scope === key);
     }
+  }
+  /** 关键词/范围变化时整表重建；空输入时显示最近搜索 */
+  renderAll() {
+    this.paintScope();
+    this.staleList = false;
     if (!this.query) {
       this.updateStatus();
       this.renderHistory();
@@ -4053,7 +4077,12 @@ var NoteSearchModal = class extends import_obsidian.Modal {
   }
   appendRows() {
     var _a, _b;
-    if (!this.listEl || this.rendered >= this.hits.length) return;
+    if (!this.listEl || !this.hits.length || this.rendered >= this.hits.length) return;
+    if (this.staleList) {
+      this.listEl.empty();
+      this.listEl.scrollTop = 0;
+      this.staleList = false;
+    }
     const frag = document.createDocumentFragment();
     for (let idx = this.rendered; idx < this.hits.length; idx++) {
       const hit = this.hits[idx];

@@ -9,6 +9,16 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
 	{
+		version: "0.10.7",
+		date: "2026-12-09",
+		fixes: [
+			"搜索面板高度固定，切换「当前笔记 / 全部笔记」时窗口不再跳动",
+			"搜索时先保留旧结果，等新结果到达再整体替换，不再闪成空白",
+			"范围标签点击不再抢焦点，键盘不会因为切换而收起",
+		],
+		items: [],
+	},
+	{
 		version: "0.10.6",
 		date: "2026-12-09",
 		items: [

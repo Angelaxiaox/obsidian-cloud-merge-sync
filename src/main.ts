@@ -3949,6 +3949,8 @@ class NoteSearchModal extends Modal {
 	hits: SearchHit[] = [];
 	/** 已经铺到列表里的条数，渐进搜索时只往后追加 */
 	rendered = 0;
+	/** 列表里还是上一次的结果，等新结果第一批到达时再整体替换 */
+	staleList = false;
 	selected = 0;
 	truncated = false;
 	searching = false;
@@ -4001,7 +4003,9 @@ class NoteSearchModal extends Modal {
 		const mk = (key: "current" | "vault", label: string) => {
 			const b = scopeBar.createEl("button", { text: label });
 			// 点按钮不抢输入框焦点：键盘不收起，面板高度就不会跳
+			b.tabIndex = -1;
 			b.addEventListener("pointerdown", (e: Event) => e.preventDefault());
+			b.addEventListener("mousedown", (e: Event) => e.preventDefault());
 			b.onclick = () => {
 				if (this.scope === key) return;
 				this.scope = key;
@@ -4074,13 +4078,16 @@ class NoteSearchModal extends Modal {
 		this.rendered = 0;
 		this.selected = 0;
 		this.truncated = false;
+		this.paintScope();
 		if (!q) {
 			this.searching = false;
 			this.renderAll();
 			return;
 		}
 		this.searching = true;
-		this.renderAll();
+		// 先不清空：等第一批新结果到了再整体替换，切换范围时不闪空白
+		this.staleList = !!(this.listEl && this.listEl.children.length);
+		this.updateStatus();
 
 		const active = this.app.workspace.getActiveFile();
 		const files: TFile[] =
@@ -4136,6 +4143,10 @@ class NoteSearchModal extends Modal {
 		}
 		if (seq !== this.seq) return;
 		this.searching = false;
+		if (!this.hits.length && this.staleList) {
+			this.listEl?.empty?.();
+			this.staleList = false;
+		}
 		this.paintProgress();
 		this.scheduleRemember();
 	}
@@ -4163,12 +4174,17 @@ class NoteSearchModal extends Modal {
 		);
 	}
 
-	/** 关键词/范围变化时整表重建；空输入时显示最近搜索 */
-	private renderAll() {
+	private paintScope() {
 		for (const key of ["current", "vault"]) {
 			const b = this.scopeBtns[key];
 			if (b) b.classList.toggle("is-active", this.scope === key);
 		}
+	}
+
+	/** 关键词/范围变化时整表重建；空输入时显示最近搜索 */
+	private renderAll() {
+		this.paintScope();
+		this.staleList = false;
 		if (!this.query) {
 			this.updateStatus();
 			this.renderHistory();
@@ -4199,7 +4215,12 @@ class NoteSearchModal extends Modal {
 	}
 
 	private appendRows() {
-		if (!this.listEl || this.rendered >= this.hits.length) return;
+		if (!this.listEl || !this.hits.length || this.rendered >= this.hits.length) return;
+		if (this.staleList) {
+			this.listEl.empty();
+			this.listEl.scrollTop = 0;
+			this.staleList = false;
+		}
 		const frag = document.createDocumentFragment();
 		for (let idx = this.rendered; idx < this.hits.length; idx++) {
 			const hit = this.hits[idx];

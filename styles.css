@@ -397,14 +397,14 @@ body.is-mobile .cms-modal.cms-modal-log .modal-content.cms-log { max-height: cal
 }
 
 /* ---------- 笔记搜索 ---------- */
-.cms-search-modal .modal-content { display: flex; flex-direction: column; max-height: min(72vh, 600px); }
+/* 面板高度固定：结果从 0 到 300 条、键盘起落，窗口都不动 */
+.cms-search-modal .modal-content { display: flex; flex-direction: column; height: 520px; max-height: 72vh; }
 .cms-search-box input { width: 100%; font-size: 16px; padding: 9px 12px; border-radius: 8px; }
 .cms-search-scope { display: flex; gap: 8px; margin: 10px 0 4px; }
 .cms-search-scope button { padding: 3px 12px; font-size: 0.82em; border-radius: 999px; }
 .cms-search-scope button.is-active { background: var(--interactive-accent); color: var(--text-on-accent); }
 .cms-search-status { color: var(--text-muted); font-size: 0.78em; margin: 2px 0 8px; }
-/* 固定最小高度：结果多少都不让弹窗忽高忽低 */
-.cms-search-list { flex: 1 1 auto; min-height: 240px; overflow-y: auto; -webkit-overflow-scrolling: touch; }
+.cms-search-list { flex: 1 1 auto; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; }
 .cms-search-hit { padding: 8px 10px; border-radius: 8px; cursor: pointer; }
 .cms-search-hit + .cms-search-hit { border-top: 1px solid var(--background-modifier-border); }
 .cms-search-hit.is-selected { background: var(--background-modifier-hover); }
@@ -421,5 +421,5 @@ body.is-mobile .cms-modal.cms-modal-log .modal-content.cms-log { max-height: cal
 .cms-search-history-del { flex: 0 0 auto; background: none; border: none; box-shadow: none; color: var(--text-muted); font-size: 1em; padding: 0 4px; cursor: pointer; }
 .cms-search-history-clear { margin-top: 12px; width: 100%; font-size: 0.8em; }
 
-body.is-mobile .cms-search-modal .modal-content { max-height: 78vh; }
-body.is-mobile .cms-search-list { min-height: 34vh; max-height: 52vh; }
+body.is-mobile .cms-search-modal .modal-content { height: 60vh; max-height: 60vh; }
+body.is-mobile .cms-search-list { min-height: 0; max-height: none; }
