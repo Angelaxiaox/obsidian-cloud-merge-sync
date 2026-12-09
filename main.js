@@ -34,6 +34,20 @@ var import_obsidian = require("obsidian");
 // src/changelog.ts
 var CHANGELOG = [
   {
+    version: "0.10.4",
+    date: "2026-12-09",
+    fixes: [
+      "\u81EA\u52A8\u201C\u4FDD\u7559\u670D\u52A1\u7AEF\u7248\u672C\u201D\u540E\u540C\u6B65\u6E05\u7406\u51B2\u7A81\u526F\u672C\u548C\u8BB0\u5F55\uFF0C\u4E0D\u518D\u51FA\u73B0\u201C\u89E3\u51B3\u4E86\u53C8\u56DE\u6765\u201D",
+      "\u4E3B\u6587\u4EF6\u6CA1\u6709\u51B2\u7A81\u6807\u8BB0\u65F6\uFF0C\u201C\u5904\u7406\u201D\u6539\u4E3A\u6253\u5F00\u5E76\u6392\u5BF9\u6BD4\uFF0C\u4E0D\u518D\u63D0\u793A\u201C\u6CA1\u6709\u51B2\u7A81\u6807\u8BB0\u201D",
+      "\u62C9\u53D6\u5931\u8D25\u7684\u8DEF\u5F84\u4E0D\u518D\u8FDB\u5165\u5220\u9664\u5217\u8868\uFF0C\u5F00\u542F\u6279\u91CF\u5220\u9664\u4E5F\u4E0D\u4F1A\u8BEF\u5220",
+      "(local \u2026) \u5907\u4EFD\u53EA\u7559\u672C\u5730\u3001\u4E0D\u518D\u4E0A\u4F20\uFF1B\u540C\u5185\u5BB9\u5907\u4EFD\u81EA\u52A8\u590D\u7528",
+      "\u6539\u540D\u540E\u3001\u540C\u6B65\u524D\u7684\u7F16\u8F91\u4E0D\u518D\u88AB\u6E05\u6389 dirty\uFF0C\u53EF\u6B63\u5E38\u589E\u91CF\u4E0A\u4F20",
+      "\u540C\u6B65\u5927\u6587\u4EF6\u65F6\u4E0D\u518D\u541E\u6389\u5176\u4ED6\u7B14\u8BB0\u7684\u7F16\u8F91\u4E8B\u4EF6",
+      "\u6709\u51B2\u7A81\u65F6\u70B9 ribbon \u76F4\u63A5\u8FDB\u51B2\u7A81\u5217\u8868\uFF1B\u5220\u9664\u526F\u672C/\u6E05\u7406\u8BB0\u5F55\u9700\u4E8C\u6B21\u786E\u8BA4"
+    ],
+    items: []
+  },
+  {
     version: "0.10.3",
     date: "2026-12-08",
     fixes: [
@@ -687,6 +701,7 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
     this.runIssues = { conflict: 0, backup: 0, deleteRefused: 0, oversize: 0, sample: [] };
     this.persistTimer = null;
     this.conflictNoticeAt = {};
+    this.conflictNoticeCount = 0;
     this.watchStopped = true;
     this.watchGen = 0;
     this.watchTimer = null;
@@ -741,7 +756,10 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
     void this.readDiskVersion();
     this.statusEl = this.addStatusBarItem();
     this.setStatus(this.settings.paused ? "\u4E91\u540C\u6B65 \xB7 \u5DF2\u6682\u505C" : "\u4E91\u540C\u6B65 \xB7 \u5F85\u547D");
-    this.ribbonEl = this.addRibbonIcon("refresh-cw", "\u4E91\u540C\u6B65\uFF1A\u7ACB\u5373\u540C\u6B65", () => this.sync(true));
+    this.ribbonEl = this.addRibbonIcon("refresh-cw", "\u4E91\u540C\u6B65\uFF1A\u7ACB\u5373\u540C\u6B65", () => {
+      if (this.conflicts.length) this.showConflicts();
+      else void this.sync(true);
+    });
     this.refreshConflictBadge();
     this.addCommand({
       id: "cloud-merge-sync-now",
@@ -926,8 +944,7 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
     });
   }
   isSelfEvent(path) {
-    if (Date.now() < this.suppressEventsUntil) return true;
-    if (!path) return false;
+    if (!path) return Date.now() < this.suppressEventsUntil;
     const until = this.remoteWriteUntil.get(path);
     if (!until) return false;
     if (Date.now() < until) return true;
@@ -996,7 +1013,7 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
     const mins = Number(this.settings.autoSyncMinutes);
     if (!mins || mins <= 0) return;
     this.timer = globalThis.setInterval(() => {
-      if (!this.syncing) void this.sync(false);
+      if (!this.syncing) void this.sync(false, false, true);
     }, mins * 60 * 1e3);
     this.registerInterval(this.timer);
   }
@@ -1303,6 +1320,13 @@ ${this.settings.vaultId}`;
     const key = this.connectionKey();
     if (!this.settings.connKey) {
       this.settings.connKey = key;
+      if (this.settings.lastRev > 0) {
+        this.settings.lastRev = 0;
+        this.settings.lastFullRescan = 0;
+        this.fullRescan = true;
+        await this.persist();
+        new import_obsidian.Notice("\u9996\u6B21\u542F\u7528\u8FDE\u63A5\u6821\u9A8C\uFF0C\u5DF2\u91CD\u7F6E\u540C\u6B65\u6E38\u6807\u5E76\u5168\u91CF\u5BF9\u8D26\u4E00\u6B21", 8e3);
+      }
       return;
     }
     if (this.settings.connKey === key) return;
@@ -1432,7 +1456,13 @@ ${this.settings.vaultId}`;
       }
       if (manual && this.settings.conflictPolicy === "manual" && this.conflicts.length > 0) {
         this.showConflicts();
+      } else if (!manual && this.settings.conflictPolicy === "manual" && this.conflicts.length > this.conflictNoticeCount) {
+        new import_obsidian.Notice(
+          `\u6709 ${this.conflicts.length} \u4E2A\u672A\u5904\u7406\u51B2\u7A81\uFF0C\u6253\u5F00\u547D\u4EE4\u9762\u677F\u300C\u67E5\u770B\u672A\u5904\u7406\u7684\u51B2\u7A81\u300D\u5904\u7406`,
+          8e3
+        );
       }
+      this.conflictNoticeCount = this.conflicts.length;
     } catch (e) {
       const msg = String((_d = e == null ? void 0 : e.message) != null ? _d : e);
       if (msg === SUPERSEDED) return;
@@ -2001,6 +2031,19 @@ ${this.settings.vaultId}`;
               this.beginRemoteWrite(f.path);
               await this.app.vault.modifyBinary(f, remoteBuf);
             }
+            if (res.conflict_path) {
+              try {
+                await this.deleteConflictCopy({
+                  path: f.path,
+                  conflictPath: String(res.conflict_path),
+                  oursHash: chosen,
+                  theirsHash: "",
+                  ts: Date.now()
+                });
+              } catch (e) {
+                console.warn("\u4E91\u540C\u6B65\uFF1A\u81EA\u52A8\u89E3\u51B3\u540E\u6E05\u7406\u51B2\u7A81\u526F\u672C\u5931\u8D25", e);
+              }
+            }
             const now2 = raced ? start : await this.currentStat(f.path);
             this.files[f.path] = {
               hash: chosen,
@@ -2402,7 +2445,10 @@ ${this.settings.vaultId}`;
               const np = p === r.from ? r.to : r.to + p.slice(r.from.length);
               this.files[np] = this.files[p];
               delete this.files[p];
-              this.dirty.delete(np);
+              if (this.dirty.has(p)) {
+                this.dirty.delete(p);
+                this.dirty.add(np);
+              }
               this.dirtyDeleted.delete(p);
             }
           }
@@ -2417,7 +2463,6 @@ ${this.settings.vaultId}`;
             delete this.folders[r.from];
             this.folders[r.to] = true;
           }
-          this.dirty.delete(r.to);
           this.dirtyDeleted.delete(r.from);
           this.stats.moved++;
         } else {
@@ -2519,7 +2564,7 @@ ${this.settings.vaultId}`;
     for (const f of all) {
       if (this.isExcluded(f.path)) continue;
       seen.add(f.path);
-      if (this.isConflictCopyPath(f.path)) continue;
+      if (this.isConflictCopyPath(f.path) || this.isLocalBackupPath(f.path)) continue;
       scanned++;
       if (scanned % 100 === 0) {
         this.progress.done = scanned;
@@ -2619,6 +2664,10 @@ ${this.settings.vaultId}`;
       deletes = gone;
     }
     let folderDeletes = incremental ? [] : Object.keys(this.folders).filter((p) => !tree.dirs.has(p) && !this.isExcluded(p)).sort((a, b) => pathDepth(b) - pathDepth(a));
+    if (this.pullFailed.size) {
+      deletes = deletes.filter((p) => !this.pullFailed.has(p));
+      folderDeletes = folderDeletes.filter((p) => !this.pullFailed.has(p));
+    }
     if (folderDeletes.length) {
       const goneFolders = [];
       for (const p of folderDeletes) {
@@ -2952,6 +3001,45 @@ ${this.settings.vaultId}`;
     if (!m) return "";
     return dir + m[1] + ((_a = m[2]) != null ? _a : "");
   }
+  /** `note (local ipad 20261209-090000).md`：trash 失败时保留的本地备份，只留本地，不上传 */
+  isLocalBackupPath(path) {
+    const name = path.slice(path.lastIndexOf("/") + 1);
+    return /^(.*) \(local [^/]+ \d{8}-\d{6}(?:-\d+)?\)(\.[^.]+)?$/.test(name);
+  }
+  /** 同一个主文件已经有一份内容相同的 (local …) 备份时直接复用，避免每次 trash 失败都再生成一份 */
+  async findExistingLocalBackup(path, af) {
+    var _a, _b, _c, _d, _e;
+    const slash = path.lastIndexOf("/");
+    const dir = slash >= 0 ? path.slice(0, slash) : "";
+    const name = slash >= 0 ? path.slice(slash + 1) : path;
+    const dot = name.lastIndexOf(".");
+    const base = dot > 0 ? name.slice(0, dot) : name;
+    const ext = dot > 0 ? name.slice(dot) : "";
+    const size = Number((_b = (_a = af == null ? void 0 : af.stat) == null ? void 0 : _a.size) != null ? _b : 0);
+    let hash = "";
+    try {
+      hash = await hashForCompare(path, await this.app.vault.readBinary(af));
+    } catch (e) {
+      return "";
+    }
+    if (!hash) return "";
+    for (const f of this.app.vault.getFiles()) {
+      if (f.path === path) continue;
+      const fdir = f.path.includes("/") ? f.path.slice(0, f.path.lastIndexOf("/")) : "";
+      if (fdir !== dir) continue;
+      const fname = f.path.slice(f.path.lastIndexOf("/") + 1);
+      const m = /^(.*) \(local [^/]+ \d{8}-\d{6}(?:-\d+)?\)(\.[^.]+)?$/.exec(fname);
+      if (!m) continue;
+      if (m[1] !== base || ((_c = m[2]) != null ? _c : "") !== ext) continue;
+      if (Number((_e = (_d = f.stat) == null ? void 0 : _d.size) != null ? _e : 0) !== size) continue;
+      try {
+        const h = await hashForCompare(f.path, await this.app.vault.readBinary(f));
+        if (h && h === hash) return f.path;
+      } catch (e) {
+      }
+    }
+    return "";
+  }
   /** 拉到冲突副本时补一条冲突记录，保证另一台设备也能在「未处理的冲突」里看到 */
   notePulledConflict(copyPath, copyHash) {
     var _a, _b;
@@ -2978,8 +3066,9 @@ ${this.settings.vaultId}`;
   }
   /** 主文件后到/后更新时，把冲突记录里的服务端版本补齐，避免对比弹窗取不到 ours */
   refreshConflictOursHash(path, hash) {
+    if (!hash) return;
     for (const c of this.conflicts) {
-      if (c.path === path && !c.oursHash) c.oursHash = hash;
+      if (c.path === path) c.oursHash = hash;
     }
   }
   /** 同目录备份名：名称 (local 设备 yyyyMMdd-HHmmss).扩展名 */
@@ -3069,7 +3158,8 @@ ${this.settings.vaultId}`;
   async preserveLocalCopy(path, af) {
     try {
       this.beginRemoteWrite(path);
-      const backup = await this.backupLocalFile(path, af);
+      const existing = await this.findExistingLocalBackup(path, af);
+      const backup = existing || await this.backupLocalFile(path, af);
       this.beginRemoteWrite(path);
       await this.app.vault.trash(af, true);
       this.stats.del++;
@@ -3214,7 +3304,7 @@ ${this.settings.vaultId}`;
       }
       this.noteIssue("backup", e.path);
     }
-    this.beginRemoteWrite();
+    this.beginRemoteWrite(e.path);
     await this.writeBinary(e.path, buf);
     const st = await this.currentStat(e.path);
     this.files[e.path] = {
@@ -3429,7 +3519,8 @@ ${this.settings.vaultId}`;
     const dropped = before - this.conflicts.length;
     await this.persist();
     this.refreshConflictBadge();
-    return { removed: archived.removed + dropped, kept: this.conflicts.length };
+    const remaining = this.app.vault.getFiles().filter((f) => !!this.conflictMainPath(f.path)).length;
+    return { removed: archived.removed + dropped, kept: remaining };
   }
   /** 把磁盘上遗留的冲突副本移进回收站，保留可恢复性，不让正文旁边越堆越多 */
   /**
@@ -3532,7 +3623,7 @@ ${this.settings.vaultId}`;
     }
   }
   async openConflictResolver(file, conflictPath = "") {
-    var _a;
+    var _a, _b, _c;
     let text = "";
     try {
       text = await this.app.vault.read(file);
@@ -3541,25 +3632,35 @@ ${this.settings.vaultId}`;
       return;
     }
     const hunks = parseConflictHunks(text);
-    if (!hunks.length) {
-      new import_obsidian.Notice("\u8FD9\u4E2A\u6587\u4EF6\u6CA1\u6709\u51B2\u7A81\u6807\u8BB0");
-      return;
-    }
     const rec = this.conflicts.find(
       (c) => conflictPath ? c.conflictPath === conflictPath : c.path === file.path
     );
+    if (!hunks.length) {
+      if (rec == null ? void 0 : rec.conflictPath) {
+        if (!rec.oursHash) rec.oursHash = (_c = (_b = this.files[rec.path]) == null ? void 0 : _b.hash) != null ? _c : "";
+        new ConflictCompareModal(this, rec).open();
+        return;
+      }
+      new import_obsidian.Notice("\u8FD9\u4E2A\u6587\u4EF6\u6CA1\u6709\u51B2\u7A81\u6807\u8BB0\uFF0C\u4E5F\u6CA1\u6709\u627E\u5230\u5BF9\u5E94\u7684\u51B2\u7A81\u526F\u672C\u8BB0\u5F55");
+      return;
+    }
     new ConflictResolveModal(this, file, text, hunks, conflictPath || (rec == null ? void 0 : rec.conflictPath) || "").open();
   }
-  /** 打开含冲突标记的文件时提醒一次，免得用户对着 <<<<<<< 发呆 */
+  /** 打开冲突文件时提醒一次：带标记的旧稿，或“主文件干净 + 本地稿在副本里”的新冲突 */
   async checkOpenFileConflict(file) {
     var _a;
     const now = Date.now();
     if (now - ((_a = this.conflictNoticeAt[file.path]) != null ? _a : 0) < 10 * 60 * 1e3) return;
     try {
       const text = await this.app.vault.cachedRead ? await this.app.vault.cachedRead(file) : await this.app.vault.read(file);
-      if (!text.includes("<<<<<<<") || !text.includes(">>>>>>>")) return;
+      const hasMarkers = text.includes("<<<<<<<") && text.includes(">>>>>>>");
+      const rec = this.conflicts.find((c) => c.path === file.path && !!c.conflictPath);
+      if (!hasMarkers && !rec) return;
       this.conflictNoticeAt[file.path] = now;
-      new import_obsidian.Notice(`\u300C${file.path}\u300D\u6709\u672A\u89E3\u51B3\u7684\u51B2\u7A81\uFF0C\u8FD0\u884C\u547D\u4EE4\u9762\u677F\u91CC\u7684\u300C\u89E3\u51B3\u5F53\u524D\u6587\u4EF6\u7684\u51B2\u7A81\u300D`, 1e4);
+      new import_obsidian.Notice(
+        hasMarkers ? `\u300C${file.path}\u300D\u6709\u672A\u89E3\u51B3\u7684\u51B2\u7A81\uFF0C\u8FD0\u884C\u547D\u4EE4\u9762\u677F\u91CC\u7684\u300C\u89E3\u51B3\u5F53\u524D\u6587\u4EF6\u7684\u51B2\u7A81\u300D` : `\u300C${file.path}\u300D\u6709\u672A\u5904\u7406\u7684\u51B2\u7A81\uFF0C\u672C\u5730\u7A3F\u5728\u526F\u672C\u91CC\uFF1B\u8FD0\u884C\u300C\u89E3\u51B3\u5F53\u524D\u6587\u4EF6\u7684\u51B2\u7A81\u300D\u53EF\u5E76\u6392\u5BF9\u6BD4`,
+        1e4
+      );
     } catch (e) {
     }
   }
@@ -3687,7 +3788,10 @@ var HistoryModal = class extends import_obsidian.Modal {
         }
       };
       const restoreBtn = row.createEl("button", { text: "\u6062\u590D" });
-      if (v.missing) {
+      if (!v.hash) {
+        restoreBtn.setText("\u65E0\u6B63\u6587");
+        restoreBtn.disabled = true;
+      } else if (v.missing) {
         restoreBtn.setText("\u5DF2\u8FC7\u671F");
         restoreBtn.disabled = true;
       } else if (head && v.hash === head.hash) {
@@ -3794,7 +3898,7 @@ var ConflictListModal = class extends import_obsidian.Modal {
         };
         const af = this.plugin.app.vault.getAbstractFileByPath(rec.path);
         if (af instanceof import_obsidian.TFile || typeof (af == null ? void 0 : af.extension) === "string") {
-          const fix = row.createEl("button", { text: "\u5C31\u5730\u89E3\u51B3" });
+          const fix = row.createEl("button", { text: "\u5904\u7406" });
           fix.onclick = () => {
             var _a2;
             this.close();
@@ -3803,7 +3907,19 @@ var ConflictListModal = class extends import_obsidian.Modal {
         }
         if (rec.conflictPath) {
           const del = row.createEl("button", { text: "\u5220\u9664\u526F\u672C" });
+          let delArmed = false;
           del.onclick = async () => {
+            if (!delArmed) {
+              delArmed = true;
+              del.setText("\u518D\u70B9\u4E00\u6B21\u5220\u9664");
+              globalThis.setTimeout(() => {
+                if (!delArmed) return;
+                delArmed = false;
+                del.setText("\u5220\u9664\u526F\u672C");
+              }, 5e3);
+              return;
+            }
+            delArmed = false;
             del.setText("\u5220\u9664\u4E2D\u2026");
             const ok = await this.plugin.deleteConflictCopy(rec);
             if (ok) {
@@ -3820,8 +3936,21 @@ var ConflictListModal = class extends import_obsidian.Modal {
     }
     const clear = el.createEl("button", { text: "\u6E05\u7406\u53EF\u6E05\u8BB0\u5F55\u4E0E\u91CD\u590D\u526F\u672C" });
     clear.style.marginTop = "12px";
+    let clearArmed = false;
     clear.onclick = async () => {
+      if (!clearArmed) {
+        clearArmed = true;
+        clear.setText("\u518D\u70B9\u4E00\u6B21\u786E\u8BA4\u6E05\u7406");
+        globalThis.setTimeout(() => {
+          if (!clearArmed) return;
+          clearArmed = false;
+          clear.setText("\u6E05\u7406\u53EF\u6E05\u8BB0\u5F55\u4E0E\u91CD\u590D\u526F\u672C");
+        }, 5e3);
+        return;
+      }
+      clearArmed = false;
       clear.setText("\u6E05\u7406\u4E2D\u2026");
+      clear.disabled = true;
       const r = await this.plugin.clearConflictRecords();
       new import_obsidian.Notice(
         `\u5DF2\u6E05\u7406 ${r.removed} \u6761\u8BB0\u5F55/\u526F\u672C\uFF1B${r.kept} \u4E2A\u5185\u5BB9\u4E0D\u540C\u7684\u526F\u672C\u4ECD\u4FDD\u7559\uFF0C\u53EF\u9010\u6761\u5220\u9664`,
@@ -3841,6 +3970,7 @@ var ConflictListModal = class extends import_obsidian.Modal {
         return;
       }
       archive.setText("\u6E05\u7406\u4E2D\u2026");
+      archive.disabled = true;
       const r = await this.plugin.archiveConflictCopies();
       new import_obsidian.Notice(
         r.removed || r.kept ? `\u5DF2\u6E05\u7406 ${r.removed} \u4E2A\u5B8C\u5168\u91CD\u590D\u7684\u51B2\u7A81\u526F\u672C\uFF1B${r.kept} \u4E2A\u5185\u5BB9\u4E0D\u540C\u6216\u4E3B\u6587\u4EF6\u7F3A\u5931\uFF0C\u5DF2\u4FDD\u7559` : "\u6CA1\u6709\u627E\u5230\u51B2\u7A81\u526F\u672C",
@@ -4538,7 +4668,7 @@ var SyncSettingTab = class extends import_obsidian.PluginSettingTab {
         this.plugin.restartTimer();
       })
     );
-    new import_obsidian.Setting(containerEl).setName("\u5355\u6587\u4EF6\u4E0A\u9650\uFF08MB\uFF09").setDesc("\u8D85\u8FC7\u5C31\u8DF3\u8FC7\u5E76\u63D0\u793A\uFF0C\u907F\u514D\u624B\u673A\u5185\u5B58\u88AB\u5927\u9644\u4EF6\u6253\u7206\uFF1B0 \u8868\u793A\u4E0D\u9650\u5236").addText(
+    new import_obsidian.Setting(containerEl).setName("\u5355\u6587\u4EF6\u4E0A\u9650\uFF08MB\uFF09").setDesc("\u8D85\u8FC7\u5C31\u8DF3\u8FC7\u5E76\u63D0\u793A\uFF1B\u624B\u673A\u7AEF \u22654MB \u7684\u6587\u4EF6\u4F1A\u6574\u4EFD\u8BFB\u5165\u5185\u5B58\uFF0C\u5EFA\u8BAE\u4E0D\u8D85\u8FC7 30MB\uFF1B0 \u8868\u793A\u4E0D\u9650\u5236").addText(
       (t) => {
         var _a;
         return t.setValue(String((_a = this.plugin.settings.maxFileMB) != null ? _a : 50)).onChange(async (v) => {
@@ -4724,7 +4854,7 @@ var AboutModal = class extends import_obsidian.Modal {
     for (const item of [
       "Windows / iPad / iPhone \u5171\u7528\u4E00\u5957\u7B14\u8BB0",
       "\u670D\u52A1\u7AEF\u4E09\u65B9\u5408\u5E76\uFF1A\u4E24\u8FB9\u6539\u4E0D\u540C\u884C\u4F1A\u81EA\u52A8\u5408",
-      "\u51B2\u7A81\u4E24\u4EFD\u90FD\u7559\uFF1A\u6587\u4EF6\u91CC\u5E26\u6807\u8BB0 + \u72EC\u7ACB\u526F\u672C",
+      "\u51B2\u7A81\u65F6\u4E3B\u6587\u4EF6\u4FDD\u7559\u670D\u52A1\u7AEF\u5E72\u51C0\u7248\uFF0C\u672C\u5730\u6539\u52A8\u7559\u72EC\u7ACB\u526F\u672C",
       "\u5220\u9664\u4FDD\u62A4\uFF1A\u522B\u5904\u6539\u8FC7\u7684\u6587\u4EF6\u4E0D\u4F1A\u88AB\u8BEF\u5220",
       "\u7248\u672C\u5386\u53F2\u548C\u6700\u8FD1\u5220\u9664\u53EF\u4EE5\u6062\u590D",
       "\u5927\u6587\u4EF6\u5206\u5757\u4E0A\u4F20\uFF0C\u65AD\u4E86\u80FD\u7EED\u4F20"
