@@ -9,6 +9,13 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
 	{
+		version: "0.10.5",
+		date: "2026-12-09",
+		items: [
+			"编辑、阅读页面右上角新增「搜索」：输入即搜，「当前笔记 / 全部笔记」可切换，结果带行号，↑↓ 选择、Enter 跳转",
+		],
+	},
+	{
 		version: "0.10.4",
 		date: "2026-12-09",
 		fixes: [

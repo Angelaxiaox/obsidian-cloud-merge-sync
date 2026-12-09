@@ -474,6 +474,17 @@ export default class CloudMergeSync extends Plugin {
 			callback: () => void this.checkUpdate(false, true),
 		});
 
+		// 编辑、阅读页面右上角的搜索入口（命令面板里也有一条，手机端可塞进工具栏）
+		this.addCommand({
+			id: "cloud-merge-search-notes",
+			name: "搜索笔记",
+			callback: () => new NoteSearchModal(this).open(),
+		});
+		this.attachSearchAction();
+		this.registerEvent(
+			(this.app.workspace as any).on("layout-change", () => this.attachSearchAction())
+		);
+
 		this.addSettingTab(new SyncSettingTab(this.app, this));
 
 		// 切回窗口/前台就同步一次 —— 观感上接近实时，且不依赖长连接
@@ -508,6 +519,7 @@ export default class CloudMergeSync extends Plugin {
 
 		this.app.workspace.onLayoutReady(() => {
 			if (this.settings.serverUrl) void this.sync(false);
+			this.attachSearchAction();
 			this.restartTimer();
 			this.startWatch();
 			// 启动后 10 秒查一次更新，之后每 6 小时一次
@@ -516,7 +528,42 @@ export default class CloudMergeSync extends Plugin {
 		});
 	}
 
+	/** 给每个笔记视图的操作栏挂一个放大镜；编辑页和阅读页都有 */
+	private attachSearchAction(): void {
+		const workspace: any = this.app.workspace;
+		const leaves: any[] = workspace?.getLeavesOfType?.("markdown") ?? [];
+		for (const leaf of leaves) {
+			const view: any = leaf?.view;
+			if (!view || view._cmsSearchAction) continue;
+			try {
+				const icon = view.addAction?.("search", "搜索笔记", () => new NoteSearchModal(this).open());
+				view._cmsSearchAction = true;
+				view._cmsSearchActionEl = icon ?? null;
+			} catch {
+				/* 老版本没有 addAction，命令面板仍然可用 */
+			}
+		}
+	}
+
 	async onunload(): Promise<void> {
+		// 插件卸载/热更新时把自己加的图标摘掉，免得留下指向旧实例的死按钮
+		try {
+			const leaves: any[] = (this.app.workspace as any).getLeavesOfType?.("markdown") ?? [];
+			for (const leaf of leaves) {
+				const view: any = leaf?.view;
+				try {
+					view?._cmsSearchActionEl?.remove?.();
+				} catch {
+					/* 视图可能已经拆了 */
+				}
+				if (view) {
+					delete view._cmsSearchAction;
+					delete view._cmsSearchActionEl;
+				}
+			}
+		} catch {
+			/* 没有 workspace 的测试环境忽略 */
+		}
 		try {
 			if (typeof document !== "undefined") document.body.classList.remove("cms-settings-open");
 		} catch {
@@ -3845,6 +3892,325 @@ export default class CloudMergeSync extends Plugin {
 		this.stopWatch();
 		this.startWatch();
 		if (!this.syncing) this.setStatus(this.settings.paused ? "云同步 · 已暂停" : "云同步 · 待命");
+	}
+}
+
+/* --------------------------- 笔记搜索 --------------------------- */
+
+interface SearchHit {
+	file: TFile;
+	line: number;
+	text: string;
+}
+
+/** 长行只留命中处前后一段，避免整行塞进结果列表 */
+function clipSearchLine(text: string, q: string): string {
+	const clean = text.replace(/\t/g, " ").trim();
+	if (clean.length <= 110) return clean;
+	const idx = clean.toLowerCase().indexOf(q.toLowerCase());
+	if (idx < 0) return clean.slice(0, 110) + "…";
+	const start = Math.max(0, idx - 34);
+	const end = Math.min(clean.length, idx + q.length + 48);
+	return (start > 0 ? "…" : "") + clean.slice(start, end) + (end < clean.length ? "…" : "");
+}
+
+/** 把一行里的命中词标成 <mark>，其余按纯文本插入 */
+function appendSearchHighlight(parent: HTMLElement, text: string, q: string): void {
+	const ql = q.toLowerCase();
+	if (!ql) {
+		parent.appendChild(document.createTextNode(text));
+		return;
+	}
+	const lower = text.toLowerCase();
+	let i = 0;
+	let guard = 0;
+	while (i < text.length && guard++ < 300) {
+		const j = lower.indexOf(ql, i);
+		if (j < 0) break;
+		if (j > i) parent.appendChild(document.createTextNode(text.slice(i, j)));
+		const mark = document.createElement("mark");
+		mark.textContent = text.slice(j, j + q.length);
+		parent.appendChild(mark);
+		i = j + q.length;
+	}
+	if (i < text.length) parent.appendChild(document.createTextNode(text.slice(i)));
+}
+
+/**
+ * 输入即搜的面板：不用回车、不用点搜索按钮。
+ * 当前笔记 / 全部笔记两种范围；全库按批读入，边搜边把结果铺出来。
+ */
+class NoteSearchModal extends Modal {
+	plugin: CloudMergeSync;
+	scope: "current" | "vault" = "current";
+	hits: SearchHit[] = [];
+	selected = 0;
+	truncated = false;
+	searching = false;
+	composing = false;
+	seq = 0;
+	query = "";
+	lastPaintedQuery = "";
+	timer: number | null = null;
+	paintTimer: number | null = null;
+	inputEl: any = null;
+	listEl: any = null;
+	statusEl: any = null;
+	scopeBtns: Record<string, any> = {};
+
+	constructor(plugin: CloudMergeSync) {
+		super(plugin.app);
+		this.plugin = plugin;
+		const f = plugin.app.workspace.getActiveFile();
+		this.scope = f && f.extension === "md" ? "current" : "vault";
+	}
+
+	onOpen() {
+		this.modalEl?.addClass?.("cms-modal");
+		this.modalEl?.addClass?.("cms-search-modal");
+		const el = this.contentEl;
+		el.empty();
+		el.createEl("h3", { text: "搜索笔记" });
+
+		// 输入框：input 事件直接触发搜索，边打边出结果
+		const box = el.createDiv({ cls: "cms-search-box" });
+		this.inputEl = box.createEl("input", {
+			type: "text",
+			placeholder: "输入关键词，边打边搜…",
+		});
+		// 中文输入法组合期间不搜拼音串，选完字立刻搜
+		this.inputEl.addEventListener("compositionstart", () => {
+			this.composing = true;
+		});
+		this.inputEl.addEventListener("compositionend", () => {
+			this.composing = false;
+			this.schedule(0);
+		});
+		this.inputEl.addEventListener("input", () => {
+			if (!this.composing) this.schedule(120);
+		});
+		this.inputEl.addEventListener("keydown", (e: KeyboardEvent) => this.onKey(e));
+
+		// 范围切换
+		const scopeBar = el.createDiv({ cls: "cms-search-scope" });
+		const mk = (key: "current" | "vault", label: string) => {
+			const b = scopeBar.createEl("button", { text: label });
+			b.onclick = () => {
+				if (this.scope === key) return;
+				this.scope = key;
+				this.schedule(0);
+			};
+			this.scopeBtns[key] = b;
+		};
+		mk("current", "当前笔记");
+		mk("vault", "全部笔记");
+
+		this.statusEl = el.createDiv({ cls: "cms-search-status" });
+		this.listEl = el.createDiv({ cls: "cms-search-list" });
+
+		this.render();
+		// 移动端弹窗动画结束后再聚焦，键盘才不会把布局顶乱
+		window.setTimeout(() => this.inputEl?.focus?.(), 80);
+	}
+
+	onClose() {
+		if (this.timer) window.clearTimeout(this.timer);
+		if (this.paintTimer) window.clearTimeout(this.paintTimer);
+		this.timer = null;
+		this.paintTimer = null;
+		this.contentEl.empty();
+	}
+
+	private onKey(e: KeyboardEvent) {
+		if (e.key === "ArrowDown") {
+			e.preventDefault();
+			this.move(1);
+		} else if (e.key === "ArrowUp") {
+			e.preventDefault();
+			this.move(-1);
+		} else if (e.key === "Enter") {
+			e.preventDefault();
+			const hit = this.hits[this.selected];
+			if (hit) void this.openHit(hit);
+		}
+	}
+
+	private move(delta: number) {
+		if (!this.hits.length) return;
+		this.selected = (this.selected + delta + this.hits.length) % this.hits.length;
+		this.paintSelection();
+	}
+
+	/** 每次按键重置计时器：连续输入只搜最后一次，延迟很短，手感仍是实时 */
+	private schedule(delay: number) {
+		if (this.timer) window.clearTimeout(this.timer);
+		this.query = (this.inputEl?.value ?? "").trim();
+		this.timer = window.setTimeout(() => void this.search(), delay);
+	}
+
+	private hasCurrentNote(): boolean {
+		const f = this.app.workspace.getActiveFile();
+		return !!f && f.extension === "md";
+	}
+
+	private async search() {
+		const q = this.query.toLowerCase();
+		this.seq++;
+		const seq = this.seq;
+		this.hits = [];
+		this.selected = 0;
+		this.truncated = false;
+		this.lastPaintedQuery = "";
+		if (!q) {
+			this.searching = false;
+			this.render();
+			return;
+		}
+		this.searching = true;
+		this.render();
+
+		const active = this.app.workspace.getActiveFile();
+		const files: TFile[] =
+			this.scope === "current"
+				? active && active.extension === "md"
+					? [active]
+					: []
+				: [].concat(this.app.vault.getMarkdownFiles?.() ?? []);
+		if (!files.length) {
+			this.searching = false;
+			this.render();
+			return;
+		}
+		files.sort((a, b) => String(a.path).localeCompare(String(b.path)));
+
+		const maxTotal = 300;
+		const maxPerFile = 20;
+		const batch = 8;
+		for (let i = 0; i < files.length; i += batch) {
+			const slice = files.slice(i, i + batch);
+			const texts = await Promise.all(
+				slice.map(async (f) => {
+					try {
+						// 当前打开的编辑稿优先，未保存的改动也能搜到
+						if (this.scope === "current") {
+							const view = this.app.workspace.activeLeaf?.view;
+							if (view?.file?.path === f.path && view.editor?.getValue) {
+								return String(view.editor.getValue());
+							}
+						}
+						return await this.app.vault.cachedRead(f);
+					} catch {
+						return "";
+					}
+				})
+			);
+			if (seq !== this.seq) return; // 又敲了新的关键词，这批作废
+			for (let k = 0; k < slice.length && this.hits.length < maxTotal; k++) {
+				const lines = String(texts[k] ?? "").split(/\r?\n/);
+				let per = 0;
+				for (let n = 0; n < lines.length && per < maxPerFile && this.hits.length < maxTotal; n++) {
+					if (lines[n] && lines[n].toLowerCase().indexOf(q) >= 0) {
+						this.hits.push({ file: slice[k], line: n, text: lines[n] });
+						per++;
+					}
+				}
+			}
+			if (this.hits.length >= maxTotal) {
+				this.truncated = true;
+				break;
+			}
+			this.schedulePaint();
+		}
+		if (seq !== this.seq) return;
+		this.searching = false;
+		this.render();
+	}
+
+	private schedulePaint() {
+		if (this.paintTimer) return;
+		this.paintTimer = window.setTimeout(() => {
+			this.paintTimer = null;
+			this.render();
+		}, 60);
+	}
+
+	private paintSelection() {
+		if (!this.listEl) return;
+		const rows = this.listEl.children;
+		for (let i = 0; i < rows.length; i++) {
+			const row = rows[i] as HTMLElement;
+			row.classList.toggle("is-selected", i === this.selected);
+		}
+		const cur = rows[this.selected] as HTMLElement | undefined;
+		cur?.scrollIntoView?.({ block: "nearest" });
+	}
+
+	private render() {
+		for (const key of ["current", "vault"]) {
+			const b = this.scopeBtns[key];
+			if (b) b.classList.toggle("is-active", this.scope === key);
+		}
+		if (this.statusEl) {
+			if (!this.query) this.statusEl.setText("输入关键词，边打边搜");
+			else if (this.scope === "current" && !this.hasCurrentNote())
+				this.statusEl.setText("当前没有打开的笔记，点「全部笔记」搜全库");
+			else if (this.searching) this.statusEl.setText(`搜索中…　已找到 ${this.hits.length} 条`);
+			else if (!this.hits.length) this.statusEl.setText(`没有找到「${this.query}」`);
+			else
+				this.statusEl.setText(
+					`共 ${this.hits.length} 条${this.truncated ? "（已达上限，只显示前 300 条）" : ""}　↑↓ 选择，Enter 跳转`
+				);
+		}
+		if (!this.listEl) return;
+		const newQuery = this.query !== this.lastPaintedQuery;
+		const prevScroll = newQuery ? 0 : this.listEl.scrollTop;
+		this.lastPaintedQuery = this.query;
+		this.listEl.empty();
+		if (!this.hits.length) return;
+
+		const frag = document.createDocumentFragment();
+		this.hits.forEach((hit, idx) => {
+			const row = document.createElement("div");
+			row.className = "cms-search-hit" + (idx === this.selected ? " is-selected" : "");
+			const meta = document.createElement("div");
+			meta.className = "cms-search-meta";
+			meta.textContent =
+				(this.scope === "current" ? String((hit.file as any).basename ?? hit.file.name ?? "") + " · " : String(hit.file.path) + " · ") +
+				`第 ${hit.line + 1} 行`;
+			const line = document.createElement("div");
+			line.className = "cms-search-line";
+			appendSearchHighlight(line, clipSearchLine(hit.text, this.query), this.query);
+			row.appendChild(meta);
+			row.appendChild(line);
+			row.addEventListener("click", () => void this.openHit(hit));
+			row.addEventListener("mouseenter", () => {
+				this.selected = idx;
+				this.paintSelection();
+			});
+			frag.appendChild(row);
+		});
+		this.listEl.appendChild(frag);
+		this.listEl.scrollTop = prevScroll;
+	}
+
+	private async openHit(hit: SearchHit) {
+		const line = hit.line;
+		this.close();
+		try {
+			const leaf = this.app.workspace.getLeaf(false);
+			await leaf.openFile(hit.file, { eState: { line } });
+			const view: any = this.app.workspace.activeLeaf?.view;
+			if (view?.getMode?.() === "source" && view.editor?.setCursor) {
+				try {
+					view.editor.setCursor({ line, ch: 0 });
+					view.editor.scrollIntoView({ from: { line, ch: 0 }, to: { line, ch: 0 } }, true);
+				} catch {
+					/* 只读视图忽略 */
+				}
+			}
+		} catch (e: any) {
+			new Notice("打开失败：" + (e?.message ?? e));
+		}
 	}
 }
 

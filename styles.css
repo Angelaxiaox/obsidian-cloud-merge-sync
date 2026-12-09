@@ -395,3 +395,20 @@ body.is-mobile .cms-modal.cms-modal-log .modal-content.cms-log { max-height: cal
 	border-radius: 8px;
 	margin: 6px 0 10px;
 }
+
+/* ---------- 笔记搜索 ---------- */
+.cms-search-modal .modal-content { display: flex; flex-direction: column; max-height: min(72vh, 600px); }
+.cms-search-box input { width: 100%; font-size: 16px; padding: 9px 12px; border-radius: 8px; }
+.cms-search-scope { display: flex; gap: 8px; margin: 10px 0 4px; }
+.cms-search-scope button { padding: 3px 12px; font-size: 0.82em; border-radius: 999px; }
+.cms-search-scope button.is-active { background: var(--interactive-accent); color: var(--text-on-accent); }
+.cms-search-status { color: var(--text-muted); font-size: 0.78em; margin: 2px 0 8px; }
+.cms-search-list { flex: 1 1 auto; min-height: 100px; overflow-y: auto; -webkit-overflow-scrolling: touch; }
+.cms-search-hit { padding: 8px 10px; border-radius: 8px; cursor: pointer; }
+.cms-search-hit + .cms-search-hit { border-top: 1px solid var(--background-modifier-border); }
+.cms-search-hit.is-selected { background: var(--background-modifier-hover); }
+.cms-search-meta { font-size: 0.72em; color: var(--text-muted); margin-bottom: 3px; }
+.cms-search-line { font-size: 0.86em; line-height: 1.55; word-break: break-word; }
+.cms-search-line mark { background: var(--text-highlight-bg); color: inherit; padding: 0 1px; border-radius: 2px; }
+body.is-mobile .cms-search-modal .modal-content { max-height: 78vh; }
+body.is-mobile .cms-search-list { max-height: 52vh; }

@@ -34,6 +34,13 @@ var import_obsidian = require("obsidian");
 // src/changelog.ts
 var CHANGELOG = [
   {
+    version: "0.10.5",
+    date: "2026-12-09",
+    items: [
+      "\u7F16\u8F91\u3001\u9605\u8BFB\u9875\u9762\u53F3\u4E0A\u89D2\u65B0\u589E\u300C\u641C\u7D22\u300D\uFF1A\u8F93\u5165\u5373\u641C\uFF0C\u300C\u5F53\u524D\u7B14\u8BB0 / \u5168\u90E8\u7B14\u8BB0\u300D\u53EF\u5207\u6362\uFF0C\u7ED3\u679C\u5E26\u884C\u53F7\uFF0C\u2191\u2193 \u9009\u62E9\u3001Enter \u8DF3\u8F6C"
+    ]
+  },
+  {
     version: "0.10.4",
     date: "2026-12-09",
     fixes: [
@@ -855,6 +862,15 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
       name: "\u68C0\u67E5\u63D2\u4EF6\u66F4\u65B0",
       callback: () => void this.checkUpdate(false, true)
     });
+    this.addCommand({
+      id: "cloud-merge-search-notes",
+      name: "\u641C\u7D22\u7B14\u8BB0",
+      callback: () => new NoteSearchModal(this).open()
+    });
+    this.attachSearchAction();
+    this.registerEvent(
+      this.app.workspace.on("layout-change", () => this.attachSearchAction())
+    );
     this.addSettingTab(new SyncSettingTab(this.app, this));
     if (typeof window !== "undefined") {
       this.registerDomEvent(window, "focus", () => this.resumeFromBackground());
@@ -882,14 +898,46 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
     }
     this.app.workspace.onLayoutReady(() => {
       if (this.settings.serverUrl) void this.sync(false);
+      this.attachSearchAction();
       this.restartTimer();
       this.startWatch();
       globalThis.setTimeout(() => void this.checkUpdate(true), 1e4);
       this.registerInterval(globalThis.setInterval(() => void this.checkUpdate(true), 6 * 3600 * 1e3));
     });
   }
+  /** 给每个笔记视图的操作栏挂一个放大镜；编辑页和阅读页都有 */
+  attachSearchAction() {
+    var _a, _b, _c;
+    const workspace = this.app.workspace;
+    const leaves = (_b = (_a = workspace == null ? void 0 : workspace.getLeavesOfType) == null ? void 0 : _a.call(workspace, "markdown")) != null ? _b : [];
+    for (const leaf of leaves) {
+      const view = leaf == null ? void 0 : leaf.view;
+      if (!view || view._cmsSearchAction) continue;
+      try {
+        const icon = (_c = view.addAction) == null ? void 0 : _c.call(view, "search", "\u641C\u7D22\u7B14\u8BB0", () => new NoteSearchModal(this).open());
+        view._cmsSearchAction = true;
+        view._cmsSearchActionEl = icon != null ? icon : null;
+      } catch (e) {
+      }
+    }
+  }
   async onunload() {
-    var _a, _b;
+    var _a, _b, _c, _d, _e, _f, _g;
+    try {
+      const leaves = (_c = (_b = (_a = this.app.workspace).getLeavesOfType) == null ? void 0 : _b.call(_a, "markdown")) != null ? _c : [];
+      for (const leaf of leaves) {
+        const view = leaf == null ? void 0 : leaf.view;
+        try {
+          (_e = (_d = view == null ? void 0 : view._cmsSearchActionEl) == null ? void 0 : _d.remove) == null ? void 0 : _e.call(_d);
+        } catch (e) {
+        }
+        if (view) {
+          delete view._cmsSearchAction;
+          delete view._cmsSearchActionEl;
+        }
+      }
+    } catch (e) {
+    }
     try {
       if (typeof document !== "undefined") document.body.classList.remove("cms-settings-open");
     } catch (e) {
@@ -910,7 +958,7 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
       this.persistTimer = null;
     }
     try {
-      (_b = (_a = this.progressNotice) == null ? void 0 : _a.hide) == null ? void 0 : _b.call(_a);
+      (_g = (_f = this.progressNotice) == null ? void 0 : _f.hide) == null ? void 0 : _g.call(_f);
     } catch (e) {
     }
     this.progressNotice = null;
@@ -3734,6 +3782,285 @@ ${this.settings.vaultId}`;
 /** 首次同步"先小后大"的分界线：小于这个的先拉，用户能马上开始看笔记 */
 _CloudMergeSync.SMALL_FILE = 256 * 1024;
 var CloudMergeSync = _CloudMergeSync;
+function clipSearchLine(text, q) {
+  const clean = text.replace(/\t/g, " ").trim();
+  if (clean.length <= 110) return clean;
+  const idx = clean.toLowerCase().indexOf(q.toLowerCase());
+  if (idx < 0) return clean.slice(0, 110) + "\u2026";
+  const start = Math.max(0, idx - 34);
+  const end = Math.min(clean.length, idx + q.length + 48);
+  return (start > 0 ? "\u2026" : "") + clean.slice(start, end) + (end < clean.length ? "\u2026" : "");
+}
+function appendSearchHighlight(parent, text, q) {
+  const ql = q.toLowerCase();
+  if (!ql) {
+    parent.appendChild(document.createTextNode(text));
+    return;
+  }
+  const lower = text.toLowerCase();
+  let i = 0;
+  let guard = 0;
+  while (i < text.length && guard++ < 300) {
+    const j = lower.indexOf(ql, i);
+    if (j < 0) break;
+    if (j > i) parent.appendChild(document.createTextNode(text.slice(i, j)));
+    const mark = document.createElement("mark");
+    mark.textContent = text.slice(j, j + q.length);
+    parent.appendChild(mark);
+    i = j + q.length;
+  }
+  if (i < text.length) parent.appendChild(document.createTextNode(text.slice(i)));
+}
+var NoteSearchModal = class extends import_obsidian.Modal {
+  constructor(plugin) {
+    super(plugin.app);
+    this.scope = "current";
+    this.hits = [];
+    this.selected = 0;
+    this.truncated = false;
+    this.searching = false;
+    this.composing = false;
+    this.seq = 0;
+    this.query = "";
+    this.lastPaintedQuery = "";
+    this.timer = null;
+    this.paintTimer = null;
+    this.inputEl = null;
+    this.listEl = null;
+    this.statusEl = null;
+    this.scopeBtns = {};
+    this.plugin = plugin;
+    const f = plugin.app.workspace.getActiveFile();
+    this.scope = f && f.extension === "md" ? "current" : "vault";
+  }
+  onOpen() {
+    var _a, _b, _c, _d;
+    (_b = (_a = this.modalEl) == null ? void 0 : _a.addClass) == null ? void 0 : _b.call(_a, "cms-modal");
+    (_d = (_c = this.modalEl) == null ? void 0 : _c.addClass) == null ? void 0 : _d.call(_c, "cms-search-modal");
+    const el = this.contentEl;
+    el.empty();
+    el.createEl("h3", { text: "\u641C\u7D22\u7B14\u8BB0" });
+    const box = el.createDiv({ cls: "cms-search-box" });
+    this.inputEl = box.createEl("input", {
+      type: "text",
+      placeholder: "\u8F93\u5165\u5173\u952E\u8BCD\uFF0C\u8FB9\u6253\u8FB9\u641C\u2026"
+    });
+    this.inputEl.addEventListener("compositionstart", () => {
+      this.composing = true;
+    });
+    this.inputEl.addEventListener("compositionend", () => {
+      this.composing = false;
+      this.schedule(0);
+    });
+    this.inputEl.addEventListener("input", () => {
+      if (!this.composing) this.schedule(120);
+    });
+    this.inputEl.addEventListener("keydown", (e) => this.onKey(e));
+    const scopeBar = el.createDiv({ cls: "cms-search-scope" });
+    const mk = (key, label) => {
+      const b = scopeBar.createEl("button", { text: label });
+      b.onclick = () => {
+        if (this.scope === key) return;
+        this.scope = key;
+        this.schedule(0);
+      };
+      this.scopeBtns[key] = b;
+    };
+    mk("current", "\u5F53\u524D\u7B14\u8BB0");
+    mk("vault", "\u5168\u90E8\u7B14\u8BB0");
+    this.statusEl = el.createDiv({ cls: "cms-search-status" });
+    this.listEl = el.createDiv({ cls: "cms-search-list" });
+    this.render();
+    window.setTimeout(() => {
+      var _a2, _b2;
+      return (_b2 = (_a2 = this.inputEl) == null ? void 0 : _a2.focus) == null ? void 0 : _b2.call(_a2);
+    }, 80);
+  }
+  onClose() {
+    if (this.timer) window.clearTimeout(this.timer);
+    if (this.paintTimer) window.clearTimeout(this.paintTimer);
+    this.timer = null;
+    this.paintTimer = null;
+    this.contentEl.empty();
+  }
+  onKey(e) {
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      this.move(1);
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      this.move(-1);
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      const hit = this.hits[this.selected];
+      if (hit) void this.openHit(hit);
+    }
+  }
+  move(delta) {
+    if (!this.hits.length) return;
+    this.selected = (this.selected + delta + this.hits.length) % this.hits.length;
+    this.paintSelection();
+  }
+  /** 每次按键重置计时器：连续输入只搜最后一次，延迟很短，手感仍是实时 */
+  schedule(delay) {
+    var _a, _b;
+    if (this.timer) window.clearTimeout(this.timer);
+    this.query = ((_b = (_a = this.inputEl) == null ? void 0 : _a.value) != null ? _b : "").trim();
+    this.timer = window.setTimeout(() => void this.search(), delay);
+  }
+  hasCurrentNote() {
+    const f = this.app.workspace.getActiveFile();
+    return !!f && f.extension === "md";
+  }
+  async search() {
+    var _a, _b, _c, _d;
+    const q = this.query.toLowerCase();
+    this.seq++;
+    const seq = this.seq;
+    this.hits = [];
+    this.selected = 0;
+    this.truncated = false;
+    this.lastPaintedQuery = "";
+    if (!q) {
+      this.searching = false;
+      this.render();
+      return;
+    }
+    this.searching = true;
+    this.render();
+    const active = this.app.workspace.getActiveFile();
+    const files = this.scope === "current" ? active && active.extension === "md" ? [active] : [] : [].concat((_c = (_b = (_a = this.app.vault).getMarkdownFiles) == null ? void 0 : _b.call(_a)) != null ? _c : []);
+    if (!files.length) {
+      this.searching = false;
+      this.render();
+      return;
+    }
+    files.sort((a, b) => String(a.path).localeCompare(String(b.path)));
+    const maxTotal = 300;
+    const maxPerFile = 20;
+    const batch = 8;
+    for (let i = 0; i < files.length; i += batch) {
+      const slice = files.slice(i, i + batch);
+      const texts = await Promise.all(
+        slice.map(async (f) => {
+          var _a2, _b2, _c2;
+          try {
+            if (this.scope === "current") {
+              const view = (_a2 = this.app.workspace.activeLeaf) == null ? void 0 : _a2.view;
+              if (((_b2 = view == null ? void 0 : view.file) == null ? void 0 : _b2.path) === f.path && ((_c2 = view.editor) == null ? void 0 : _c2.getValue)) {
+                return String(view.editor.getValue());
+              }
+            }
+            return await this.app.vault.cachedRead(f);
+          } catch (e) {
+            return "";
+          }
+        })
+      );
+      if (seq !== this.seq) return;
+      for (let k = 0; k < slice.length && this.hits.length < maxTotal; k++) {
+        const lines = String((_d = texts[k]) != null ? _d : "").split(/\r?\n/);
+        let per = 0;
+        for (let n = 0; n < lines.length && per < maxPerFile && this.hits.length < maxTotal; n++) {
+          if (lines[n] && lines[n].toLowerCase().indexOf(q) >= 0) {
+            this.hits.push({ file: slice[k], line: n, text: lines[n] });
+            per++;
+          }
+        }
+      }
+      if (this.hits.length >= maxTotal) {
+        this.truncated = true;
+        break;
+      }
+      this.schedulePaint();
+    }
+    if (seq !== this.seq) return;
+    this.searching = false;
+    this.render();
+  }
+  schedulePaint() {
+    if (this.paintTimer) return;
+    this.paintTimer = window.setTimeout(() => {
+      this.paintTimer = null;
+      this.render();
+    }, 60);
+  }
+  paintSelection() {
+    var _a;
+    if (!this.listEl) return;
+    const rows = this.listEl.children;
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
+      row.classList.toggle("is-selected", i === this.selected);
+    }
+    const cur = rows[this.selected];
+    (_a = cur == null ? void 0 : cur.scrollIntoView) == null ? void 0 : _a.call(cur, { block: "nearest" });
+  }
+  render() {
+    for (const key of ["current", "vault"]) {
+      const b = this.scopeBtns[key];
+      if (b) b.classList.toggle("is-active", this.scope === key);
+    }
+    if (this.statusEl) {
+      if (!this.query) this.statusEl.setText("\u8F93\u5165\u5173\u952E\u8BCD\uFF0C\u8FB9\u6253\u8FB9\u641C");
+      else if (this.scope === "current" && !this.hasCurrentNote())
+        this.statusEl.setText("\u5F53\u524D\u6CA1\u6709\u6253\u5F00\u7684\u7B14\u8BB0\uFF0C\u70B9\u300C\u5168\u90E8\u7B14\u8BB0\u300D\u641C\u5168\u5E93");
+      else if (this.searching) this.statusEl.setText(`\u641C\u7D22\u4E2D\u2026\u3000\u5DF2\u627E\u5230 ${this.hits.length} \u6761`);
+      else if (!this.hits.length) this.statusEl.setText(`\u6CA1\u6709\u627E\u5230\u300C${this.query}\u300D`);
+      else
+        this.statusEl.setText(
+          `\u5171 ${this.hits.length} \u6761${this.truncated ? "\uFF08\u5DF2\u8FBE\u4E0A\u9650\uFF0C\u53EA\u663E\u793A\u524D 300 \u6761\uFF09" : ""}\u3000\u2191\u2193 \u9009\u62E9\uFF0CEnter \u8DF3\u8F6C`
+        );
+    }
+    if (!this.listEl) return;
+    const newQuery = this.query !== this.lastPaintedQuery;
+    const prevScroll = newQuery ? 0 : this.listEl.scrollTop;
+    this.lastPaintedQuery = this.query;
+    this.listEl.empty();
+    if (!this.hits.length) return;
+    const frag = document.createDocumentFragment();
+    this.hits.forEach((hit, idx) => {
+      var _a, _b;
+      const row = document.createElement("div");
+      row.className = "cms-search-hit" + (idx === this.selected ? " is-selected" : "");
+      const meta = document.createElement("div");
+      meta.className = "cms-search-meta";
+      meta.textContent = (this.scope === "current" ? String((_b = (_a = hit.file.basename) != null ? _a : hit.file.name) != null ? _b : "") + " \xB7 " : String(hit.file.path) + " \xB7 ") + `\u7B2C ${hit.line + 1} \u884C`;
+      const line = document.createElement("div");
+      line.className = "cms-search-line";
+      appendSearchHighlight(line, clipSearchLine(hit.text, this.query), this.query);
+      row.appendChild(meta);
+      row.appendChild(line);
+      row.addEventListener("click", () => void this.openHit(hit));
+      row.addEventListener("mouseenter", () => {
+        this.selected = idx;
+        this.paintSelection();
+      });
+      frag.appendChild(row);
+    });
+    this.listEl.appendChild(frag);
+    this.listEl.scrollTop = prevScroll;
+  }
+  async openHit(hit) {
+    var _a, _b, _c, _d;
+    const line = hit.line;
+    this.close();
+    try {
+      const leaf = this.app.workspace.getLeaf(false);
+      await leaf.openFile(hit.file, { eState: { line } });
+      const view = (_a = this.app.workspace.activeLeaf) == null ? void 0 : _a.view;
+      if (((_b = view == null ? void 0 : view.getMode) == null ? void 0 : _b.call(view)) === "source" && ((_c = view.editor) == null ? void 0 : _c.setCursor)) {
+        try {
+          view.editor.setCursor({ line, ch: 0 });
+          view.editor.scrollIntoView({ from: { line, ch: 0 }, to: { line, ch: 0 } }, true);
+        } catch (e) {
+        }
+      }
+    } catch (e) {
+      new import_obsidian.Notice("\u6253\u5F00\u5931\u8D25\uFF1A" + ((_d = e == null ? void 0 : e.message) != null ? _d : e));
+    }
+  }
+};
 var HistoryModal = class extends import_obsidian.Modal {
   constructor(plugin, path, data) {
     super(plugin.app);
