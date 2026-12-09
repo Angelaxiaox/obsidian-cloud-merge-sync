@@ -2,7 +2,31 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import CloudMergeSync, { BaselineOrphanModal } from "../src/main";
 import { TFile, notices } from "obsidian";
-import { mergeInferredDeletes, PATH_STATUS_ENDPOINT } from "../src/sync-logic";
+import { mergeInferredDeletes, PATH_STATUS_BATCH, PATH_STATUS_ENDPOINT } from "../src/sync-logic";
+
+function officialPathStatus(order: string[], extra: Record<string, Record<string, unknown>> = {}) {
+	return {
+		rev: 42,
+		vault_epoch: "test-epoch",
+		entries: order.map((path) => ({
+			path,
+			status: extra[path]?.status ?? "absent",
+			has_live_files: extra[path]?.has_live_files ?? false,
+			live_file_count: extra[path]?.live_file_count ?? 0,
+			has_live_children: extra[path]?.has_live_children ?? false,
+			live_child_count: extra[path]?.live_child_count ?? 0,
+			...extra[path],
+		})),
+	};
+}
+
+function assertPathStatusBody(body: any) {
+	assert.ok(body && typeof body === "object");
+	assert.equal("children" in body, false, "server does not define children");
+	assert.equal(typeof body.vault, "string");
+	assert.ok(Array.isArray(body.paths));
+	assert.ok(body.paths.length <= PATH_STATUS_BATCH);
+}
 
 function mockApp(files: { path: string }[] = []) {
 	const byPath = new Map(files.map((f) => [f.path, f]));
@@ -388,9 +412,13 @@ describe("queryRemotePaths + repair / folder deletes", () => {
 		(p as any).files["gone.md"] = { hash: "abc", mtime: 1, size: 1 };
 		const posts: string[] = [];
 		const gets: string[] = [];
-		(p as any).post = async (url: string) => {
+		(p as any).post = async (url: string, body: any) => {
 			posts.push(url);
-			if (url === PATH_STATUS_ENDPOINT) return { paths: { "gone.md": { status: "absent" } } };
+			if (url === PATH_STATUS_ENDPOINT) {
+				assertPathStatusBody(body);
+				assert.deepEqual(body.paths, ["gone.md"]);
+				return officialPathStatus(body.paths, { "gone.md": { status: "absent" } });
+			}
 			throw new Error("unexpected POST " + url);
 		};
 		(p as any).getJson = async (q: string) => {
@@ -411,14 +439,13 @@ describe("queryRemotePaths + repair / folder deletes", () => {
 		const p = plugin();
 		p.settings.serverUrl = "http://127.0.0.1:9";
 		const pulled: any[] = [];
-		(p as any).post = async (url: string) => {
+		(p as any).post = async (url: string, body: any) => {
 			if (url === PATH_STATUS_ENDPOINT) {
-				return {
-					paths: {
-						"live.md": { status: "live", hash: "hhh", mtime: 2, size: 3 },
-						"tomb.md": { status: "deleted", dir: false },
-					},
-				};
+				assertPathStatusBody(body);
+				return officialPathStatus(body.paths, {
+					"live.md": { status: "live", hash: "hhh", mtime: 2, size: 3 },
+					"tomb.md": { status: "deleted", deleted: true, dir: false },
+				});
 			}
 			throw new Error("must not POST /v1/delete during repair, got " + url);
 		};
@@ -461,7 +488,23 @@ describe("queryRemotePaths + repair / folder deletes", () => {
 		assert.equal(pulled[0].deleted, true);
 	});
 
-	it("pushFolderDeletes skips a folder that still has live children", async () => {
+	it("405 on path-status also falls back like 0.11.8 without the route", async () => {
+		const p = plugin();
+		p.settings.serverUrl = "http://127.0.0.1:9";
+		let posts = 0;
+		(p as any).post = async () => {
+			posts++;
+			throw httpErr(405);
+		};
+		(p as any).getJson = async () => ({ rev: 1, entries: [{ path: "gone.md", deleted: true, hash: "g" }] });
+		(p as any).pullOne = async () => "applied";
+		await (p as any).repairInferredMissing(["gone.md"], []);
+		await (p as any).repairInferredMissing(["gone.md"], []);
+		assert.equal(posts, 1);
+		assert.equal((p as any).pathStatusMissing, true);
+	});
+
+	it("pushFolderDeletes skips when has_live_files (original full-manifest filter)", async () => {
 		const p = plugin();
 		p.settings.serverUrl = "http://127.0.0.1:9";
 		(p as any).folders["proj"] = true;
@@ -469,7 +512,17 @@ describe("queryRemotePaths + repair / folder deletes", () => {
 		const deletes: string[] = [];
 		(p as any).post = async (url: string, body: any) => {
 			if (url === PATH_STATUS_ENDPOINT) {
-				return { paths: { proj: { status: "live", dir: true, has_live_children: true } } };
+				assertPathStatusBody(body);
+				return officialPathStatus(body.paths, {
+					proj: {
+						status: "live",
+						dir: true,
+						has_live_files: true,
+						live_file_count: 2,
+						has_live_children: true,
+						live_child_count: 3,
+					},
+				});
 			}
 			if (url === "/v1/delete") deletes.push(body.path);
 			return { status: "ok" };
@@ -480,7 +533,7 @@ describe("queryRemotePaths + repair / folder deletes", () => {
 		assert.ok((p as any).dirtyDeleted.has("proj"));
 	});
 
-	it("pushFolderDeletes deletes when path-status says no live children", async () => {
+	it("pushFolderDeletes skips nested live dirs (has_live_children, 409 need-children)", async () => {
 		const p = plugin();
 		p.settings.serverUrl = "http://127.0.0.1:9";
 		(p as any).folders["empty"] = true;
@@ -488,7 +541,38 @@ describe("queryRemotePaths + repair / folder deletes", () => {
 		const deletes: string[] = [];
 		(p as any).post = async (url: string, body: any) => {
 			if (url === PATH_STATUS_ENDPOINT) {
-				return { paths: { empty: { status: "absent", has_live_children: false } } };
+				assertPathStatusBody(body);
+				return officialPathStatus(body.paths, {
+					empty: {
+						status: "live",
+						dir: true,
+						has_live_files: false,
+						live_file_count: 0,
+						has_live_children: true,
+						live_child_count: 1,
+					},
+				});
+			}
+			if (url === "/v1/delete") deletes.push(body.path);
+			return { status: "ok" };
+		};
+		await (p as any).pushFolderDeletes(["empty"]);
+		assert.deepEqual(deletes, []);
+		assert.ok((p as any).dirtyDeleted.has("empty"));
+	});
+
+	it("pushFolderDeletes deletes when both live-file and live-child flags are false", async () => {
+		const p = plugin();
+		p.settings.serverUrl = "http://127.0.0.1:9";
+		(p as any).folders["empty"] = true;
+		(p as any).dirtyDeleted.add("empty");
+		const deletes: string[] = [];
+		(p as any).post = async (url: string, body: any) => {
+			if (url === PATH_STATUS_ENDPOINT) {
+				assertPathStatusBody(body);
+				return officialPathStatus(body.paths, {
+					empty: { status: "absent", has_live_files: false, has_live_children: false },
+				});
 			}
 			if (url === "/v1/delete") {
 				deletes.push(body.path);
@@ -501,14 +585,34 @@ describe("queryRemotePaths + repair / folder deletes", () => {
 		assert.equal((p as any).folders["empty"], undefined);
 	});
 
+	it("batches path-status at 2048 so a 2049-path query never 400s", async () => {
+		const p = plugin();
+		p.settings.serverUrl = "http://127.0.0.1:9";
+		const sizes: number[] = [];
+		(p as any).post = async (url: string, body: any) => {
+			if (url !== PATH_STATUS_ENDPOINT) throw new Error("unexpected POST " + url);
+			assertPathStatusBody(body);
+			sizes.push(body.paths.length);
+			return officialPathStatus(body.paths);
+		};
+		(p as any).getJson = async () => {
+			throw new Error("should not fall back");
+		};
+		const paths = Array.from({ length: PATH_STATUS_BATCH + 1 }, (_, i) => `n${i}.md`);
+		const infos = await (p as any).queryRemotePaths(paths);
+		assert.deepEqual(sizes, [PATH_STATUS_BATCH, 1]);
+		assert.equal(infos.length, PATH_STATUS_BATCH + 1);
+	});
+
 	it("baseline orphans use path-status of local files, not since=0, when the API exists", async () => {
 		const p = plugin([{ path: "keep.md" }]);
 		p.settings.serverUrl = "http://127.0.0.1:9";
 		(p as any).baselineOrphansPending = true;
 		const gets: string[] = [];
-		(p as any).post = async (url: string) => {
+		(p as any).post = async (url: string, body: any) => {
 			if (url === PATH_STATUS_ENDPOINT) {
-				return { paths: { "keep.md": { status: "live", hash: "k" } } };
+				assertPathStatusBody(body);
+				return officialPathStatus(body.paths, { "keep.md": { status: "live", hash: "k" } });
 			}
 			throw new Error("unexpected POST " + url);
 		};

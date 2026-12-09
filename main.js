@@ -27,12 +27,14 @@ __export(main_exports, {
   DeletedModal: () => DeletedModal,
   DeviceTokenModal: () => DeviceTokenModal,
   EMPTY_QUEUED_SYNC: () => EMPTY_QUEUED_SYNC,
+  PATH_STATUS_BATCH: () => PATH_STATUS_BATCH,
   PATH_STATUS_ENDPOINT: () => PATH_STATUS_ENDPOINT,
   applyBaselineDecisionState: () => applyBaselineDecisionState,
   candidateInferredDeletes: () => candidateInferredDeletes,
   collectBaselineOrphans: () => collectBaselineOrphans,
   default: () => CloudMergeSync,
   folderDirtyAfterDelete: () => folderDirtyAfterDelete,
+  folderShouldSkipDelete: () => folderShouldSkipDelete,
   isLightSyncTrigger: () => isLightSyncTrigger,
   isSoftWatchError: () => isSoftWatchError,
   isSoftWatchHttpStatus: () => isSoftWatchHttpStatus,
@@ -711,7 +713,7 @@ function isSoftWatchError(msg) {
   );
 }
 var PATH_STATUS_ENDPOINT = "/v1/path-status";
-var PATH_STATUS_BATCH = 200;
+var PATH_STATUS_BATCH = 2048;
 function isPathStatusUnsupported(status) {
   return status === 404 || status === 405 || status === 501;
 }
@@ -729,17 +731,15 @@ function normalizePathKind(raw, item) {
   if (item && (item.hash || item.dir || item.is_dir)) return "live";
   return null;
 }
-function liveChildrenFlag(item) {
+function boolField(item, ...keys) {
   if (!item || typeof item !== "object") return void 0;
-  if (typeof item.has_live_children === "boolean") return item.has_live_children;
-  if (typeof item.hasLiveChildren === "boolean") return item.hasLiveChildren;
-  if (typeof item.live_child_count === "number") return item.live_child_count > 0;
-  if (typeof item.child_count === "number") return item.child_count > 0;
-  if (Array.isArray(item.children)) return item.children.length > 0;
+  for (const k of keys) {
+    if (typeof item[k] === "boolean") return item[k];
+  }
   return void 0;
 }
 function remotePathInfoFromItem(path, item) {
-  var _a, _b, _c, _d;
+  var _a, _b, _c, _d, _e, _f;
   if (item == null) return { path, kind: "absent", dir: false };
   if (typeof item === "string") {
     return { path, kind: (_a = normalizePathKind(item)) != null ? _a : "absent", dir: false };
@@ -747,7 +747,9 @@ function remotePathInfoFromItem(path, item) {
   const dir = !!(item.dir || item.is_dir);
   const kind = (_d = normalizePathKind((_c = (_b = item.status) != null ? _b : item.state) != null ? _c : item.kind, item)) != null ? _d : "absent";
   const info = { path, kind, dir };
-  const kids = liveChildrenFlag(item);
+  const files = (_e = boolField(item, "has_live_files", "hasLiveFiles")) != null ? _e : typeof item.live_file_count === "number" ? item.live_file_count > 0 : void 0;
+  const kids = (_f = boolField(item, "has_live_children", "hasLiveChildren")) != null ? _f : typeof item.live_child_count === "number" ? item.live_child_count > 0 : void 0;
+  if (typeof files === "boolean") info.hasLiveFiles = files;
   if (typeof kids === "boolean") info.hasLiveChildren = kids;
   if (kind !== "absent") {
     info.entry = {
@@ -763,40 +765,30 @@ function remotePathInfoFromItem(path, item) {
   return info;
 }
 function parsePathStatusResponse(body, requested) {
-  var _a, _b, _c;
   if (!body || typeof body !== "object") return null;
-  const map = /* @__PURE__ */ new Map();
-  const dict = body.paths;
-  const hasDict = dict && typeof dict === "object" && !Array.isArray(dict);
-  if (hasDict) {
-    for (const [p, v] of Object.entries(dict)) {
-      if (!p) continue;
-      map.set(p, remotePathInfoFromItem(p, v));
-    }
-  }
-  const arr = (_b = (_a = body.entries) != null ? _a : body.results) != null ? _b : body.files;
-  if (Array.isArray(arr)) {
-    for (const it of arr) {
-      const p = String((_c = it == null ? void 0 : it.path) != null ? _c : "");
-      if (!p) continue;
-      map.set(p, remotePathInfoFromItem(p, it));
-    }
-  }
-  if (!hasDict && !Array.isArray(arr)) return null;
-  return requested.map((p) => {
-    var _a2;
-    return (_a2 = map.get(p)) != null ? _a2 : { path: p, kind: "absent", dir: false };
+  const arr = body.entries;
+  if (!Array.isArray(arr) || arr.length !== requested.length) return null;
+  return requested.map((p, i) => {
+    var _a;
+    const it = arr[i];
+    const info = remotePathInfoFromItem(String((_a = it == null ? void 0 : it.path) != null ? _a : p), it);
+    info.path = p;
+    if (info.entry) info.entry.path = p;
+    return info;
   });
 }
-function pathStatusFromManifest(entries, requested, opts = {}) {
+function pathStatusFromManifest(entries, requested) {
   var _a;
   const byPath = /* @__PURE__ */ new Map();
   const liveFiles = [];
+  const liveHeads = [];
   for (const e of entries != null ? entries : []) {
     const p = String((_a = e == null ? void 0 : e.path) != null ? _a : "");
     if (!p) continue;
     byPath.set(p, e);
-    if (!e.deleted && !e.dir) liveFiles.push(p);
+    if (e.deleted) continue;
+    liveHeads.push(p);
+    if (!e.dir) liveFiles.push(p);
   }
   return requested.map((p) => {
     const e = byPath.get(p);
@@ -833,19 +825,29 @@ function pathStatusFromManifest(entries, requested, opts = {}) {
         }
       };
     }
-    if (opts.children) info.hasLiveChildren = folderPrefixHasLiveFile(p, liveFiles);
+    info.hasLiveFiles = folderPrefixHasLiveFile(p, liveFiles);
+    info.hasLiveChildren = folderPrefixHasLiveHead(p, liveHeads);
     return info;
   });
 }
 function folderPrefixHasLiveFile(folder, liveFiles) {
   const prefix = folder + "/";
   for (const f of liveFiles) {
-    if (f === folder || f.startsWith(prefix)) return true;
+    if (f.startsWith(prefix)) return true;
   }
   return false;
 }
-function folderHasLiveChildren(folder, info) {
-  if (info && typeof info.hasLiveChildren === "boolean") return info.hasLiveChildren;
+function folderPrefixHasLiveHead(folder, liveHeads) {
+  const prefix = folder + "/";
+  for (const f of liveHeads) {
+    if (f.startsWith(prefix)) return true;
+  }
+  return false;
+}
+function folderShouldSkipDelete(info) {
+  if (!info) return "unknown";
+  if (info.hasLiveFiles === true || info.hasLiveChildren === true) return true;
+  if (info.hasLiveFiles === false || info.hasLiveChildren === false) return false;
   return "unknown";
 }
 function remoteLiveFromPathStatus(infos) {
@@ -3045,8 +3047,8 @@ ${this.settings.vaultId}`;
     return String((_c = e == null ? void 0 : e.message) != null ? _c : e);
   }
   /**
-   * 按路径问服务端状态：优先 POST /v1/path-status（路径未最终确定），
-   * 旧服务端 404 或响应缺字段时退回 GET manifest?since=0。
+   * 按路径问服务端状态：优先 POST /v1/path-status（{ vault, paths }，每批 ≤2048），
+   * 旧服务端 404/405/501 或响应缺字段时退回 GET manifest?since=0。
    */
   async queryRemotePaths(paths, opts = {}) {
     var _a;
@@ -3055,11 +3057,10 @@ ${this.settings.vaultId}`;
     if (!this.pathStatusMissing) {
       try {
         const merged = [];
-        for (const batch of chunkPaths(unique)) {
+        for (const batch of chunkPaths(unique, PATH_STATUS_BATCH)) {
           const body = await this.post(PATH_STATUS_ENDPOINT, {
             vault: this.settings.vaultId,
-            paths: batch,
-            children: !!opts.children
+            paths: batch
           });
           const parsed = parsePathStatusResponse(body, batch);
           if (!parsed) {
@@ -3067,6 +3068,8 @@ ${this.settings.vaultId}`;
             err.status = 400;
             throw err;
           }
+          const manRev = Number(body == null ? void 0 : body.rev);
+          if (manRev > 0) this.lastKnownServerRev = Math.max(this.lastKnownServerRev, manRev);
           merged.push(...parsed);
         }
         if (!opts.needEntry || pathStatusesReadyForPull(merged)) return merged;
@@ -3085,9 +3088,9 @@ ${this.settings.vaultId}`;
         }
       }
     }
-    return this.queryRemotePathsViaManifest(unique, opts);
+    return this.queryRemotePathsViaManifest(unique);
   }
-  async queryRemotePathsViaManifest(paths, opts = {}) {
+  async queryRemotePathsViaManifest(paths) {
     const man = await this.getJson(
       `/v1/manifest?vault=${encodeURIComponent(this.settings.vaultId)}&since=0`
     );
@@ -3098,7 +3101,7 @@ ${this.settings.vaultId}`;
     }
     const manRev = Number(man.rev);
     if (manRev > 0) this.lastKnownServerRev = Math.max(this.lastKnownServerRev, manRev);
-    return pathStatusFromManifest(entries, paths, { children: !!opts.children });
+    return pathStatusFromManifest(entries, paths);
   }
   /**
    * 推断删除达到阈值时，先按服务端权威状态核对，不再靠“本地没有”直接删云端：
@@ -3245,7 +3248,7 @@ ${this.settings.vaultId}`;
     const token = this.runToken;
     let childByPath = null;
     try {
-      const infos = await this.queryRemotePaths(folderDeletes, { children: true });
+      const infos = await this.queryRemotePaths(folderDeletes);
       childByPath = new Map(infos.map((i) => [i.path, i]));
     } catch (e) {
       console.warn("[cloud-merge-sync] \u76EE\u5F55\u5220\u9664\u524D\u67E5\u8BE2\u8DEF\u5F84\u72B6\u6001\u5931\u8D25\uFF0C\u9000\u56DE\u9010\u4E2A\u5220\u9664:", e);
@@ -3259,8 +3262,8 @@ ${this.settings.vaultId}`;
       const prefix = p + "/";
       if (Object.keys(this.files).some((f) => f === p || f.startsWith(prefix))) continue;
       if (childByPath) {
-        const kids = folderHasLiveChildren(p, childByPath.get(p));
-        if (kids === true) {
+        const skip = folderShouldSkipDelete(childByPath.get(p));
+        if (skip === true) {
           console.warn("[cloud-merge-sync] \u76EE\u5F55\u4ECD\u6709\u670D\u52A1\u7AEF\u5B58\u6D3B\u5B50\u9879\uFF0C\u4FDD\u7559\u5F85\u5220:", p);
           continue;
         }

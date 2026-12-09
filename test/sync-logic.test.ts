@@ -24,7 +24,8 @@ import {
 	remoteLiveFromPathStatus,
 	isPathStatusUnsupported,
 	chunkPaths,
-	folderHasLiveChildren,
+	folderShouldSkipDelete,
+	PATH_STATUS_BATCH,
 } from "../src/sync-logic";
 
 describe("D3 collectBaselineOrphans", () => {
@@ -270,50 +271,176 @@ describe("full backoff and watch 499", () => {
 });
 
 describe("path-status query (since=0 replacement)", () => {
-	it("parses map and entries shapes, treats omitted requested paths as absent", () => {
-		const map = parsePathStatusResponse(
+	it("parses the finalized { rev, vault_epoch, entries } shape in request order", () => {
+		const requested = ["notes/a.md", "notes/gone.md", "notes/missing.md", "archive"];
+		const parsed = parsePathStatusResponse(
 			{
-				paths: {
-					"a.md": { status: "live", hash: "aaa", mtime: 1, size: 2 },
-					"b.md": { status: "deleted" },
-					"dir": { status: "live", dir: true, has_live_children: true },
-				},
+				rev: 42,
+				vault_epoch: "epoch",
+				entries: [
+					{
+						path: "notes/a.md",
+						status: "live",
+						hash: "aaa",
+						size: 5,
+						mtime: 1000,
+						rev: 10,
+						has_live_files: false,
+						live_file_count: 0,
+						has_live_children: false,
+						live_child_count: 0,
+					},
+					{
+						path: "notes/gone.md",
+						status: "deleted",
+						deleted: true,
+						hash: "bbb",
+						has_live_files: false,
+						live_file_count: 0,
+						has_live_children: false,
+						live_child_count: 0,
+					},
+					{
+						path: "notes/missing.md",
+						status: "absent",
+						has_live_files: false,
+						live_file_count: 0,
+						has_live_children: false,
+						live_child_count: 0,
+					},
+					{
+						path: "archive",
+						status: "live",
+						dir: true,
+						has_live_files: true,
+						live_file_count: 2,
+						has_live_children: true,
+						live_child_count: 3,
+					},
+				],
 			},
-			["a.md", "b.md", "dir", "ghost.md"]
+			requested
 		);
-		assert.ok(map);
-		assert.equal(map[0].kind, "live");
-		assert.equal(map[0].entry?.hash, "aaa");
-		assert.equal(map[1].kind, "deleted");
-		assert.equal(map[1].entry?.deleted, true);
-		assert.equal(map[2].dir, true);
-		assert.equal(map[2].hasLiveChildren, true);
-		assert.equal(map[3].kind, "absent");
-
-		const arr = parsePathStatusResponse(
-			{ entries: [{ path: "a.md", status: "tombstone" }] },
-			["a.md"]
-		);
-		assert.equal(arr?.[0].kind, "deleted");
-		assert.equal(parsePathStatusResponse({ ok: true }, ["a.md"]), null);
+		assert.ok(parsed);
+		assert.equal(parsed[0].kind, "live");
+		assert.equal(parsed[0].entry?.hash, "aaa");
+		assert.equal(parsed[0].hasLiveFiles, false);
+		assert.equal(parsed[1].kind, "deleted");
+		assert.equal(parsed[1].entry?.deleted, true);
+		assert.equal(parsed[2].kind, "absent");
+		assert.equal(parsed[2].entry, undefined);
+		assert.equal(parsed[3].dir, true);
+		assert.equal(parsed[3].hasLiveFiles, true);
+		assert.equal(parsed[3].hasLiveChildren, true);
 	});
 
-	it("maps a since=0 manifest to the same statuses, including live children", () => {
+	it("keeps the client path when the server normalizes, including duplicates", () => {
+		const parsed = parsePathStatusResponse(
+			{
+				rev: 1,
+				entries: [
+					{ path: "folder/child.md", status: "live", hash: "h" },
+					{ path: "folder/child.md", status: "live", hash: "h" },
+				],
+			},
+			["//folder/child.md", "folder\\child.md"]
+		);
+		assert.equal(parsed?.[0].path, "//folder/child.md");
+		assert.equal(parsed?.[0].kind, "live");
+		assert.equal(parsed?.[1].path, "folder\\child.md");
+	});
+
+	it("rejects the old paths-dict shape and length mismatches so callers fall back", () => {
+		assert.equal(
+			parsePathStatusResponse({ paths: { "a.md": { status: "live", hash: "aaa" } } }, ["a.md"]),
+			null
+		);
+		assert.equal(parsePathStatusResponse({ ok: true }, ["a.md"]), null);
+		assert.equal(
+			parsePathStatusResponse({ entries: [{ path: "a.md", status: "live" }] }, ["a.md", "b.md"]),
+			null
+		);
+		assert.equal(
+			parsePathStatusResponse({ entries: [{ path: "a.md", status: "tombstone" }] }, ["a.md"])?.[0].kind,
+			"deleted"
+		);
+	});
+
+	it("maps a since=0 manifest to the same statuses, including live files vs nested dirs", () => {
 		const entries = [
 			{ path: "keep.md", hash: "k", deleted: false },
 			{ path: "gone.md", hash: "g", deleted: true },
 			{ path: "proj/a.md", hash: "p", deleted: false },
 			{ path: "proj", dir: true, deleted: false },
 			{ path: "empty", dir: true, deleted: false },
+			{ path: "empty/nested", dir: true, deleted: false },
+			{ path: "loose/a.md", hash: "l", deleted: false },
 		];
-		const infos = pathStatusFromManifest(entries, ["keep.md", "gone.md", "missing.md", "proj", "empty"], {
-			children: true,
-		});
+		const infos = pathStatusFromManifest(entries, [
+			"keep.md",
+			"gone.md",
+			"missing.md",
+			"proj",
+			"empty",
+			"loose",
+		]);
 		assert.equal(infos[0].kind, "live");
 		assert.equal(infos[1].kind, "deleted");
 		assert.equal(infos[2].kind, "absent");
+		assert.equal(infos[3].hasLiveFiles, true);
 		assert.equal(infos[3].hasLiveChildren, true);
-		assert.equal(infos[4].hasLiveChildren, false);
+		assert.equal(infos[4].hasLiveFiles, false);
+		assert.equal(infos[4].hasLiveChildren, true);
+		assert.equal(infos[5].kind, "absent");
+		assert.equal(infos[5].hasLiveFiles, true);
+		assert.equal(infos[5].hasLiveChildren, true);
+	});
+
+	it("skips folder delete when has_live_files or has_live_children (need-children)", () => {
+		assert.equal(
+			folderShouldSkipDelete({
+				path: "proj",
+				kind: "live",
+				dir: true,
+				hasLiveFiles: true,
+				hasLiveChildren: true,
+			}),
+			true
+		);
+		assert.equal(
+			folderShouldSkipDelete({
+				path: "empty",
+				kind: "live",
+				dir: true,
+				hasLiveFiles: false,
+				hasLiveChildren: true,
+			}),
+			true,
+			"nested empty dirs would 409 need-children"
+		);
+		assert.equal(
+			folderShouldSkipDelete({
+				path: "loose",
+				kind: "absent",
+				dir: false,
+				hasLiveFiles: true,
+				hasLiveChildren: true,
+			}),
+			true,
+			"absent parent with live files still skips"
+		);
+		assert.equal(
+			folderShouldSkipDelete({
+				path: "gone",
+				kind: "absent",
+				dir: false,
+				hasLiveFiles: false,
+				hasLiveChildren: false,
+			}),
+			false
+		);
+		assert.equal(folderShouldSkipDelete({ path: "proj", kind: "live", dir: true }), "unknown");
+		assert.equal(folderShouldSkipDelete(undefined), "unknown");
 	});
 
 	it("D3 live set from path-status matches file-only, not dirs or tombstones", () => {
@@ -328,7 +455,7 @@ describe("path-status query (since=0 replacement)", () => {
 		assert.deepEqual(orphans, ["dir/x.md", "ghost.md"]);
 	});
 
-	it("live files without hash are not ready to pull", () => {
+	it("live files without hash are not ready to pull; 2048 batch; old-server statuses", () => {
 		assert.equal(
 			pathStatusesReadyForPull([{ path: "a.md", kind: "live", dir: false, entry: { path: "a.md" } }]),
 			false
@@ -341,9 +468,11 @@ describe("path-status query (since=0 replacement)", () => {
 		);
 		assert.equal(isPathStatusUnsupported(404), true);
 		assert.equal(isPathStatusUnsupported(405), true);
+		assert.equal(isPathStatusUnsupported(501), true);
 		assert.equal(isPathStatusUnsupported(400), false);
+		assert.equal(PATH_STATUS_BATCH, 2048);
+		assert.equal(chunkPaths(Array.from({ length: 2049 }, (_, i) => `p${i}`)).length, 2);
+		assert.equal(chunkPaths(Array.from({ length: 2048 }, (_, i) => `p${i}`)).length, 1);
 		assert.equal(chunkPaths(["a", "b", "c"], 2).length, 2);
-		assert.equal(folderHasLiveChildren("proj", { path: "proj", kind: "live", dir: true, hasLiveChildren: true }), true);
-		assert.equal(folderHasLiveChildren("proj", { path: "proj", kind: "absent", dir: true }), "unknown");
 	});
 });

@@ -6,9 +6,10 @@ import {
 	candidateInferredDeletes,
 	collectBaselineOrphans,
 	folderDirtyAfterDelete,
+	PATH_STATUS_BATCH,
 	PATH_STATUS_ENDPOINT,
 	chunkPaths,
-	folderHasLiveChildren,
+	folderShouldSkipDelete,
 	isLightSyncTrigger,
 	isPathStatusUnsupported,
 	isSoftWatchError,
@@ -2723,23 +2724,22 @@ export default class CloudMergeSync extends Plugin {
 	}
 
 	/**
-	 * 按路径问服务端状态：优先 POST /v1/path-status（路径未最终确定），
-	 * 旧服务端 404 或响应缺字段时退回 GET manifest?since=0。
+	 * 按路径问服务端状态：优先 POST /v1/path-status（{ vault, paths }，每批 ≤2048），
+	 * 旧服务端 404/405/501 或响应缺字段时退回 GET manifest?since=0。
 	 */
 	private async queryRemotePaths(
 		paths: string[],
-		opts: { children?: boolean; needEntry?: boolean } = {}
+		opts: { needEntry?: boolean } = {}
 	): Promise<RemotePathInfo[]> {
 		const unique = Array.from(new Set(paths.filter(Boolean)));
 		if (!unique.length) return [];
 		if (!this.pathStatusMissing) {
 			try {
 				const merged: RemotePathInfo[] = [];
-				for (const batch of chunkPaths(unique)) {
+				for (const batch of chunkPaths(unique, PATH_STATUS_BATCH)) {
 					const body = await this.post(PATH_STATUS_ENDPOINT, {
 						vault: this.settings.vaultId,
 						paths: batch,
-						children: !!opts.children,
 					});
 					const parsed = parsePathStatusResponse(body, batch);
 					if (!parsed) {
@@ -2747,6 +2747,8 @@ export default class CloudMergeSync extends Plugin {
 						err.status = 400;
 						throw err;
 					}
+					const manRev = Number(body?.rev);
+					if (manRev > 0) this.lastKnownServerRev = Math.max(this.lastKnownServerRev, manRev);
 					merged.push(...parsed);
 				}
 				if (!opts.needEntry || pathStatusesReadyForPull(merged)) return merged;
@@ -2765,13 +2767,10 @@ export default class CloudMergeSync extends Plugin {
 				}
 			}
 		}
-		return this.queryRemotePathsViaManifest(unique, opts);
+		return this.queryRemotePathsViaManifest(unique);
 	}
 
-	private async queryRemotePathsViaManifest(
-		paths: string[],
-		opts: { children?: boolean } = {}
-	): Promise<RemotePathInfo[]> {
+	private async queryRemotePathsViaManifest(paths: string[]): Promise<RemotePathInfo[]> {
 		const man = await this.getJson(
 			`/v1/manifest?vault=${encodeURIComponent(this.settings.vaultId)}&since=0`
 		);
@@ -2782,7 +2781,7 @@ export default class CloudMergeSync extends Plugin {
 		}
 		const manRev = Number(man.rev);
 		if (manRev > 0) this.lastKnownServerRev = Math.max(this.lastKnownServerRev, manRev);
-		return pathStatusFromManifest(entries, paths, { children: !!opts.children });
+		return pathStatusFromManifest(entries, paths);
 	}
 
 	/**
@@ -2945,12 +2944,11 @@ export default class CloudMergeSync extends Plugin {
 	private async pushFolderDeletes(folderDeletes: string[]): Promise<void> {
 		if (!folderDeletes.length) return;
 		const token = this.runToken;
-		// 目录删除前先取一次服务端全量清单：只要还有存活子项就整目录跳过，
-		// 保留 dirtyDeleted，等子项处理完下一轮再删。不要先发请求、等服务端 409
-		// need-children 再把删除意图清掉——那样目录会被永久放弃。
+		// 目录删除前 POST /v1/path-status：has_live_files（旧完整清单 !deleted && !dir）
+		// 或 has_live_children（409 need-children）任一为真就整目录跳过，保留 dirtyDeleted。
 		let childByPath: Map<string, RemotePathInfo> | null = null;
 		try {
-			const infos = await this.queryRemotePaths(folderDeletes, { children: true });
+			const infos = await this.queryRemotePaths(folderDeletes);
 			childByPath = new Map(infos.map((i) => [i.path, i]));
 		} catch (e) {
 			console.warn("[cloud-merge-sync] 目录删除前查询路径状态失败，退回逐个删除:", e);
@@ -2965,8 +2963,8 @@ export default class CloudMergeSync extends Plugin {
 			const prefix = p + "/";
 			if (Object.keys(this.files).some((f) => f === p || f.startsWith(prefix))) continue;
 			if (childByPath) {
-				const kids = folderHasLiveChildren(p, childByPath.get(p));
-				if (kids === true) {
+				const skip = folderShouldSkipDelete(childByPath.get(p));
+				if (skip === true) {
 					console.warn("[cloud-merge-sync] 目录仍有服务端存活子项，保留待删:", p);
 					continue;
 				}
@@ -7163,9 +7161,11 @@ export {
 	nextFullBackoffMs,
 	isSoftWatchHttpStatus,
 	isSoftWatchError,
+	PATH_STATUS_BATCH,
 	PATH_STATUS_ENDPOINT,
 	parsePathStatusResponse,
 	pathStatusFromManifest,
+	folderShouldSkipDelete,
 	EMPTY_QUEUED_SYNC,
 } from "./sync-logic";
 

@@ -231,11 +231,11 @@ export function isSoftWatchError(msg: string): boolean {
 }
 
 /**
- * 按路径查询服务端状态（推断删除核对 / 目录删前探活）。
- * 路径和请求体是暂定的：服务端落地后只改这一处。404/405/501 视为旧服务端，退回 since=0 清单。
+ * POST /v1/path-status（obsync-server 已定稿）。
+ * 请求 { vault, paths }，一次最多 2048 条；404/405/501 视为旧服务端，退回 since=0 清单。
  */
 export const PATH_STATUS_ENDPOINT = "/v1/path-status";
-export const PATH_STATUS_BATCH = 200;
+export const PATH_STATUS_BATCH = 2048;
 
 export type RemotePathKind = "live" | "deleted" | "absent";
 
@@ -243,6 +243,9 @@ export type RemotePathInfo = {
 	path: string;
 	kind: RemotePathKind;
 	dir: boolean;
+	/** 前缀下存活普通文件（!deleted && !dir），对应旧完整清单过滤 */
+	hasLiveFiles?: boolean;
+	/** 前缀下任意存活 head（文件+目录），与 409 need-children 一致 */
 	hasLiveChildren?: boolean;
 	/** 给 pullOne 用的清单形条目；live/deleted 才有 */
 	entry?: {
@@ -276,13 +279,11 @@ function normalizePathKind(raw: unknown, item?: any): RemotePathKind | null {
 	return null;
 }
 
-function liveChildrenFlag(item: any): boolean | undefined {
+function boolField(item: any, ...keys: string[]): boolean | undefined {
 	if (!item || typeof item !== "object") return undefined;
-	if (typeof item.has_live_children === "boolean") return item.has_live_children;
-	if (typeof item.hasLiveChildren === "boolean") return item.hasLiveChildren;
-	if (typeof item.live_child_count === "number") return item.live_child_count > 0;
-	if (typeof item.child_count === "number") return item.child_count > 0;
-	if (Array.isArray(item.children)) return item.children.length > 0;
+	for (const k of keys) {
+		if (typeof item[k] === "boolean") return item[k];
+	}
 	return undefined;
 }
 
@@ -294,7 +295,13 @@ export function remotePathInfoFromItem(path: string, item: any): RemotePathInfo 
 	const dir = !!(item.dir || item.is_dir);
 	const kind = normalizePathKind(item.status ?? item.state ?? item.kind, item) ?? "absent";
 	const info: RemotePathInfo = { path, kind, dir };
-	const kids = liveChildrenFlag(item);
+	const files =
+		boolField(item, "has_live_files", "hasLiveFiles") ??
+		(typeof item.live_file_count === "number" ? item.live_file_count > 0 : undefined);
+	const kids =
+		boolField(item, "has_live_children", "hasLiveChildren") ??
+		(typeof item.live_child_count === "number" ? item.live_child_count > 0 : undefined);
+	if (typeof files === "boolean") info.hasLiveFiles = files;
 	if (typeof kids === "boolean") info.hasLiveChildren = kids;
 	if (kind !== "absent") {
 		info.entry = {
@@ -310,43 +317,37 @@ export function remotePathInfoFromItem(path: string, item: any): RemotePathInfo 
 	return info;
 }
 
-/** 解析按路径查询的响应；形状不对返回 null，让调用方退回完整清单 */
+/**
+ * 解析 POST /v1/path-status 响应。定稿是 { rev, vault_epoch, entries[] }，按请求顺序（含重复）。
+ * 形状不对返回 null，让调用方退回完整清单。
+ */
 export function parsePathStatusResponse(body: any, requested: string[]): RemotePathInfo[] | null {
 	if (!body || typeof body !== "object") return null;
-	const map = new Map<string, RemotePathInfo>();
-	const dict = body.paths;
-	const hasDict = dict && typeof dict === "object" && !Array.isArray(dict);
-	if (hasDict) {
-		for (const [p, v] of Object.entries(dict as Record<string, unknown>)) {
-			if (!p) continue;
-			map.set(p, remotePathInfoFromItem(p, v));
-		}
-	}
-	const arr = body.entries ?? body.results ?? body.files;
-	if (Array.isArray(arr)) {
-		for (const it of arr) {
-			const p = String(it?.path ?? "");
-			if (!p) continue;
-			map.set(p, remotePathInfoFromItem(p, it));
-		}
-	}
-	if (!hasDict && !Array.isArray(arr)) return null;
-	return requested.map((p) => map.get(p) ?? { path: p, kind: "absent", dir: false });
+	const arr = body.entries;
+	// 定稿按请求顺序返回、条数相同（含重复）。对不上就退回完整清单，
+	// 避免把漏掉的条目当成 absent、误清本地索引。
+	if (!Array.isArray(arr) || arr.length !== requested.length) return null;
+	return requested.map((p, i) => {
+		const it = arr[i];
+		const info = remotePathInfoFromItem(String(it?.path ?? p), it);
+		info.path = p;
+		if (info.entry) info.entry.path = p;
+		return info;
+	});
 }
 
-/** since=0 完整清单 → 与按路径查询相同的状态（含目录是否还有存活子文件） */
-export function pathStatusFromManifest(
-	entries: any[],
-	requested: string[],
-	opts: { children?: boolean } = {}
-): RemotePathInfo[] {
+/** since=0 完整清单 → 与 /v1/path-status 相同的状态（含 has_live_files / has_live_children） */
+export function pathStatusFromManifest(entries: any[], requested: string[]): RemotePathInfo[] {
 	const byPath = new Map<string, any>();
 	const liveFiles: string[] = [];
+	const liveHeads: string[] = [];
 	for (const e of entries ?? []) {
 		const p = String(e?.path ?? "");
 		if (!p) continue;
 		byPath.set(p, e);
-		if (!e.deleted && !e.dir) liveFiles.push(p);
+		if (e.deleted) continue;
+		liveHeads.push(p);
+		if (!e.dir) liveFiles.push(p);
 	}
 	return requested.map((p) => {
 		const e = byPath.get(p);
@@ -383,22 +384,40 @@ export function pathStatusFromManifest(
 				},
 			};
 		}
-		if (opts.children) info.hasLiveChildren = folderPrefixHasLiveFile(p, liveFiles);
+		info.hasLiveFiles = folderPrefixHasLiveFile(p, liveFiles);
+		info.hasLiveChildren = folderPrefixHasLiveHead(p, liveHeads);
 		return info;
 	});
 }
 
+/** 与服务端 PathStatus 一致：只计 path/ 前缀下的存活普通文件，不含路径自身 */
 export function folderPrefixHasLiveFile(folder: string, liveFiles: Iterable<string>): boolean {
 	const prefix = folder + "/";
 	for (const f of liveFiles) {
-		if (f === folder || f.startsWith(prefix)) return true;
+		if (f.startsWith(prefix)) return true;
 	}
 	return false;
 }
 
-/** true/false 已知；unknown 表示探活失败，调用方按旧逻辑去删、靠 409 need-children */
-export function folderHasLiveChildren(folder: string, info: RemotePathInfo | undefined): boolean | "unknown" {
-	if (info && typeof info.hasLiveChildren === "boolean") return info.hasLiveChildren;
+/** 与服务端 PathStatus 一致：只计 path/ 前缀下的存活 head，不含路径自身 */
+export function folderPrefixHasLiveHead(folder: string, liveHeads: Iterable<string>): boolean {
+	const prefix = folder + "/";
+	for (const f of liveHeads) {
+		if (f.startsWith(prefix)) return true;
+	}
+	return false;
+}
+
+/**
+ * 删目录前是否跳过。
+ * has_live_files：旧完整清单 !deleted && !dir。
+ * has_live_children：409 need-children（空的存活子目录）。
+ * 任一为 true 就跳过；都未知则 "unknown"，调用方去删、靠 409。
+ */
+export function folderShouldSkipDelete(info: RemotePathInfo | undefined): boolean | "unknown" {
+	if (!info) return "unknown";
+	if (info.hasLiveFiles === true || info.hasLiveChildren === true) return true;
+	if (info.hasLiveFiles === false || info.hasLiveChildren === false) return false;
 	return "unknown";
 }
 
