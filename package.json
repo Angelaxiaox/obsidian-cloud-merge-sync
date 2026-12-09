@@ -6,6 +6,7 @@
   "scripts": {
     "build": "esbuild src/main.ts --bundle --external:obsidian --format=cjs --target=es2018 --outfile=main.js",
     "typecheck": "tsc --noEmit",
+    "test": "node test/run.mjs",
     "watch": "esbuild src/main.ts --bundle --external:obsidian --format=cjs --target=es2018 --outfile=main.js --watch"
   },
   "devDependencies": {
