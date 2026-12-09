@@ -68,7 +68,7 @@ function mockApp(files: { path: string }[] = []) {
 }
 
 function plugin(files: { path: string }[] = []): CloudMergeSync {
-	const p = new CloudMergeSync(mockApp(files), { id: "obsidian-cloud-merge-sync", version: "0.11.1" });
+	const p = new CloudMergeSync(mockApp(files), { id: "obsidian-cloud-merge-sync", version: "0.11.2" });
 	(p as any).schedulePersist = () => {};
 	(p as any).scheduleQueuePersist = () => {};
 	(p as any).scheduleEditSync = () => {};
@@ -250,7 +250,7 @@ function livePlugin(): { p: CloudMergeSync; files: TFile[]; byPath: Map<string, 
 			},
 		},
 	};
-	const p = new CloudMergeSync(app, { id: "obsidian-cloud-merge-sync", version: "0.11.1" });
+	const p = new CloudMergeSync(app, { id: "obsidian-cloud-merge-sync", version: "0.11.2" });
 	p.settings.serverUrl = "http://127.0.0.1:9";
 	p.settings.vaultId = "main";
 	p.settings.token = "test";

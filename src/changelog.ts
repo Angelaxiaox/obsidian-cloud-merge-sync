@@ -9,6 +9,20 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
 	{
+		version: "0.11.2",
+		date: "2026-12-09",
+		items: [],
+		fixes: [
+			"iPad 增量游标卡住、拉不到刚恢复的文档：fullRescan 不再把 watch/编辑带进全量 since=0",
+			"静默同步失败只更新状态栏，不再频繁弹失败窗；nginx 499 和超时不算 watch 故障",
+			"重建基线后，本地有而云端没有的文件会进待决策列表，不再静默当新建上传",
+			"同步进行中排队补跑会保留静默，watch 补跑不再变成大声通知",
+			"pendingInferredDeletes 会在本轮真正消费，不再只写入不处理",
+			"删除冲突副本和 (local) 备份不再记成待删",
+			"推断删除和目录删除改走 POST /v1/path-status 按路径核对；旧服务端自动退回完整清单",
+		],
+	},
+	{
 		version: "0.11.1",
 		date: "2026-12-09",
 		items: [
