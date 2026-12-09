@@ -8,7 +8,11 @@ import {
 	folderDirtyAfterDelete,
 	PATH_STATUS_BATCH,
 	PATH_STATUS_ENDPOINT,
+	QUEUE_BAK_SUFFIX,
+	QUEUE_TMP_SUFFIX,
+	atomicWriteText,
 	chunkPaths,
+	chooseQueueFile,
 	folderShouldSkipDelete,
 	isLightSyncTrigger,
 	isPathStatusUnsupported,
@@ -17,6 +21,7 @@ import {
 	mergeInferredDeletes,
 	nextFullBackoffMs,
 	parsePathStatusResponse,
+	parseQueueSnapshot,
 	pathStatusFromManifest,
 	pathStatusesReadyForPull,
 	queueSyncRequest,
@@ -26,6 +31,7 @@ import {
 	shouldRunFull,
 	type BaselineDecision,
 	type QueuedSync,
+	type QueueCandidate,
 	type RemotePathInfo,
 } from "./sync-logic";
 
@@ -1837,7 +1843,8 @@ export default class CloudMergeSync extends Plugin {
 				if (!quiet) {
 					new Notice(`同步中断：${msg}；${Math.round(wait / 1000)} 秒后自动续传`, 8000);
 				}
-			} else {
+			} else if (!quiet) {
+				// 连续失败 ≥8 次 nextRetryDelay 返回 0；静默轮仍只改状态栏，手动同步才弹窗
 				new Notice("同步失败：" + msg, 10000);
 			}
 		} finally {
@@ -3531,12 +3538,11 @@ export default class CloudMergeSync extends Plugin {
 			}
 			const rec = this.files[p];
 			const size = af.stat?.size ?? 0;
-			if (
-				rec &&
-				typeof rec.size === "number" &&
-				size === rec.size &&
-				Math.abs((af.stat?.mtime ?? 0) - rec.mtime) <= 2000
-			) {
+			const sizeMatches = rec && typeof rec.size === "number" && size === rec.size;
+			const mtimeClose = rec && Math.abs((af.stat?.mtime ?? 0) - rec.mtime) <= 2000;
+			// 小文件：size 相同就哈希确认（不只 2 秒 mtime 窗）。rename 失败后 tmp 里可能堆了
+			// 上千条 mtime 漂移 dirty，直接上传会把未改内容当成本地改动推上去。
+			if (sizeMatches && (mtimeClose || size <= BIG_THRESHOLD)) {
 				if (size > BIG_THRESHOLD) {
 					// 大文件元数据未变（2 秒容差内）：不哈希，直接清脏
 					this.dirty.delete(p);
@@ -4500,15 +4506,50 @@ export default class CloudMergeSync extends Plugin {
 		return `${this.pluginDir()}/sync-queue.json`;
 	}
 
+	/** 读一份队列候选：不存在/损坏 → ok=false；mtime 来自 adapter.stat */
+	private async readQueueCandidate(
+		adapter: any,
+		path: string
+	): Promise<QueueCandidate & { data: Partial<SyncQueue> | null }> {
+		try {
+			if (!(await adapter.exists(path))) return { ok: false, mtime: 0, data: null };
+			let mtime = 0;
+			try {
+				const st = adapter.stat ? await adapter.stat(path) : null;
+				mtime = Number(st?.mtime ?? 0) || 0;
+			} catch {
+				/* 没有 stat 也能比内容；chooseQueueFile 在 mtime 都为 0 时偏向 tmp */
+			}
+			const parsed = parseQueueSnapshot(await adapter.read(path));
+			if (!parsed) return { ok: false, mtime, data: null };
+			return { ok: true, mtime, data: parsed as Partial<SyncQueue> };
+		} catch (e) {
+			console.warn("[cloud-merge-sync] 队列文件读取失败:", path, e);
+			return { ok: false, mtime: 0, data: null };
+		}
+	}
+
 	/** 读 sync-queue.json；缺失/损坏时用空队列重建，并强制一次全量补回旧版未落盘的 dirty */
 	private async loadQueue(): Promise<void> {
+		const adapter: any = this.app.vault.adapter;
+		const p = this.queuePath();
+		const dest = await this.readQueueCandidate(adapter, p);
+		const tmp = await this.readQueueCandidate(adapter, p + QUEUE_TMP_SUFFIX);
+		const bak = await this.readQueueCandidate(adapter, p + QUEUE_BAK_SUFFIX);
+		const which = chooseQueueFile(dest, tmp, bak);
 		let q: Partial<SyncQueue> | null = null;
-		try {
-			const adapter: any = this.app.vault.adapter;
-			const p = this.queuePath();
-			if (await adapter.exists(p)) q = JSON.parse(await adapter.read(p));
-		} catch (e) {
-			console.warn("[cloud-merge-sync] sync-queue.json 读取失败，按空队列重建:", e);
+		if (which === "tmp") {
+			q = tmp.data;
+			console.warn(
+				"[cloud-merge-sync] 从 sync-queue.json.tmp 恢复队列（dirty",
+				Array.isArray(q?.dirty) ? q.dirty.length : 0,
+				"）"
+			);
+		} else if (which === "bak") {
+			q = bak.data;
+			console.warn("[cloud-merge-sync] 从 sync-queue.json.bak 恢复队列");
+		} else if (which === "dest") {
+			q = dest.data;
 		}
 		if (!q || typeof q !== "object") {
 			// 从旧版本升级：dirty 没落过盘，必须强制一次全量把升级前未上传的编辑补回来（6.3）
@@ -4534,14 +4575,15 @@ export default class CloudMergeSync extends Plugin {
 		this.readOnlyGate = String(q.readOnlyGate ?? "");
 		this.vaultEpoch = String(q.vaultEpoch ?? "");
 		this.pendingEpoch = String(q.pendingEpoch ?? "");
+		const needRewrite = which === "tmp" || which === "bak" || this.schedulerVersion < 1;
 		if (this.schedulerVersion < 1) {
 			this.schedulerVersion = 1;
 			this.pendingFullReconcile = true;
-			await this.persistQueue();
 		}
+		if (needRewrite) await this.persistQueue();
 	}
 
-	/** 原子写队列：临时文件 + rename；串行化避免并发互相覆盖 */
+	/** 原子写队列：完整 tmp + 替换 dest（目标已存在也能成功）；串行化避免并发互相覆盖 */
 	private persistQueue(): Promise<void> {
 		const snapshot: SyncQueue = {
 			version: 1,
@@ -4565,10 +4607,7 @@ export default class CloudMergeSync extends Plugin {
 		const prev = this.queueChain.catch(() => undefined);
 		this.queueChain = prev.then(async () => {
 			const adapter: any = this.app.vault.adapter;
-			const p = this.queuePath();
-			const tmp = p + ".tmp";
-			await adapter.write(tmp, JSON.stringify(snapshot));
-			await adapter.rename(tmp, p);
+			await atomicWriteText(adapter, this.queuePath(), JSON.stringify(snapshot));
 		});
 		return this.queueChain;
 	}

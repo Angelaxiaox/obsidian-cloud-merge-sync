@@ -9,6 +9,16 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
 	{
+		version: "0.11.3",
+		date: "2026-12-09",
+		items: [],
+		fixes: [
+			"队列落盘：目标文件已存在时也能替换 sync-queue.json，不再因 Destination file already exists 在上传前整轮失败",
+			"启动时若 sync-queue.json.tmp 是更新的合法快照则用它恢复，避免 rename 失败后丢掉 dirty",
+			"静默同步（编辑/watch/重试）连续失败后不再弹「同步失败」窗，只更新状态栏；手动同步仍提示",
+		],
+	},
+	{
 		version: "0.11.2",
 		date: "2026-12-09",
 		items: [],

@@ -45,6 +45,7 @@ function mockApp(files: { path: string }[] = []) {
 				},
 				async write() {},
 				async rename() {},
+				async remove() {},
 				async stat() {
 					return null;
 				},
@@ -68,7 +69,7 @@ function mockApp(files: { path: string }[] = []) {
 }
 
 function plugin(files: { path: string }[] = []): CloudMergeSync {
-	const p = new CloudMergeSync(mockApp(files), { id: "obsidian-cloud-merge-sync", version: "0.11.2" });
+	const p = new CloudMergeSync(mockApp(files), { id: "obsidian-cloud-merge-sync", version: "0.11.3" });
 	(p as any).schedulePersist = () => {};
 	(p as any).scheduleQueuePersist = () => {};
 	(p as any).scheduleEditSync = () => {};
@@ -184,11 +185,18 @@ describe("TFile stub", () => {
 	});
 });
 
-function livePlugin(): { p: CloudMergeSync; files: TFile[]; byPath: Map<string, TFile> } {
+function livePlugin(): {
+	p: CloudMergeSync;
+	files: TFile[];
+	byPath: Map<string, TFile>;
+	disk: Map<string, string>;
+} {
 	const files: TFile[] = [];
 	const byPath = new Map<string, TFile>();
 	const blobs = new Map<string, ArrayBuffer>();
 	const disk = new Map<string, string>();
+	const diskMtime = new Map<string, number>();
+	let clock = 1_000_000;
 	const app = {
 		vault: {
 			configDir: ".obsidian",
@@ -223,13 +231,24 @@ function livePlugin(): { p: CloudMergeSync; files: TFile[]; byPath: Map<string, 
 					return disk.get(path) ?? "";
 				},
 				async write(path: string, data: string) {
+					clock += 1000;
 					disk.set(path, data);
+					diskMtime.set(path, clock);
 				},
 				async rename(from: string, to: string) {
+					if (disk.has(to)) throw new Error("Destination file already exists!");
+					clock += 1000;
 					disk.set(to, disk.get(from) ?? "");
+					diskMtime.set(to, diskMtime.get(from) ?? clock);
 					disk.delete(from);
+					diskMtime.delete(from);
+				},
+				async remove(path: string) {
+					disk.delete(path);
+					diskMtime.delete(path);
 				},
 				async stat(p: string) {
+					if (disk.has(p)) return { mtime: diskMtime.get(p) ?? 0, size: (disk.get(p) ?? "").length };
 					const f = byPath.get(p);
 					return f ? { mtime: f.stat.mtime, size: f.stat.size } : null;
 				},
@@ -250,7 +269,7 @@ function livePlugin(): { p: CloudMergeSync; files: TFile[]; byPath: Map<string, 
 			},
 		},
 	};
-	const p = new CloudMergeSync(app, { id: "obsidian-cloud-merge-sync", version: "0.11.2" });
+	const p = new CloudMergeSync(app, { id: "obsidian-cloud-merge-sync", version: "0.11.3" });
 	p.settings.serverUrl = "http://127.0.0.1:9";
 	p.settings.vaultId = "main";
 	p.settings.token = "test";
@@ -261,7 +280,7 @@ function livePlugin(): { p: CloudMergeSync; files: TFile[]; byPath: Map<string, 
 	(p as any).schedulePersist = () => {};
 	(p as any).scheduleQueuePersist = () => {};
 	(p as any).scheduleEditSync = () => {};
-	return { p, files, byPath };
+	return { p, files, byPath, disk };
 }
 
 function restoreManifest(since: number) {
@@ -376,6 +395,59 @@ describe("watch + fullRescan pulls restored file incrementally (incident 9337/93
 		(p as any).clearRetry();
 		assert.ok(notices.some((n) => n.includes("同步中断")), "non-quiet load should still Notice");
 	});
+
+	it("quiet edit/retry with wait==0 does not pop 同步失败", async () => {
+		const { p } = livePlugin();
+		p.settings.lastRev = 9337;
+		p.settings.autoRetry = false;
+		notices.length = 0;
+		(p as any).getJson = async () => {
+			throw new Error("Destination file already exists!");
+		};
+		(p as any).persist = async () => {};
+		(p as any).persistQueue = async () => {};
+		await p.sync(false, true, true, "edit");
+		assert.ok(
+			!notices.some((n) => n.includes("同步失败") || n.includes("同步中断")),
+			"quiet wait==0 must not Notice, got " + JSON.stringify(notices)
+		);
+	});
+
+	it("quiet retry after 8 failures does not pop 同步失败", async () => {
+		const { p } = livePlugin();
+		p.settings.lastRev = 9337;
+		p.settings.autoRetry = true;
+		(p as any).failCount = 8;
+		notices.length = 0;
+		(p as any).getJson = async () => {
+			throw new Error("Destination file already exists!");
+		};
+		(p as any).persist = async () => {};
+		(p as any).persistQueue = async () => {};
+		await p.sync(false, true, true, "retry");
+		(p as any).clearRetry();
+		assert.ok(
+			!notices.some((n) => n.includes("同步失败") || n.includes("同步中断")),
+			"exhausted quiet retry must not Notice, got " + JSON.stringify(notices)
+		);
+	});
+
+	it("manual wait==0 still Notices 同步失败", async () => {
+		const { p } = livePlugin();
+		p.settings.lastRev = 9337;
+		p.settings.autoRetry = false;
+		notices.length = 0;
+		(p as any).getJson = async () => {
+			throw new Error("Destination file already exists!");
+		};
+		(p as any).persist = async () => {};
+		(p as any).persistQueue = async () => {};
+		await p.sync(true, true, false, "manual");
+		assert.ok(
+			notices.some((n) => n.includes("同步失败")),
+			"manual failure must Notice, got " + JSON.stringify(notices)
+		);
+	});
 });
 
 describe("persist fullRescan / backoff across restart", () => {
@@ -396,6 +468,73 @@ describe("persist fullRescan / backoff across restart", () => {
 		assert.equal((p2 as any).lastFullFailAt, 42);
 		assert.equal((p2 as any).fullFailStreak, 3);
 		assert.equal((p2 as any).fullBackoffMs, 120000);
+	});
+});
+
+describe("persistQueue dest-exists + tmp recovery", () => {
+	it("persistQueue succeeds when dest already exists (Obsidian rename)", async () => {
+		const { p, disk } = livePlugin();
+		(p as any).dirty.add("first.md");
+		await (p as any).persistQueue();
+		const qpath = (p as any).queuePath();
+		assert.ok(disk.has(qpath), "first persist must create dest");
+		assert.equal(disk.has(qpath + ".tmp"), false);
+		(p as any).dirty.add("second.md");
+		await (p as any).persistQueue();
+		const q = JSON.parse(disk.get(qpath) ?? "{}");
+		assert.ok(q.dirty.includes("first.md"));
+		assert.ok(q.dirty.includes("second.md"));
+		assert.equal(disk.has(qpath + ".tmp"), false);
+		assert.equal(disk.has(qpath + ".bak"), false);
+	});
+
+	it("loadQueue restores a newer valid tmp instead of stale dest", async () => {
+		const { p, disk } = livePlugin();
+		(p as any).pendingFullReconcile = true;
+		await (p as any).persistQueue();
+		const qpath = (p as any).queuePath();
+		const dest = JSON.parse(disk.get(qpath) ?? "{}");
+		assert.deepEqual(dest.dirty ?? [], []);
+		const tmpBody = JSON.stringify({
+			...dest,
+			dirty: ["06.省考/03-法律常识.md", "a.md"],
+			pendingFullReconcile: true,
+			fullRescan: true,
+		});
+		await p.app.vault.adapter.write(qpath + ".tmp", tmpBody);
+		const destStat = await p.app.vault.adapter.stat(qpath);
+		const tmpStat = await p.app.vault.adapter.stat(qpath + ".tmp");
+		assert.ok(tmpStat.mtime > destStat.mtime, "tmp must be newer");
+
+		const { p: p2 } = livePlugin();
+		p2.app.vault.adapter = p.app.vault.adapter;
+		await (p2 as any).loadQueue();
+		assert.ok((p2 as any).dirty.has("06.省考/03-法律常识.md"));
+		assert.ok((p2 as any).dirty.has("a.md"));
+		assert.equal((p2 as any).pendingFullReconcile, true);
+		assert.equal((p2 as any).fullRescan, true);
+		const rewritten = JSON.parse(disk.get(qpath) ?? "{}");
+		assert.ok(rewritten.dirty.includes("06.省考/03-法律常识.md"));
+		assert.equal(disk.has(qpath + ".tmp"), false);
+	});
+
+	it("loadQueue keeps dest when dest is newer than tmp", async () => {
+		const { p, disk } = livePlugin();
+		(p as any).dirty.add("kept.md");
+		await (p as any).persistQueue();
+		const qpath = (p as any).queuePath();
+		const destBody = disk.get(qpath) ?? "";
+		await p.app.vault.adapter.write(qpath + ".tmp", JSON.stringify({ dirty: ["stale.md"] }));
+		await p.app.vault.adapter.write(qpath, destBody);
+		const destStat = await p.app.vault.adapter.stat(qpath);
+		const tmpStat = await p.app.vault.adapter.stat(qpath + ".tmp");
+		assert.ok(destStat.mtime > tmpStat.mtime, "dest must be newer");
+
+		const { p: p2 } = livePlugin();
+		p2.app.vault.adapter = p.app.vault.adapter;
+		await (p2 as any).loadQueue();
+		assert.ok((p2 as any).dirty.has("kept.md"));
+		assert.equal((p2 as any).dirty.has("stale.md"), false);
 	});
 });
 
