@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import CloudMergeSync, { BaselineOrphanModal } from "../src/main";
-import { TFile } from "obsidian";
+import { TFile, notices } from "obsidian";
 import { mergeInferredDeletes } from "../src/sync-logic";
 
 function mockApp(files: { path: string }[] = []) {
@@ -157,5 +157,220 @@ describe("TFile stub", () => {
 		const f = new TFile();
 		f.path = "x.md";
 		assert.equal(f.path, "x.md");
+	});
+});
+
+function livePlugin(): { p: CloudMergeSync; files: TFile[]; byPath: Map<string, TFile> } {
+	const files: TFile[] = [];
+	const byPath = new Map<string, TFile>();
+	const blobs = new Map<string, ArrayBuffer>();
+	const disk = new Map<string, string>();
+	const app = {
+		vault: {
+			configDir: ".obsidian",
+			getFiles: () => files.slice(),
+			getAllLoadedFiles: () => files.slice(),
+			getAbstractFileByPath: (p: string) => byPath.get(p) ?? null,
+			async createBinary(path: string, buf: ArrayBuffer) {
+				const f = new TFile();
+				f.path = path;
+				f.name = path.split("/").pop() || path;
+				f.stat = { mtime: Date.now(), ctime: Date.now(), size: buf.byteLength };
+				files.push(f);
+				byPath.set(path, f);
+				blobs.set(path, buf);
+				return f;
+			},
+			async modifyBinary(file: TFile, buf: ArrayBuffer) {
+				blobs.set(file.path, buf);
+				file.stat.size = buf.byteLength;
+				file.stat.mtime = Date.now();
+			},
+			async createFolder() {},
+			async readBinary(f: TFile) {
+				return blobs.get(f.path) ?? new ArrayBuffer(0);
+			},
+			async trash() {},
+			adapter: {
+				async exists(path: string) {
+					return disk.has(path);
+				},
+				async read(path: string) {
+					return disk.get(path) ?? "";
+				},
+				async write(path: string, data: string) {
+					disk.set(path, data);
+				},
+				async rename(from: string, to: string) {
+					disk.set(to, disk.get(from) ?? "");
+					disk.delete(from);
+				},
+				async stat(p: string) {
+					const f = byPath.get(p);
+					return f ? { mtime: f.stat.mtime, size: f.stat.size } : null;
+				},
+				async list() {
+					return null;
+				},
+			},
+		},
+		workspace: {
+			on() {
+				return {};
+			},
+			getActiveFile() {
+				return null;
+			},
+			getLeavesOfType() {
+				return [];
+			},
+		},
+	};
+	const p = new CloudMergeSync(app, { id: "obsidian-cloud-merge-sync", version: "0.11.1" });
+	p.settings.serverUrl = "http://127.0.0.1:9";
+	p.settings.vaultId = "main";
+	p.settings.token = "test";
+	p.settings.schedulerMode = "semi-active";
+	p.settings.autoRetry = false;
+	p.settings.paused = false;
+	p.settings.connKey = (p as any).connectionKey();
+	(p as any).schedulePersist = () => {};
+	(p as any).scheduleQueuePersist = () => {};
+	(p as any).scheduleEditSync = () => {};
+	return { p, files, byPath };
+}
+
+function restoreManifest(since: number) {
+	const all = [
+		{ path: "img/a.png", hash: "img9337", size: 12, mtime: 1, rev: 9337, deleted: false },
+		{ path: "img/b.png", hash: "img9336", size: 12, mtime: 1, rev: 9336, deleted: false },
+		{ path: "左传/005-定公五年.md", hash: "md9338", size: 40, mtime: 2, rev: 9338, deleted: false },
+		{ path: "左传/_校記.md", hash: "note9339", size: 8, mtime: 3, rev: 9339, deleted: false },
+	];
+	return {
+		rev: 9339,
+		entries: all.filter((e) => e.rev > since),
+		vault_epoch: "",
+		full_required: false,
+	};
+}
+
+describe("watch + fullRescan pulls restored file incrementally (incident 9337/9338)", () => {
+	it("does not GET since=0; downloads the restored md and advances lastRev", async () => {
+		const { p, byPath } = livePlugin();
+		p.settings.lastRev = 9337;
+		(p as any).fullRescan = true;
+		(p as any).pendingFullReconcile = true;
+		(p as any).lastKnownServerRev = 9339;
+
+		const seenSince: number[] = [];
+		const blobGets: string[] = [];
+		(p as any).getJson = async (q: string) => {
+			const since = Number(new URL("http://x" + q).searchParams.get("since") ?? "0");
+			seenSince.push(since);
+			if (String(q).includes("/v1/manifest")) return restoreManifest(since);
+			throw new Error("unexpected GET " + q);
+		};
+		(p as any).getBin = async (q: string) => {
+			const hash = String(new URL("http://x" + q).searchParams.get("hash") ?? "");
+			blobGets.push(hash);
+			return new TextEncoder().encode("restored:" + hash).buffer;
+		};
+		(p as any).persist = async () => {};
+		(p as any).persistQueue = async () => {};
+
+		await p.sync(false, true, true, "watch");
+
+		assert.ok(seenSince.length >= 1, "should fetch a manifest");
+		assert.ok(!seenSince.includes(0), "watch must not fall back to since=0, got " + seenSince.join(","));
+		assert.equal(seenSince[0], 9337);
+		assert.ok(blobGets.includes("md9338"), "restored md blob must be fetched, got " + blobGets.join(","));
+		assert.ok(blobGets.includes("note9339"), "校記 blob must be fetched");
+		assert.ok(!blobGets.includes("img9337"), "already-synced images must not be re-fetched");
+		assert.equal(p.settings.lastRev, 9339);
+		assert.ok(byPath.has("左传/005-定公五年.md"));
+		assert.equal((p as any).fullRescan, true, "incremental success must not clear the pending full flag");
+		assert.equal((p as any).stats.mode, "incremental");
+	});
+
+	it("timer with a small known gap also stays incremental and pulls the restore", async () => {
+		const { p, byPath } = livePlugin();
+		p.settings.lastRev = 9337;
+		(p as any).fullRescan = true;
+		(p as any).pendingFullReconcile = true;
+		(p as any).lastKnownServerRev = 9339;
+		const seenSince: number[] = [];
+		(p as any).getJson = async (q: string) => {
+			const since = Number(new URL("http://x" + q).searchParams.get("since") ?? "0");
+			seenSince.push(since);
+			return restoreManifest(since);
+		};
+		(p as any).getBin = async (q: string) => {
+			const hash = String(new URL("http://x" + q).searchParams.get("hash") ?? "");
+			return new TextEncoder().encode(hash).buffer;
+		};
+		(p as any).persist = async () => {};
+		(p as any).persistQueue = async () => {};
+
+		await p.sync(false, true, true, "timer");
+		assert.ok(!seenSince.includes(0), "small-gap timer must not use since=0, got " + seenSince.join(","));
+		assert.equal(seenSince[0], 9337);
+		assert.ok(byPath.has("左传/005-定公五年.md"));
+		assert.equal(p.settings.lastRev, 9339);
+	});
+
+	it("quiet watch failure does not pop 同步中断", async () => {
+		const { p } = livePlugin();
+		p.settings.lastRev = 9337;
+		p.settings.autoRetry = true;
+		(p as any).fullRescan = true;
+		notices.length = 0;
+		(p as any).getJson = async () => {
+			throw new Error("网络超时（连接被挂起）");
+		};
+		(p as any).persist = async () => {};
+		(p as any).persistQueue = async () => {};
+		await p.sync(false, true, true, "watch");
+		(p as any).clearRetry();
+		assert.ok(
+			!notices.some((n) => n.includes("同步中断") || n.includes("同步失败")),
+			"quiet retryable failure must not Notice, got " + JSON.stringify(notices)
+		);
+	});
+
+	it("loud retryable failure still Notices", async () => {
+		const { p } = livePlugin();
+		p.settings.lastRev = 9337;
+		p.settings.autoRetry = true;
+		notices.length = 0;
+		(p as any).getJson = async () => {
+			throw new Error("网络超时（连接被挂起）");
+		};
+		(p as any).persist = async () => {};
+		(p as any).persistQueue = async () => {};
+		await p.sync(false, true, false, "load");
+		(p as any).clearRetry();
+		assert.ok(notices.some((n) => n.includes("同步中断")), "non-quiet load should still Notice");
+	});
+});
+
+describe("persist fullRescan / backoff across restart", () => {
+	it("loadQueue restores fullRescan and backoff so a kill does not drop the upgrade full", async () => {
+		const { p } = livePlugin();
+		(p as any).fullRescan = true;
+		(p as any).pendingFullReconcile = true;
+		(p as any).lastFullFailAt = 42;
+		(p as any).fullFailStreak = 3;
+		(p as any).fullBackoffMs = 120000;
+		await (p as any).persistQueue();
+
+		const { p: p2 } = livePlugin();
+		p2.app.vault.adapter = p.app.vault.adapter;
+		await (p2 as any).loadQueue();
+		assert.equal((p2 as any).fullRescan, true);
+		assert.equal((p2 as any).pendingFullReconcile, true);
+		assert.equal((p2 as any).lastFullFailAt, 42);
+		assert.equal((p2 as any).fullFailStreak, 3);
+		assert.equal((p2 as any).fullBackoffMs, 120000);
 	});
 });

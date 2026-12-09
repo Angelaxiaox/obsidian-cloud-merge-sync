@@ -148,3 +148,84 @@ export function candidateInferredDeletes(
 	if (missing.length > cap) return { candidates: [], overCap: true };
 	return { candidates: missing, overCap: false };
 }
+
+/** 服务端 rev 只比 lastRev 多这么一点时，优先增量把新文件拉到，而不是 since=0 全量 */
+export const SMALL_REV_GAP = 64;
+export const FULL_BACKOFF_INITIAL_MS = 30_000;
+export const FULL_BACKOFF_MAX_MS = 15 * 60 * 1000;
+
+/** watch/编辑/失败重试/恢复历史不得把 pending/fullRescan 升级成全量（I1）；首次同步和手动全量除外 */
+export function isLightSyncTrigger(trigger: string): boolean {
+	return trigger === "watch" || trigger === "edit" || trigger === "retry" || trigger === "restore";
+}
+
+export function nextFullBackoffMs(streak: number): number {
+	if (streak <= 0) return 0;
+	const ms = FULL_BACKOFF_INITIAL_MS * Math.pow(2, streak - 1);
+	return Math.min(FULL_BACKOFF_MAX_MS, ms);
+}
+
+export type RunFullInput = {
+	manual: boolean;
+	trigger: string;
+	lastRev: number;
+	fullRescan: boolean;
+	pendingFullReconcile: boolean;
+	legacy: boolean;
+	incremental: boolean;
+	knownServerRev?: number;
+	lastFullFailAt?: number;
+	fullBackoffMs?: number;
+	now?: number;
+};
+
+export type RunFullDecision = {
+	runFull: boolean;
+	reason: string;
+};
+
+/**
+ * 是否跑 since=0 全量。
+ * lastRev===0 / 手动全量永远全量；watch/edit 永远增量（有游标时）；
+ * 全量刚失败过或服务端只超前一小段时，先增量把游标推上去。
+ */
+export function shouldRunFull(i: RunFullInput): RunFullDecision {
+	const trigger = i.trigger || "";
+	if (i.lastRev === 0) return { runFull: true, reason: "first-sync" };
+	if (i.manual || trigger === "manual-full") return { runFull: true, reason: "manual-full" };
+	// 「立即同步（增量）」：有游标就只拉增量，pending/fullRescan 留给心跳或「全量对账」
+	if (trigger === "manual") return { runFull: false, reason: "manual-incremental" };
+
+	const heavyOk = !isLightSyncTrigger(trigger);
+	const wantFull =
+		(i.pendingFullReconcile && heavyOk) ||
+		(i.fullRescan && heavyOk) ||
+		(i.legacy && !i.incremental && heavyOk);
+
+	if (!wantFull) return { runFull: false, reason: heavyOk ? "incremental" : "light-trigger" };
+
+	const now = i.now ?? Date.now();
+	const failAt = i.lastFullFailAt ?? 0;
+	const backoff = i.fullBackoffMs ?? 0;
+	if (failAt > 0 && backoff > 0 && now - failAt < backoff) {
+		return { runFull: false, reason: "full-backoff" };
+	}
+
+	const known = i.knownServerRev ?? 0;
+	if (known > i.lastRev && known - i.lastRev <= SMALL_REV_GAP) {
+		return { runFull: false, reason: "small-gap" };
+	}
+
+	return { runFull: true, reason: "heavy-full" };
+}
+
+/** 408/499：客户端或代理掐断长轮询，不是服务端故障，不应计入 watch 降级 */
+export function isSoftWatchHttpStatus(status: number): boolean {
+	return status === 408 || status === 499;
+}
+
+export function isSoftWatchError(msg: string): boolean {
+	return /超时|timeout|abort|挂起|Failed to fetch|network|ECONNRESET|EPIPE|socket hang up/i.test(
+		String(msg ?? "")
+	);
+}

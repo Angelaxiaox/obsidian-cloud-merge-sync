@@ -6,10 +6,15 @@ import {
 	candidateInferredDeletes,
 	collectBaselineOrphans,
 	folderDirtyAfterDelete,
+	isLightSyncTrigger,
+	isSoftWatchError,
+	isSoftWatchHttpStatus,
 	mergeInferredDeletes,
+	nextFullBackoffMs,
 	queueSyncRequest,
 	queuedRerunArgs,
 	shouldIgnoreNoteEvent,
+	shouldRunFull,
 	type BaselineDecision,
 	type QueuedSync,
 } from "./sync-logic";
@@ -121,6 +126,12 @@ interface SyncQueue {
 	heldLocal?: string[];
 	/** D3：重建基线后的首轮推送要把本地独有文件交给用户决策 */
 	baselineOrphansPending?: boolean;
+	/** 升级/排除项变更后的 since=0 拉取意图；原先只在内存，杀进程就丢 */
+	fullRescan?: boolean;
+	/** 最近一次全量失败时刻；退避期内 watch/心跳先走增量 */
+	lastFullFailAt?: number;
+	fullFailStreak?: number;
+	fullBackoffMs?: number;
 }
 
 interface Persisted {
@@ -347,6 +358,12 @@ export default class CloudMergeSync extends Plugin {
 	private pendingFullReconcile = false;
 	private lastFullReconcile = 0;
 	private lastFullAttempt = 0;
+	/** 全量失败退避：避免 iOS 被 watch 立刻再打 since=0 */
+	private lastFullFailAt = 0;
+	private fullFailStreak = 0;
+	private fullBackoffMs = 0;
+	/** watch/清单见到的服务端 rev，用来判断「只落后一小段，先增量」 */
+	private lastKnownServerRev = 0;
 	private schedulerVersion = 0;
 	/** 只读闸门：rollback/epoch/tombstone-gap；用户确认前不推送不删除（D2） */
 	private readOnlyGate = "";
@@ -373,7 +390,7 @@ export default class CloudMergeSync extends Plugin {
 	private pullFailed = new Set<string>();
 	/** 补跑那一轮的 600ms 定时器，卸载时要能清掉 */
 	private pendingSyncTimer: number | null = null;
-	/** 排除项改了要重扫一遍：pull since=0 + 全量 push；不碰 lastRev，避免误走“首次同步”把本地删掉的文件拉回来 */
+	/** 排除项改了要重扫一遍：pull since=0 + 全量 push；不碰 lastRev，避免误走“首次同步”把本地删掉的文件拉回来。持久化，杀进程不丢。 */
 	private fullRescan = false;
 	/** 本会话里反复失败的文件；换服务器/令牌后清空，别一直躲着它们 */
 	failedPaths = new Set<string>();
@@ -1127,7 +1144,11 @@ export default class CloudMergeSync extends Plugin {
 					35000
 				);
 				if (!alive()) return;
-				if (res.status === 200) this.watchFailures = 0;
+				if (res.status === 200) {
+					this.watchFailures = 0;
+					const rev = Number(res.json?.rev);
+					if (rev > 0) this.lastKnownServerRev = rev;
+				}
 				if (res.status === 200 && res.json?.changed) {
 					changed = true;
 					if (this.syncing) this.enqueueSync(false, true, "watch");
@@ -1139,6 +1160,10 @@ export default class CloudMergeSync extends Plugin {
 					this.setStatus("云同步 · 令牌失效");
 					new Notice("同步令牌已失效（401/403），实时同步已停止；请到插件设置更新令牌", 12000);
 					return;
+				} else if (isSoftWatchHttpStatus(res.status)) {
+					// nginx 499 / 408：iOS 进后台或代理掐断长轮询，不是服务端故障
+					await sleep(1200);
+					continue;
 				} else if (res.status >= 400) {
 					if (!this.watchBackoff()) return;
 					await sleep(10000);
@@ -1147,6 +1172,10 @@ export default class CloudMergeSync extends Plugin {
 			} catch (e) {
 				// 网络断开/服务端重启：等 10 秒再挂，不要刷屏；连续失败降级为定时轮询
 				if (!alive()) return;
+				if (isSoftWatchError(String((e as any)?.message ?? e))) {
+					await sleep(1200);
+					continue;
+				}
 				if (!this.watchBackoff()) return;
 				await sleep(10000);
 				continue;
@@ -1602,8 +1631,7 @@ export default class CloudMergeSync extends Plugin {
 			!this.fullRescan &&
 			!this.pendingFullReconcile &&
 			this.settings.lastRev > 0 &&
-			trigger !== "watch" &&
-			trigger !== "edit"
+			!isLightSyncTrigger(trigger)
 		) {
 			const hours = Number(this.settings.fullReconcileHours ?? 24) || 24;
 			const last = this.lastFullReconcile || Number(this.settings.lastFullRescan ?? 0);
@@ -1622,15 +1650,29 @@ export default class CloudMergeSync extends Plugin {
 		) {
 			this.fullRescan = true;
 		}
-		// FULL 只能由手动、每日到期（pending）、版本/连接变化（fullRescan）、首次同步触发；
-		// watch/编辑触发即使有 pending 也只跑增量，pending 留给下一个合法触发器。
-		const heavyOk = trigger !== "watch" && trigger !== "edit";
-		const runFull =
-			manual ||
-			(this.pendingFullReconcile && heavyOk) ||
-			this.settings.lastRev === 0 ||
-			this.fullRescan ||
-			(legacy && !incremental);
+		// FULL 只能由手动全量、每日到期（pending）、版本/连接变化（fullRescan）、首次同步触发；
+		// watch/编辑即使有 pending/fullRescan 也只跑增量，pending 留给下一个合法触发器。
+		// 全量刚失败或服务端只超前一小段时，先增量把游标推上去（否则 iOS 会卡在 since=0）。
+		const fullDecision = shouldRunFull({
+			manual,
+			trigger,
+			lastRev: this.settings.lastRev,
+			fullRescan: this.fullRescan,
+			pendingFullReconcile: this.pendingFullReconcile,
+			legacy,
+			incremental,
+			knownServerRev: this.lastKnownServerRev,
+			lastFullFailAt: this.lastFullFailAt,
+			fullBackoffMs: this.fullBackoffMs,
+		});
+		const runFull = fullDecision.runFull;
+		if (
+			!runFull &&
+			(this.fullRescan || this.pendingFullReconcile) &&
+			(fullDecision.reason === "full-backoff" || fullDecision.reason === "small-gap")
+		) {
+			console.warn("[cloud-merge-sync] 推迟全量对账，本轮改增量：", fullDecision.reason);
+		}
 		this.syncing = true;
 		this.lastTick = Date.now();
 		this.clearRetry();
@@ -1654,8 +1696,9 @@ export default class CloudMergeSync extends Plugin {
 		let autoNoticeTimer: number | null = null;
 		if (manual) {
 			this.progressNotice = this.makeProgressNotice();
-		} else {
-			// 自动同步不立刻弹窗，跑超过 1.5 秒才显示；既能看到进度，也能取消
+		} else if (!quiet) {
+			// 自动同步不立刻弹窗，跑超过 1.5 秒才显示；既能看到进度，也能取消。
+			// watch/编辑 quiet：不弹进度窗，避免 iOS 全量被打断时连着刷「同步中」。
 			autoNoticeTimer = globalThis.setTimeout(() => {
 				if (this.syncing && token === this.runToken && !this.progressNotice) {
 					this.progressNotice = this.makeProgressNotice();
@@ -1670,6 +1713,7 @@ export default class CloudMergeSync extends Plugin {
 				// 服务端会给你刷出一堆冲突副本。排除项变更后的全量重扫也走同样流程，
 				// 但用的是 fullRescan 这个内存标志，不会把 lastRev 清零、误触“首次同步”分支。
 				this.lastFullAttempt = Date.now();
+				void this.persistQueue();
 				const first = this.settings.lastRev === 0;
 				// 首轮拉取有任何一个文件失败都不能继续上传：
 				// 手机端文件索引没加载完时，继续上传会把“本地没看到”误判成“用户删了”，
@@ -1693,6 +1737,9 @@ export default class CloudMergeSync extends Plugin {
 				this.lastFullReconcile = Date.now();
 				this.pendingFullReconcile = false;
 				this.pendingInferredDeletes.clear();
+				this.fullFailStreak = 0;
+				this.lastFullFailAt = 0;
+				this.fullBackoffMs = 0;
 				await this.persistQueue();
 			} else {
 				// 增量常态（A8）：元数据 sweep 补记外部改动 → 先拉后推 → 再拉吸收合并结果。
@@ -1774,7 +1821,10 @@ export default class CloudMergeSync extends Plugin {
 			this.setStatus("云同步 · 失败");
 			const wait = this.nextRetryDelay(msg);
 			if (wait > 0) {
-				new Notice(`同步中断：${msg}；${Math.round(wait / 1000)} 秒后自动续传`, 8000);
+				// quiet（watch/编辑/自动重试）只改状态栏，不再弹窗；可重试的中断会自动续传
+				if (!quiet) {
+					new Notice(`同步中断：${msg}；${Math.round(wait / 1000)} 秒后自动续传`, 8000);
+				}
 			} else {
 				new Notice("同步失败：" + msg, 10000);
 			}
@@ -1783,6 +1833,8 @@ export default class CloudMergeSync extends Plugin {
 				globalThis.clearTimeout(autoNoticeTimer);
 				autoNoticeTimer = null;
 			}
+			// 全量失败/被后台顶掉都要退避：否则 iOS 回前台立刻又 since=0
+			if (!ok && runFull) this.noteFullFailure();
 			// 只有仍是当前轮时才收浮窗；被取消/被新一轮顶掉时，浮窗归新轮或 cancelSync 管
 			if (token === this.runToken) {
 				try {
@@ -1875,12 +1927,24 @@ export default class CloudMergeSync extends Plugin {
 		return delay;
 	}
 
+	/** 全量失败退避：同一轮 SUPERSEDE/finally 可能各走一次，2 秒内只记一回 */
+	private noteFullFailure(): void {
+		const now = Date.now();
+		if (this.lastFullFailAt && now - this.lastFullFailAt < 2000) return;
+		this.fullFailStreak++;
+		this.lastFullFailAt = now;
+		this.fullBackoffMs = nextFullBackoffMs(this.fullFailStreak);
+		void this.persistQueue();
+	}
+
 	/** 从后台回来时，判断上次是不是“假死”，是就强行解锁；然后先本地对账再增量（A12/C5） */
 	resumeFromBackground(): void {
 		if (this.syncing && Date.now() - this.lastTick > 90000) {
 			// 先让旧轮次作废，再清 syncing：旧轮次醒来后会在下一个检查点自行退出，不会和新轮抢着写
+			const wasFull = this.stats.mode === "full";
 			this.runToken++;
 			this.syncing = false;
+			if (wasFull) this.noteFullFailure();
 			this.setStatus("云同步 · 连接已断开，准备续传");
 		}
 		void (async () => {
@@ -2183,7 +2247,9 @@ export default class CloudMergeSync extends Plugin {
 		// 排除项变了就从头对一遍清单，否则被跳过的文件永远补不回来。
 		// 这里不能把 lastRev 清零：那会误走“首次同步”分支，把本地已经删掉的文件又从云端拉回来。
 		this.fullRescan = true;
+		this.pendingFullReconcile = true;
 		await this.persist();
+		await this.persistQueue();
 	}
 
 	isExcluded(p: string): boolean {
@@ -3794,6 +3860,8 @@ export default class CloudMergeSync extends Plugin {
 		const q = `/v1/manifest?vault=${encodeURIComponent(this.settings.vaultId)}&since=${since}`;
 		const man = await this.getJson(q);
 		this.stats.manifestEntries = (man.entries as any[])?.length ?? 0;
+		const manRev = Number(man.rev);
+		if (manRev > 0) this.lastKnownServerRev = Math.max(this.lastKnownServerRev, manRev);
 		// D3：完整清单用来判断「本地有、远端没有」；since=0 或 forceFull 才是完整 live 集
 		if (since === 0 || forceFull) {
 			this.lastFullManifestLive = new Set<string>();
@@ -4398,6 +4466,10 @@ export default class CloudMergeSync extends Plugin {
 		this.pendingFullReconcile = !!q.pendingFullReconcile;
 		this.lastFullReconcile = Number(q.lastFullReconcile ?? 0);
 		this.lastFullAttempt = Number(q.lastFullAttempt ?? 0);
+		if (q.fullRescan) this.fullRescan = true;
+		this.lastFullFailAt = Number(q.lastFullFailAt ?? 0);
+		this.fullFailStreak = Number(q.fullFailStreak ?? 0);
+		this.fullBackoffMs = Number(q.fullBackoffMs ?? 0);
 		this.schedulerVersion = Number(q.schedulerVersion ?? 0);
 		this.readOnlyGate = String(q.readOnlyGate ?? "");
 		this.vaultEpoch = String(q.vaultEpoch ?? "");
@@ -4421,6 +4493,10 @@ export default class CloudMergeSync extends Plugin {
 			pendingFullReconcile: this.pendingFullReconcile,
 			lastFullReconcile: this.lastFullReconcile,
 			lastFullAttempt: this.lastFullAttempt,
+			fullRescan: this.fullRescan,
+			lastFullFailAt: this.lastFullFailAt,
+			fullFailStreak: this.fullFailStreak,
+			fullBackoffMs: this.fullBackoffMs,
 			schedulerVersion: this.schedulerVersion,
 			readOnlyGate: this.readOnlyGate,
 			vaultEpoch: this.vaultEpoch,
@@ -7020,6 +7096,11 @@ export {
 	shouldIgnoreNoteEvent,
 	mergeInferredDeletes,
 	candidateInferredDeletes,
+	shouldRunFull,
+	isLightSyncTrigger,
+	nextFullBackoffMs,
+	isSoftWatchHttpStatus,
+	isSoftWatchError,
 	EMPTY_QUEUED_SYNC,
 } from "./sync-logic";
 

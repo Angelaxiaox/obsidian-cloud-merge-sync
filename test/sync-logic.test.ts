@@ -2,14 +2,22 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
 	EMPTY_QUEUED_SYNC,
+	FULL_BACKOFF_INITIAL_MS,
+	FULL_BACKOFF_MAX_MS,
+	SMALL_REV_GAP,
 	applyBaselineDecisionState,
 	candidateInferredDeletes,
 	collectBaselineOrphans,
 	folderDirtyAfterDelete,
+	isLightSyncTrigger,
+	isSoftWatchError,
+	isSoftWatchHttpStatus,
 	mergeInferredDeletes,
+	nextFullBackoffMs,
 	queueSyncRequest,
 	queuedRerunArgs,
 	shouldIgnoreNoteEvent,
+	shouldRunFull,
 } from "../src/sync-logic";
 
 describe("D3 collectBaselineOrphans", () => {
@@ -131,5 +139,125 @@ describe("noteDeleted helpers", () => {
 			shouldIgnoreNoteEvent({ selfEvent: false, excluded: false, conflictCopy: false, localBackup: false }),
 			false
 		);
+	});
+});
+
+describe("shouldRunFull (iPad since=0 / cursor 9337)", () => {
+	const base = {
+		manual: false,
+		trigger: "watch",
+		lastRev: 9337,
+		fullRescan: true,
+		pendingFullReconcile: true,
+		legacy: false,
+		incremental: true,
+	};
+
+	it("watch does not run full even when fullRescan is set (the incident)", () => {
+		const d = shouldRunFull(base);
+		assert.equal(d.runFull, false);
+		assert.equal(d.reason, "light-trigger");
+	});
+
+	it("edit is also light", () => {
+		assert.equal(shouldRunFull({ ...base, trigger: "edit" }).runFull, false);
+		assert.equal(isLightSyncTrigger("edit"), true);
+	});
+
+	it("retry after a failed full is incremental so the cursor can catch up", () => {
+		const d = shouldRunFull({ ...base, trigger: "retry" });
+		assert.equal(d.runFull, false);
+		assert.equal(d.reason, "light-trigger");
+	});
+
+	it("restore-version trigger stays incremental (D9)", () => {
+		assert.equal(shouldRunFull({ ...base, trigger: "restore" }).runFull, false);
+	});
+
+	it("立即同步（trigger=manual, manual=false）stays incremental", () => {
+		const d = shouldRunFull({ ...base, trigger: "manual", manual: false });
+		assert.equal(d.runFull, false);
+		assert.equal(d.reason, "manual-incremental");
+	});
+
+	it("lastRev=0 is always full, even from watch", () => {
+		const d = shouldRunFull({ ...base, lastRev: 0 });
+		assert.equal(d.runFull, true);
+		assert.equal(d.reason, "first-sync");
+	});
+
+	it("manual-full and manual boolean always full", () => {
+		assert.equal(shouldRunFull({ ...base, trigger: "manual-full" }).reason, "manual-full");
+		assert.equal(shouldRunFull({ ...base, manual: true, trigger: "timer" }).reason, "manual-full");
+	});
+
+	it("timer/load with fullRescan runs full when the gap is unknown", () => {
+		const d = shouldRunFull({ ...base, trigger: "timer", knownServerRev: 0 });
+		assert.equal(d.runFull, true);
+		assert.equal(d.reason, "heavy-full");
+	});
+
+	it("small positive rev gap prefers incremental (restored file + 校記)", () => {
+		const d = shouldRunFull({
+			...base,
+			trigger: "timer",
+			knownServerRev: 9339,
+		});
+		assert.equal(d.runFull, false);
+		assert.equal(d.reason, "small-gap");
+		assert.ok(9339 - 9337 <= SMALL_REV_GAP);
+	});
+
+	it("gap of 0 does not skip a pending full (tombstone catch still needed)", () => {
+		const d = shouldRunFull({ ...base, trigger: "timer", knownServerRev: 9337 });
+		assert.equal(d.runFull, true);
+		assert.equal(d.reason, "heavy-full");
+	});
+
+	it("after a recent full failure, heavy triggers back off to incremental", () => {
+		const now = 1_000_000;
+		const d = shouldRunFull({
+			...base,
+			trigger: "timer",
+			lastFullFailAt: now - 5_000,
+			fullBackoffMs: 30_000,
+			now,
+		});
+		assert.equal(d.runFull, false);
+		assert.equal(d.reason, "full-backoff");
+	});
+
+	it("backoff expires and full can run again", () => {
+		const now = 1_000_000;
+		const d = shouldRunFull({
+			...base,
+			trigger: "load",
+			lastFullFailAt: now - 31_000,
+			fullBackoffMs: 30_000,
+			now,
+		});
+		assert.equal(d.runFull, true);
+	});
+});
+
+describe("full backoff and watch 499", () => {
+	it("nextFullBackoffMs doubles and caps", () => {
+		assert.equal(nextFullBackoffMs(0), 0);
+		assert.equal(nextFullBackoffMs(1), FULL_BACKOFF_INITIAL_MS);
+		assert.equal(nextFullBackoffMs(2), FULL_BACKOFF_INITIAL_MS * 2);
+		assert.equal(nextFullBackoffMs(20), FULL_BACKOFF_MAX_MS);
+	});
+
+	it("treats 408/499 as soft watch disconnects", () => {
+		assert.equal(isSoftWatchHttpStatus(499), true);
+		assert.equal(isSoftWatchHttpStatus(408), true);
+		assert.equal(isSoftWatchHttpStatus(502), false);
+		assert.equal(isSoftWatchHttpStatus(200), false);
+	});
+
+	it("treats iOS timeout / abort as soft watch errors", () => {
+		assert.equal(isSoftWatchError("网络超时（连接被挂起）"), true);
+		assert.equal(isSoftWatchError("request aborted"), true);
+		assert.equal(isSoftWatchError("HTTP 500 boom"), false);
 	});
 });

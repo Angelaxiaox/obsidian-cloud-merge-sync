@@ -32,11 +32,16 @@ __export(main_exports, {
   collectBaselineOrphans: () => collectBaselineOrphans,
   default: () => CloudMergeSync,
   folderDirtyAfterDelete: () => folderDirtyAfterDelete,
+  isLightSyncTrigger: () => isLightSyncTrigger,
+  isSoftWatchError: () => isSoftWatchError,
+  isSoftWatchHttpStatus: () => isSoftWatchHttpStatus,
   mergeInferredDeletes: () => mergeInferredDeletes,
+  nextFullBackoffMs: () => nextFullBackoffMs,
   parseConflictHunks: () => parseConflictHunks,
   queueSyncRequest: () => queueSyncRequest,
   queuedRerunArgs: () => queuedRerunArgs,
-  shouldIgnoreNoteEvent: () => shouldIgnoreNoteEvent
+  shouldIgnoreNoteEvent: () => shouldIgnoreNoteEvent,
+  shouldRunFull: () => shouldRunFull
 });
 module.exports = __toCommonJS(main_exports);
 var import_obsidian = require("obsidian");
@@ -662,6 +667,46 @@ function candidateInferredDeletes(trackedPaths, localPathSet, skip, alreadyPendi
   if (missing.length > cap) return { candidates: [], overCap: true };
   return { candidates: missing, overCap: false };
 }
+var SMALL_REV_GAP = 64;
+var FULL_BACKOFF_INITIAL_MS = 3e4;
+var FULL_BACKOFF_MAX_MS = 15 * 60 * 1e3;
+function isLightSyncTrigger(trigger) {
+  return trigger === "watch" || trigger === "edit" || trigger === "retry" || trigger === "restore";
+}
+function nextFullBackoffMs(streak) {
+  if (streak <= 0) return 0;
+  const ms = FULL_BACKOFF_INITIAL_MS * Math.pow(2, streak - 1);
+  return Math.min(FULL_BACKOFF_MAX_MS, ms);
+}
+function shouldRunFull(i) {
+  var _a, _b, _c, _d;
+  const trigger = i.trigger || "";
+  if (i.lastRev === 0) return { runFull: true, reason: "first-sync" };
+  if (i.manual || trigger === "manual-full") return { runFull: true, reason: "manual-full" };
+  if (trigger === "manual") return { runFull: false, reason: "manual-incremental" };
+  const heavyOk = !isLightSyncTrigger(trigger);
+  const wantFull = i.pendingFullReconcile && heavyOk || i.fullRescan && heavyOk || i.legacy && !i.incremental && heavyOk;
+  if (!wantFull) return { runFull: false, reason: heavyOk ? "incremental" : "light-trigger" };
+  const now = (_a = i.now) != null ? _a : Date.now();
+  const failAt = (_b = i.lastFullFailAt) != null ? _b : 0;
+  const backoff = (_c = i.fullBackoffMs) != null ? _c : 0;
+  if (failAt > 0 && backoff > 0 && now - failAt < backoff) {
+    return { runFull: false, reason: "full-backoff" };
+  }
+  const known = (_d = i.knownServerRev) != null ? _d : 0;
+  if (known > i.lastRev && known - i.lastRev <= SMALL_REV_GAP) {
+    return { runFull: false, reason: "small-gap" };
+  }
+  return { runFull: true, reason: "heavy-full" };
+}
+function isSoftWatchHttpStatus(status) {
+  return status === 408 || status === 499;
+}
+function isSoftWatchError(msg) {
+  return /超时|timeout|abort|挂起|Failed to fetch|network|ECONNRESET|EPIPE|socket hang up/i.test(
+    String(msg != null ? msg : "")
+  );
+}
 
 // src/main.ts
 var DEFAULTS = {
@@ -843,6 +888,12 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
     this.pendingFullReconcile = false;
     this.lastFullReconcile = 0;
     this.lastFullAttempt = 0;
+    /** 全量失败退避：避免 iOS 被 watch 立刻再打 since=0 */
+    this.lastFullFailAt = 0;
+    this.fullFailStreak = 0;
+    this.fullBackoffMs = 0;
+    /** watch/清单见到的服务端 rev，用来判断「只落后一小段，先增量」 */
+    this.lastKnownServerRev = 0;
     this.schedulerVersion = 0;
     /** 只读闸门：rollback/epoch/tombstone-gap；用户确认前不推送不删除（D2） */
     this.readOnlyGate = "";
@@ -869,7 +920,7 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
     this.pullFailed = /* @__PURE__ */ new Set();
     /** 补跑那一轮的 600ms 定时器，卸载时要能清掉 */
     this.pendingSyncTimer = null;
-    /** 排除项改了要重扫一遍：pull since=0 + 全量 push；不碰 lastRev，避免误走“首次同步”把本地删掉的文件拉回来 */
+    /** 排除项改了要重扫一遍：pull since=0 + 全量 push；不碰 lastRev，避免误走“首次同步”把本地删掉的文件拉回来。持久化，杀进程不丢。 */
     this.fullRescan = false;
     /** 本会话里反复失败的文件；换服务器/令牌后清空，别一直躲着它们 */
     this.failedPaths = /* @__PURE__ */ new Set();
@@ -1520,7 +1571,7 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
     return true;
   }
   async watchLoop(gen) {
-    var _a;
+    var _a, _b, _c;
     const alive = () => !this.watchStopped && gen === this.watchGen;
     while (alive()) {
       let changed = false;
@@ -1537,8 +1588,12 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
           35e3
         );
         if (!alive()) return;
-        if (res.status === 200) this.watchFailures = 0;
-        if (res.status === 200 && ((_a = res.json) == null ? void 0 : _a.changed)) {
+        if (res.status === 200) {
+          this.watchFailures = 0;
+          const rev = Number((_a = res.json) == null ? void 0 : _a.rev);
+          if (rev > 0) this.lastKnownServerRev = rev;
+        }
+        if (res.status === 200 && ((_b = res.json) == null ? void 0 : _b.changed)) {
           changed = true;
           if (this.syncing) this.enqueueSync(false, true, "watch");
           else await this.sync(false, true, true, "watch");
@@ -1547,6 +1602,9 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
           this.setStatus("\u4E91\u540C\u6B65 \xB7 \u4EE4\u724C\u5931\u6548");
           new import_obsidian.Notice("\u540C\u6B65\u4EE4\u724C\u5DF2\u5931\u6548\uFF08401/403\uFF09\uFF0C\u5B9E\u65F6\u540C\u6B65\u5DF2\u505C\u6B62\uFF1B\u8BF7\u5230\u63D2\u4EF6\u8BBE\u7F6E\u66F4\u65B0\u4EE4\u724C", 12e3);
           return;
+        } else if (isSoftWatchHttpStatus(res.status)) {
+          await sleep(1200);
+          continue;
         } else if (res.status >= 400) {
           if (!this.watchBackoff()) return;
           await sleep(1e4);
@@ -1554,6 +1612,10 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
         }
       } catch (e) {
         if (!alive()) return;
+        if (isSoftWatchError(String((_c = e == null ? void 0 : e.message) != null ? _c : e))) {
+          await sleep(1200);
+          continue;
+        }
         if (!this.watchBackoff()) return;
         await sleep(1e4);
         continue;
@@ -1940,7 +2002,7 @@ ${this.settings.vaultId}`;
       return;
     }
     const legacy = this.settings.schedulerMode === "legacy";
-    if (!legacy && !this.fullRescan && !this.pendingFullReconcile && this.settings.lastRev > 0 && trigger !== "watch" && trigger !== "edit") {
+    if (!legacy && !this.fullRescan && !this.pendingFullReconcile && this.settings.lastRev > 0 && !isLightSyncTrigger(trigger)) {
       const hours = Number((_a = this.settings.fullReconcileHours) != null ? _a : 24) || 24;
       const last = this.lastFullReconcile || Number((_b = this.settings.lastFullRescan) != null ? _b : 0);
       if (Date.now() - last > hours * 3600 * 1e3 || Date.now() < last) {
@@ -1951,8 +2013,22 @@ ${this.settings.vaultId}`;
     if (legacy && !this.fullRescan && this.settings.lastRev > 0 && Date.now() - Number((_c = this.settings.lastFullRescan) != null ? _c : 0) > 7 * 24 * 3600 * 1e3) {
       this.fullRescan = true;
     }
-    const heavyOk = trigger !== "watch" && trigger !== "edit";
-    const runFull = manual || this.pendingFullReconcile && heavyOk || this.settings.lastRev === 0 || this.fullRescan || legacy && !incremental;
+    const fullDecision = shouldRunFull({
+      manual,
+      trigger,
+      lastRev: this.settings.lastRev,
+      fullRescan: this.fullRescan,
+      pendingFullReconcile: this.pendingFullReconcile,
+      legacy,
+      incremental,
+      knownServerRev: this.lastKnownServerRev,
+      lastFullFailAt: this.lastFullFailAt,
+      fullBackoffMs: this.fullBackoffMs
+    });
+    const runFull = fullDecision.runFull;
+    if (!runFull && (this.fullRescan || this.pendingFullReconcile) && (fullDecision.reason === "full-backoff" || fullDecision.reason === "small-gap")) {
+      console.warn("[cloud-merge-sync] \u63A8\u8FDF\u5168\u91CF\u5BF9\u8D26\uFF0C\u672C\u8F6E\u6539\u589E\u91CF\uFF1A", fullDecision.reason);
+    }
     this.syncing = true;
     this.lastTick = Date.now();
     this.clearRetry();
@@ -1974,7 +2050,7 @@ ${this.settings.vaultId}`;
     let autoNoticeTimer = null;
     if (manual) {
       this.progressNotice = this.makeProgressNotice();
-    } else {
+    } else if (!quiet) {
       autoNoticeTimer = globalThis.setTimeout(() => {
         if (this.syncing && token === this.runToken && !this.progressNotice) {
           this.progressNotice = this.makeProgressNotice();
@@ -1986,6 +2062,7 @@ ${this.settings.vaultId}`;
     try {
       if (runFull) {
         this.lastFullAttempt = Date.now();
+        void this.persistQueue();
         const first = this.settings.lastRev === 0;
         const pulled = await this.pullChanges(this.fullRescan);
         if (!pulled) {
@@ -2003,6 +2080,9 @@ ${this.settings.vaultId}`;
         this.lastFullReconcile = Date.now();
         this.pendingFullReconcile = false;
         this.pendingInferredDeletes.clear();
+        this.fullFailStreak = 0;
+        this.lastFullFailAt = 0;
+        this.fullBackoffMs = 0;
         await this.persistQueue();
       } else {
         this.statSweep();
@@ -2061,7 +2141,9 @@ ${this.settings.vaultId}`;
       this.setStatus("\u4E91\u540C\u6B65 \xB7 \u5931\u8D25");
       const wait = this.nextRetryDelay(msg);
       if (wait > 0) {
-        new import_obsidian.Notice(`\u540C\u6B65\u4E2D\u65AD\uFF1A${msg}\uFF1B${Math.round(wait / 1e3)} \u79D2\u540E\u81EA\u52A8\u7EED\u4F20`, 8e3);
+        if (!quiet) {
+          new import_obsidian.Notice(`\u540C\u6B65\u4E2D\u65AD\uFF1A${msg}\uFF1B${Math.round(wait / 1e3)} \u79D2\u540E\u81EA\u52A8\u7EED\u4F20`, 8e3);
+        }
       } else {
         new import_obsidian.Notice("\u540C\u6B65\u5931\u8D25\uFF1A" + msg, 1e4);
       }
@@ -2070,6 +2152,7 @@ ${this.settings.vaultId}`;
         globalThis.clearTimeout(autoNoticeTimer);
         autoNoticeTimer = null;
       }
+      if (!ok && runFull) this.noteFullFailure();
       if (token === this.runToken) {
         try {
           (_h = (_g = this.progressNotice) == null ? void 0 : _g.hide) == null ? void 0 : _h.call(_g);
@@ -2136,11 +2219,22 @@ ${this.settings.vaultId}`;
     }, delay);
     return delay;
   }
+  /** 全量失败退避：同一轮 SUPERSEDE/finally 可能各走一次，2 秒内只记一回 */
+  noteFullFailure() {
+    const now = Date.now();
+    if (this.lastFullFailAt && now - this.lastFullFailAt < 2e3) return;
+    this.fullFailStreak++;
+    this.lastFullFailAt = now;
+    this.fullBackoffMs = nextFullBackoffMs(this.fullFailStreak);
+    void this.persistQueue();
+  }
   /** 从后台回来时，判断上次是不是“假死”，是就强行解锁；然后先本地对账再增量（A12/C5） */
   resumeFromBackground() {
     if (this.syncing && Date.now() - this.lastTick > 9e4) {
+      const wasFull = this.stats.mode === "full";
       this.runToken++;
       this.syncing = false;
+      if (wasFull) this.noteFullFailure();
       this.setStatus("\u4E91\u540C\u6B65 \xB7 \u8FDE\u63A5\u5DF2\u65AD\u5F00\uFF0C\u51C6\u5907\u7EED\u4F20");
     }
     void (async () => {
@@ -2392,7 +2486,9 @@ ${this.settings.vaultId}`;
     );
     this.settings.excluded = uniq.join(", ");
     this.fullRescan = true;
+    this.pendingFullReconcile = true;
     await this.persist();
+    await this.persistQueue();
   }
   isExcluded(p) {
     const segs = p.split("/");
@@ -3801,6 +3897,8 @@ ${this.settings.vaultId}`;
     const q = `/v1/manifest?vault=${encodeURIComponent(this.settings.vaultId)}&since=${since}`;
     const man = await this.getJson(q);
     this.stats.manifestEntries = (_b = (_a = man.entries) == null ? void 0 : _a.length) != null ? _b : 0;
+    const manRev = Number(man.rev);
+    if (manRev > 0) this.lastKnownServerRev = Math.max(this.lastKnownServerRev, manRev);
     if (since === 0 || forceFull) {
       this.lastFullManifestLive = /* @__PURE__ */ new Set();
       for (const e of man.entries) {
@@ -4301,7 +4399,7 @@ ${this.settings.vaultId}`;
   }
   /** 读 sync-queue.json；缺失/损坏时用空队列重建，并强制一次全量补回旧版未落盘的 dirty */
   async loadQueue() {
-    var _a, _b, _c, _d, _e, _f, _g;
+    var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j;
     let q = null;
     try {
       const adapter = this.app.vault.adapter;
@@ -4325,10 +4423,14 @@ ${this.settings.vaultId}`;
     this.pendingFullReconcile = !!q.pendingFullReconcile;
     this.lastFullReconcile = Number((_b = q.lastFullReconcile) != null ? _b : 0);
     this.lastFullAttempt = Number((_c = q.lastFullAttempt) != null ? _c : 0);
-    this.schedulerVersion = Number((_d = q.schedulerVersion) != null ? _d : 0);
-    this.readOnlyGate = String((_e = q.readOnlyGate) != null ? _e : "");
-    this.vaultEpoch = String((_f = q.vaultEpoch) != null ? _f : "");
-    this.pendingEpoch = String((_g = q.pendingEpoch) != null ? _g : "");
+    if (q.fullRescan) this.fullRescan = true;
+    this.lastFullFailAt = Number((_d = q.lastFullFailAt) != null ? _d : 0);
+    this.fullFailStreak = Number((_e = q.fullFailStreak) != null ? _e : 0);
+    this.fullBackoffMs = Number((_f = q.fullBackoffMs) != null ? _f : 0);
+    this.schedulerVersion = Number((_g = q.schedulerVersion) != null ? _g : 0);
+    this.readOnlyGate = String((_h = q.readOnlyGate) != null ? _h : "");
+    this.vaultEpoch = String((_i = q.vaultEpoch) != null ? _i : "");
+    this.pendingEpoch = String((_j = q.pendingEpoch) != null ? _j : "");
     if (this.schedulerVersion < 1) {
       this.schedulerVersion = 1;
       this.pendingFullReconcile = true;
@@ -4347,6 +4449,10 @@ ${this.settings.vaultId}`;
       pendingFullReconcile: this.pendingFullReconcile,
       lastFullReconcile: this.lastFullReconcile,
       lastFullAttempt: this.lastFullAttempt,
+      fullRescan: this.fullRescan,
+      lastFullFailAt: this.lastFullFailAt,
+      fullFailStreak: this.fullFailStreak,
+      fullBackoffMs: this.fullBackoffMs,
       schedulerVersion: this.schedulerVersion,
       readOnlyGate: this.readOnlyGate,
       vaultEpoch: this.vaultEpoch,
