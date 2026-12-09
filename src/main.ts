@@ -573,8 +573,9 @@ export default class CloudMergeSync extends Plugin {
 	}
 
 	private isSelfEvent(path?: string): boolean {
-		if (Date.now() < this.suppressEventsUntil) return true;
-		if (!path) return false;
+		// 没有路径的事件（极少）才用全局窗口兜底；有路径时必须按路径判断，
+		// 否则同步大文件期间用户改别的笔记，modify 事件会被一起吞掉。
+		if (!path) return Date.now() < this.suppressEventsUntil;
 		const until = this.remoteWriteUntil.get(path);
 		if (!until) return false;
 		if (Date.now() < until) return true;
@@ -2332,7 +2333,12 @@ export default class CloudMergeSync extends Plugin {
 							const np = p === r.from ? r.to : r.to + p.slice(r.from.length);
 							this.files[np] = this.files[p];
 							delete this.files[p];
-							this.dirty.delete(np);
+							// 改名后、同步前可能又编辑过新路径：不能清 dirty，
+							// 只把旧路径的脏标记搬到新路径；内容没变时上传前会按哈希自动清掉。
+							if (this.dirty.has(p)) {
+								this.dirty.delete(p);
+								this.dirty.add(np);
+							}
 							this.dirtyDeleted.delete(p);
 						}
 					}
@@ -2347,7 +2353,8 @@ export default class CloudMergeSync extends Plugin {
 						delete this.folders[r.from];
 						this.folders[r.to] = true;
 					}
-					this.dirty.delete(r.to);
+					// 不改 this.dirty：改名后、同步前的编辑仍要按 dirty 推送；
+					// 只是改名、内容没变时，pushChanges 会按哈希比对后自动清掉。
 					this.dirtyDeleted.delete(r.from);
 					this.stats.moved++;
 				} else {
@@ -2460,7 +2467,7 @@ export default class CloudMergeSync extends Plugin {
 			// 冲突副本是“保留本地稿”的产物，不是用户新建的普通笔记。
 			// 如果把它当普通文件上传，服务端刚清掉的墓碑会被旧设备原样推活，
 			// 于是 (conflict ...) 文件在手机/桌面之间反复复活。这里只保留本地，不上传。
-			if (this.isConflictCopyPath(f.path)) continue;
+			if (this.isConflictCopyPath(f.path) || this.isLocalBackupPath(f.path)) continue;
 			scanned++;
 			if (scanned % 100 === 0) {
 				this.progress.done = scanned;
@@ -2594,6 +2601,12 @@ export default class CloudMergeSync extends Plugin {
 			: Object.keys(this.folders)
 					.filter((p) => !tree.dirs.has(p) && !this.isExcluded(p))
 					.sort((a, b) => pathDepth(b) - pathDepth(a));
+		// 拉取失败的路径本轮不能当删除：本地可能只是没拉下来，base 已过期。
+		// 上传列表上面已经过滤，这里把文件删除和目录删除也一起过滤。
+		if (this.pullFailed.size) {
+			deletes = deletes.filter((p) => !this.pullFailed.has(p));
+			folderDeletes = folderDeletes.filter((p) => !this.pullFailed.has(p));
+		}
 		if (folderDeletes.length) {
 			const goneFolders: string[] = [];
 			for (const p of folderDeletes) {
@@ -2975,6 +2988,47 @@ export default class CloudMergeSync extends Plugin {
 		return dir + m[1] + (m[2] ?? "");
 	}
 
+	/** `note (local ipad 20261209-090000).md`：trash 失败时保留的本地备份，只留本地，不上传 */
+	private isLocalBackupPath(path: string): boolean {
+		const name = path.slice(path.lastIndexOf("/") + 1);
+		return /^(.*) \(local [^/]+ \d{8}-\d{6}(?:-\d+)?\)(\.[^.]+)?$/.test(name);
+	}
+
+	/** 同一个主文件已经有一份内容相同的 (local …) 备份时直接复用，避免每次 trash 失败都再生成一份 */
+	private async findExistingLocalBackup(path: string, af: any): Promise<string> {
+		const slash = path.lastIndexOf("/");
+		const dir = slash >= 0 ? path.slice(0, slash) : "";
+		const name = slash >= 0 ? path.slice(slash + 1) : path;
+		const dot = name.lastIndexOf(".");
+		const base = dot > 0 ? name.slice(0, dot) : name;
+		const ext = dot > 0 ? name.slice(dot) : "";
+		const size = Number(af?.stat?.size ?? 0);
+		let hash = "";
+		try {
+			hash = await hashForCompare(path, await this.app.vault.readBinary(af));
+		} catch {
+			return "";
+		}
+		if (!hash) return "";
+		for (const f of this.app.vault.getFiles()) {
+			if (f.path === path) continue;
+			const fdir = f.path.includes("/") ? f.path.slice(0, f.path.lastIndexOf("/")) : "";
+			if (fdir !== dir) continue;
+			const fname = f.path.slice(f.path.lastIndexOf("/") + 1);
+			const m = /^(.*) \(local [^/]+ \d{8}-\d{6}(?:-\d+)?\)(\.[^.]+)?$/.exec(fname);
+			if (!m) continue;
+			if (m[1] !== base || (m[2] ?? "") !== ext) continue;
+			if (Number(f.stat?.size ?? 0) !== size) continue;
+			try {
+				const h = await hashForCompare(f.path, await this.app.vault.readBinary(f));
+				if (h && h === hash) return f.path;
+			} catch {
+				/* 读不到就继续找 */
+			}
+		}
+		return "";
+	}
+
 	/** 拉到冲突副本时补一条冲突记录，保证另一台设备也能在「未处理的冲突」里看到 */
 	private notePulledConflict(copyPath: string, copyHash: string): void {
 		const mainPath = this.conflictMainPath(copyPath);
@@ -3107,7 +3161,9 @@ export default class CloudMergeSync extends Plugin {
 	private async preserveLocalCopy(path: string, af: any): Promise<string> {
 		try {
 			this.beginRemoteWrite(path);
-			const backup = await this.backupLocalFile(path, af);
+			// 同一主文件已有内容相同的 (local …) 备份就复用：trash 反复失败时不越攒越多
+			const existing = await this.findExistingLocalBackup(path, af);
+			const backup = existing || (await this.backupLocalFile(path, af));
 			this.beginRemoteWrite(path);
 			await this.app.vault.trash(af, true);
 			this.stats.del++;
@@ -3285,7 +3341,7 @@ export default class CloudMergeSync extends Plugin {
 			this.noteIssue("backup", e.path);
 		}
 
-		this.beginRemoteWrite();
+		this.beginRemoteWrite(e.path);
 		await this.writeBinary(e.path, buf);
 		const st = await this.currentStat(e.path);
 		this.files[e.path] = {
