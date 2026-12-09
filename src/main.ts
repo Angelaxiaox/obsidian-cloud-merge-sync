@@ -1861,6 +1861,21 @@ export default class CloudMergeSync extends Plugin {
 							this.beginRemoteWrite(f.path);
 							await this.app.vault.modifyBinary(f, remoteBuf);
 						}
+						// 服务端已把副本立墓碑（新版）或按冲突删除（旧版）；本地副本要跟着清，
+						// 否则下一轮拉取/扫描会把冲突记录补回来，表现为“解决了又出现”。
+						if (res.conflict_path) {
+							try {
+								await this.deleteConflictCopy({
+									path: f.path,
+									conflictPath: String(res.conflict_path),
+									oursHash: chosen,
+									theirsHash: "",
+									ts: Date.now(),
+								});
+							} catch (e) {
+								console.warn("云同步：自动解决后清理冲突副本失败", e);
+							}
+						}
 						const now = raced ? start : await this.currentStat(f.path);
 						this.files[f.path] = {
 							hash: chosen,
