@@ -3641,17 +3641,24 @@ export default class CloudMergeSync extends Plugin {
 			return;
 		}
 		const hunks = parseConflictHunks(text);
-		if (!hunks.length) {
-			new Notice("这个文件没有冲突标记");
-			return;
-		}
 		const rec = this.conflicts.find((c) =>
 			conflictPath ? c.conflictPath === conflictPath : c.path === file.path
 		);
+		if (!hunks.length) {
+			// 0.10.x 的真冲突主文件保留服务端干净版，本来就没有 <<<<<<<；
+			// 本地稿在 (conflict …) 副本里，直接进并排对比，别再说“没有冲突标记”。
+			if (rec?.conflictPath) {
+				if (!rec.oursHash) rec.oursHash = this.files[rec.path]?.hash ?? "";
+				new ConflictCompareModal(this, rec).open();
+				return;
+			}
+			new Notice("这个文件没有冲突标记，也没有找到对应的冲突副本记录");
+			return;
+		}
 		new ConflictResolveModal(this, file, text, hunks, conflictPath || rec?.conflictPath || "").open();
 	}
 
-	/** 打开含冲突标记的文件时提醒一次，免得用户对着 <<<<<<< 发呆 */
+	/** 打开冲突文件时提醒一次：带标记的旧稿，或“主文件干净 + 本地稿在副本里”的新冲突 */
 	async checkOpenFileConflict(file: TFile): Promise<void> {
 		const now = Date.now();
 		if (now - (this.conflictNoticeAt[file.path] ?? 0) < 10 * 60 * 1000) return;
@@ -3659,9 +3666,16 @@ export default class CloudMergeSync extends Plugin {
 			const text: string = await (this.app.vault as any).cachedRead
 				? await (this.app.vault as any).cachedRead(file)
 				: await this.app.vault.read(file);
-			if (!text.includes("<<<<<<<") || !text.includes(">>>>>>>")) return;
+			const hasMarkers = text.includes("<<<<<<<") && text.includes(">>>>>>>");
+			const rec = this.conflicts.find((c) => c.path === file.path && !!c.conflictPath);
+			if (!hasMarkers && !rec) return;
 			this.conflictNoticeAt[file.path] = now;
-			new Notice(`「${file.path}」有未解决的冲突，运行命令面板里的「解决当前文件的冲突」`, 10000);
+			new Notice(
+				hasMarkers
+					? `「${file.path}」有未解决的冲突，运行命令面板里的「解决当前文件的冲突」`
+					: `「${file.path}」有未处理的冲突，本地稿在副本里；运行「解决当前文件的冲突」可并排对比`,
+				10000
+			);
 		} catch {
 			/* 读不到就算了 */
 		}
@@ -3938,7 +3952,7 @@ class ConflictListModal extends Modal {
 				};
 				const af = this.plugin.app.vault.getAbstractFileByPath(rec.path);
 				if (af instanceof TFile || typeof (af as any)?.extension === "string") {
-					const fix = row.createEl("button", { text: "就地解决" });
+					const fix = row.createEl("button", { text: "处理" });
 					fix.onclick = () => {
 						this.close();
 						void this.plugin.openConflictResolver(af, rec.conflictPath ?? "");
@@ -5065,7 +5079,7 @@ class AboutModal extends Modal {
 		for (const item of [
 			"Windows / iPad / iPhone 共用一套笔记",
 			"服务端三方合并：两边改不同行会自动合",
-			"冲突两份都留：文件里带标记 + 独立副本",
+			"冲突时主文件保留服务端干净版，本地改动留独立副本",
 			"删除保护：别处改过的文件不会被误删",
 			"版本历史和最近删除可以恢复",
 			"大文件分块上传，断了能续传",
