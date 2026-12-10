@@ -423,3 +423,63 @@ body.is-mobile .cms-modal.cms-modal-log .modal-content.cms-log { max-height: cal
 
 body.is-mobile .cms-search-modal .modal-content { height: 60vh; max-height: 60vh; }
 body.is-mobile .cms-search-list { min-height: 0; max-height: none; }
+
+
+/* ---------- 手机抽屉：文件数旁的同步状态 ---------- */
+
+.workspace-drawer-header-info .cms-explorer-sync-status {
+	margin-top: 2px;
+	font-size: inherit;
+	line-height: 1.35;
+	color: var(--text-muted);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	max-width: 100%;
+	pointer-events: none; /* 不挡抽屉里的点击 */
+}
+
+.workspace-drawer-header-info .cms-explorer-sync-status.is-busy {
+	color: var(--text-accent, var(--interactive-accent));
+}
+
+.workspace-drawer-header-info .cms-explorer-sync-status.is-error {
+	color: var(--text-error);
+}
+
+.workspace-drawer-header-info .cms-explorer-sync-status.is-ok {
+	color: var(--text-muted);
+}
+
+/* ---------- 0.11.6 手机底栏紧凑进度：↓ ✓35 ○76 120KB/s ---------- */
+
+.workspace-drawer-header-info .cms-explorer-sync-status .cms-explorer-seg + .cms-explorer-seg {
+	margin-left: 0.55em;
+}
+
+/* 下载 ↓：蓝色 */
+.workspace-drawer-header-info .cms-explorer-sync-status .cms-explorer-seg.is-pull {
+	color: #4da3ff;
+	font-weight: 700;
+}
+
+/* 上传 ↑：绿色 */
+.workspace-drawer-header-info .cms-explorer-sync-status .cms-explorer-seg.is-push {
+	color: #3ecf8e;
+	font-weight: 700;
+}
+
+/* 扫描：中性黄色文字 */
+.workspace-drawer-header-info .cms-explorer-sync-status .cms-explorer-seg.is-scan {
+	color: #e0b94a;
+}
+
+.theme-light .workspace-drawer-header-info .cms-explorer-sync-status .cms-explorer-seg.is-pull {
+	color: #1d6fd1;
+}
+.theme-light .workspace-drawer-header-info .cms-explorer-sync-status .cms-explorer-seg.is-push {
+	color: #158a55;
+}
+.theme-light .workspace-drawer-header-info .cms-explorer-sync-status .cms-explorer-seg.is-scan {
+	color: #9a7a12;
+}

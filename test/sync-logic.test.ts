@@ -32,6 +32,18 @@ import {
 	chooseQueueFile,
 	QUEUE_TMP_SUFFIX,
 	QUEUE_BAK_SUFFIX,
+	formatSpeed,
+	computeSpeedBps,
+	pushSpeedSample,
+	formatProgressStatus,
+	compactProgressParts,
+	compactProgressText,
+	renderExplorerStatusContent,
+	shortFailReason,
+	findExplorerCountHost,
+	ensureExplorerSyncStatusEl,
+	EXPLORER_COUNT_HOST_SELECTOR,
+	EXPLORER_SYNC_STATUS_CLASS,
 } from "../src/sync-logic";
 
 describe("D3 collectBaselineOrphans", () => {
@@ -563,5 +575,220 @@ describe("atomicWriteText", () => {
 		await atomicWriteText(a, "q.json", '{"v":1}');
 		assert.equal(await a.read("q.json"), '{"v":1}');
 		assert.equal(await a.exists("q.json" + QUEUE_TMP_SUFFIX), false);
+	});
+
+	it("when write also throws already exists, clobbers dest and keeps tmp until success", async () => {
+		const files = new Map<string, string>();
+		const ops: string[] = [];
+		const a = {
+			async exists(path: string) {
+				return files.has(path);
+			},
+			async read(path: string) {
+				if (!files.has(path)) throw new Error("ENOENT " + path);
+				return files.get(path)!;
+			},
+			async write(path: string, data: string) {
+				ops.push("write:" + path);
+				if (files.has(path)) throw new Error("Destination file already exists!");
+				files.set(path, data);
+			},
+			async rename(from: string, to: string) {
+				ops.push("rename:" + from + "->" + to);
+				if (files.has(to)) throw new Error("Destination file already exists!");
+				if (!files.has(from)) throw new Error("ENOENT " + from);
+				files.set(to, files.get(from)!);
+				files.delete(from);
+			},
+			async remove(path: string) {
+				ops.push("remove:" + path);
+				files.delete(path);
+			},
+		};
+		files.set("q.json", '{"old":true}');
+		files.set("q.json" + QUEUE_TMP_SUFFIX, '{"stale":true}');
+		await atomicWriteText(a, "q.json", '{"dirty":["new.md"]}');
+		assert.equal(await a.read("q.json"), '{"dirty":["new.md"]}');
+		assert.equal(await a.exists("q.json" + QUEUE_TMP_SUFFIX), false);
+		assert.equal(await a.exists("q.json" + QUEUE_BAK_SUFFIX), false);
+		assert.ok(ops.some((o) => o.startsWith("remove:q.json")), "must remove dest before rewrite");
+		assert.ok(JSON.parse(await a.read("q.json")).dirty.includes("new.md"));
+	});
+});
+
+
+describe("0.11.5 status text + explorer host", () => {
+	it("formatProgressStatus includes synced/pending and optional speed", () => {
+		assert.equal(
+			formatProgressStatus({ phase: "pull", done: 10, total: 40, speedBps: null }),
+			"同步中 · 下载 已同步 10 / 待同步 30"
+		);
+		assert.equal(
+			formatProgressStatus({ phase: "push", done: 2, total: 5, speedBps: 120 * 1024 }),
+			"同步中 · 上传 已同步 2 / 待同步 3 · 120KB/s"
+		);
+		assert.equal(formatProgressStatus({ phase: "", done: 0, total: 0 }), "");
+	});
+
+	it("formatSpeed hides non-positive values", () => {
+		assert.equal(formatSpeed(0), "");
+		assert.equal(formatSpeed(-1), "");
+		assert.equal(formatSpeed(512), "512B/s");
+		assert.equal(formatSpeed(2048), "2KB/s");
+		assert.equal(formatSpeed(2.5 * 1048576), "2.5MB/s");
+	});
+
+	it("computeSpeedBps needs real progress over time", () => {
+		assert.equal(computeSpeedBps([]), null);
+		assert.equal(computeSpeedBps([{ t: 1000, bytes: 100 }], 1500), null);
+		const bps = computeSpeedBps(
+			[
+				{ t: 1000, bytes: 0 },
+				{ t: 2000, bytes: 100000 },
+			],
+			2000
+		);
+		assert.ok(bps && Math.abs(bps - 100000) < 1);
+	});
+
+	it("pushSpeedSample drops stale points", () => {
+		let s = pushSpeedSample([], 0, 1000);
+		s = pushSpeedSample(s, 10, 2000);
+		s = pushSpeedSample(s, 20, 8000); // keepMs=5000 → 1000/2000 都过期
+		assert.equal(s[0].t, 8000);
+		assert.equal(s[s.length - 1].bytes, 20);
+		s = pushSpeedSample([{ t: 5000, bytes: 1 }], 2, 7000);
+		assert.equal(s[0].t, 5000);
+		assert.equal(s[1].bytes, 2);
+	});
+
+	it("shortFailReason trims and truncates", () => {
+		assert.equal(shortFailReason("  hello  "), "hello");
+		const long = "x".repeat(80);
+		assert.ok(shortFailReason(long, 40).endsWith("…"));
+		assert.equal(shortFailReason(long, 40).length, 40);
+	});
+
+	it("findExplorerCountHost uses workspace-drawer-header-info", () => {
+		assert.equal(EXPLORER_COUNT_HOST_SELECTOR, ".workspace-drawer-header-info");
+		const kids: any[] = [];
+		const host = {
+			className: "workspace-drawer-header-info",
+			children: kids,
+			querySelector(sel: string) {
+				if (String(sel).includes(EXPLORER_SYNC_STATUS_CLASS)) {
+					return kids.find((c) => String(c.className).includes(EXPLORER_SYNC_STATUS_CLASS)) ?? null;
+				}
+				return null;
+			},
+			createDiv(opt?: any) {
+				const el = { className: opt?.cls ?? "", textContent: "", parentNode: null as any };
+				kids.push(el);
+				el.parentNode = host;
+				return el;
+			},
+			appendChild(el: any) {
+				kids.push(el);
+				return el;
+			},
+		};
+		const root = {
+			querySelector(sel: string) {
+				return sel === EXPLORER_COUNT_HOST_SELECTOR ? host : null;
+			},
+		};
+		assert.equal(findExplorerCountHost(root), host);
+		assert.equal(findExplorerCountHost({}), null);
+		const el = ensureExplorerSyncStatusEl(host);
+		assert.ok(el);
+		assert.ok(String(el.className).includes(EXPLORER_SYNC_STATUS_CLASS));
+		assert.equal(ensureExplorerSyncStatusEl(host), el);
+	});
+});
+
+
+describe("0.11.6 compact explorer progress", () => {
+	it("compactProgressParts: ↓/↑ icon, ✓done ○pending, optional speed, no 同步中", () => {
+		const pull = compactProgressParts({ phase: "pull", done: 35, total: 111, speedBps: 120 * 1024 });
+		assert.deepEqual(pull, [
+			{ kind: "pull", text: "↓" },
+			{ kind: "done", text: "✓35" },
+			{ kind: "pending", text: "○76" },
+			{ kind: "speed", text: "120KB/s" },
+		]);
+		assert.equal(compactProgressText(pull), "↓ ✓35 ○76 120KB/s");
+
+		const push = compactProgressParts({ phase: "push", done: 2, total: 5, speedBps: null });
+		assert.equal(compactProgressText(push), "↑ ✓2 ○3");
+
+		const scan = compactProgressParts({ phase: "scan", done: 100, total: 2000, speedBps: 5000 });
+		assert.equal(compactProgressText(scan), "扫描 ✓100 ○1900");
+
+		assert.equal(compactProgressText(compactProgressParts({ phase: "pull", done: 1, total: 1, speedBps: 0 })), "↓ ✓1 ○0");
+		assert.deepEqual(compactProgressParts({ phase: "", done: 0, total: 0 }), []);
+		assert.ok(!compactProgressText(pull).includes("同步中"));
+	});
+
+	it("renderExplorerStatusContent builds spans for compact parts, no innerHTML, falls back to plain text", () => {
+		function fakeEl() {
+			const el: any = {
+				children: [] as any[],
+				textContent: "",
+				classes: new Set<string>(),
+				attrs: {} as Record<string, string>,
+				empty() {
+					this.children = [];
+					this.textContent = "";
+				},
+				createEl(tag: string, o?: any) {
+					const c = fakeEl();
+					c.tag = tag;
+					c.className = o?.cls ?? "";
+					c.textContent = o?.text ?? "";
+					this.children.push(c);
+					return c;
+				},
+				setText(t: string) {
+					this.textContent = t;
+				},
+				classList: null as any,
+				setAttribute(k: string, v: string) {
+					this.attrs[k] = v;
+				},
+			};
+			el.classList = {
+				add: (c: string) => el.classes.add(c),
+				remove: (c: string) => el.classes.delete(c),
+			};
+			Object.defineProperty(el, "innerHTML", {
+				set() {
+					throw new Error("must not inject HTML");
+				},
+				get() {
+					return "";
+				},
+			});
+			return el;
+		}
+		const el = fakeEl();
+		const parts = compactProgressParts({ phase: "pull", done: 35, total: 111, speedBps: 120 * 1024 });
+		renderExplorerStatusContent(el, { text: "同步中 · 下载 已同步 35 / 待同步 76 · 120KB/s", parts, ariaLabel: "同步中 · 下载 已同步 35 / 待同步 76 · 120KB/s" });
+		assert.deepEqual(
+			el.children.map((c: any) => [c.tag, c.className, c.textContent]),
+			[
+				["span", "cms-explorer-seg is-pull", "↓"],
+				["span", "cms-explorer-seg is-done", "✓35"],
+				["span", "cms-explorer-seg is-pending", "○76"],
+				["span", "cms-explorer-seg is-speed", "120KB/s"],
+			]
+		);
+		assert.ok(el.classes.has("is-compact"));
+		assert.match(el.attrs["aria-label"], /已同步 35/);
+
+		// 之后换成普通状态：清掉分段，回到纯文本
+		renderExplorerStatusContent(el, { text: "已同步 10:52 · 下载 5", parts: null });
+		assert.equal(el.children.length, 0);
+		assert.equal(el.textContent, "已同步 10:52 · 下载 5");
+		assert.ok(!el.classes.has("is-compact"));
 	});
 });

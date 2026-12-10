@@ -9,6 +9,40 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
 	{
+		version: "0.11.6",
+		date: "2026-12-10",
+		items: [
+			"手机/iPad 文件列表底栏的同步进度改成紧凑格式：↓ ✓35 ○76 120KB/s（下载 ↓ 蓝色、上传 ↑ 绿色，✓ 为已同步、○ 为待同步），网速同一行显示，不再被省略号截掉",
+			"扫描阶段底栏显示「扫描 ✓N ○M」；同步结束、失败、暂停等其他底栏文案和桌面状态栏不变",
+		],
+	},
+	{
+		version: "0.11.5",
+		date: "2026-12-10",
+		items: [
+			"手机文件列表底栏（文件数旁）显示同步状态：已同步/待同步文件数和速度",
+			"同步进度不再弹浮窗；自动同步的中断/失败改写到底栏",
+			"切到后台时 data.json 与队列一并落盘，回到前台从游标断点续传；底栏显示「后台已暂停」",
+			"同步结束的结果汇总（含部分失败）不再弹窗，改写到底栏；移除不再使用的进度浮窗入口",
+			"速度只统计真正经网络传输的字节（下载 blob、上传成功的内容），noop/跳过不算",
+			"已同步/待同步按文件计，不含目录和墓碑",
+		],
+		fixes: [
+			"点「检查更新」只查这一次：同步中当场查，正在查时再点不会再排一轮",
+		],
+	},
+	{
+		version: "0.11.4",
+		date: "2026-12-09",
+		items: [],
+		fixes: [
+			"data.json 落盘：saveData 因目标已存在失败时改用原子写；启动可从 data.json.tmp 恢复游标",
+			"atomicWriteText：覆盖写若也抛 Destination file already exists，先删目标再写，且成功前保留完整 tmp",
+			"拉取中途 checkpoint 落盘失败不再打断整轮，游标能从卡死的 since 继续前进",
+			"英文 already exists 算本地写盘错误；createBinary 撞已存在文件时改 adapter.writeBinary 覆盖",
+		],
+	},
+	{
 		version: "0.11.3",
 		date: "2026-12-09",
 		items: [],

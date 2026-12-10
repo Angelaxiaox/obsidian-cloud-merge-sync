@@ -13,6 +13,7 @@ import {
 	atomicWriteText,
 	chunkPaths,
 	chooseQueueFile,
+	isDestExistsError,
 	folderShouldSkipDelete,
 	isLightSyncTrigger,
 	isPathStatusUnsupported,
@@ -29,10 +30,21 @@ import {
 	remoteLiveFromPathStatus,
 	shouldIgnoreNoteEvent,
 	shouldRunFull,
+	formatProgressStatus,
+	compactProgressParts,
+	renderExplorerStatusContent,
+	type CompactProgressPart,
+	computeSpeedBps,
+	pushSpeedSample,
+	shortFailReason,
+	findExplorerCountHost,
+	ensureExplorerSyncStatusEl,
+	EXPLORER_SYNC_STATUS_CLASS,
 	type BaselineDecision,
 	type QueuedSync,
 	type QueueCandidate,
 	type RemotePathInfo,
+	type SpeedSample,
 } from "./sync-logic";
 
 /* ---------------------------- 配置 ---------------------------- */
@@ -429,7 +441,8 @@ export default class CloudMergeSync extends Plugin {
 	private watchTimer: number | null = null;
 
 	async onload() {
-		const data: Partial<Persisted> = (await this.loadData()) ?? {};
+		let data: Partial<Persisted> = (await this.loadData()) ?? {};
+		data = await this.recoverDataJson(data);
 		this.settings = { ...DEFAULTS, ...(data.settings ?? {}) };
 		// 先把索引和待办全部装回来，再做任何 persist：
 		// persist 的 snapshot 会立刻抓 this.files/conflicts 的引用，提前落盘会把旧索引写成空对象。
@@ -611,8 +624,12 @@ export default class CloudMergeSync extends Plugin {
 			callback: () => new NoteSearchModal(this).open(),
 		});
 		this.attachSearchAction();
+		this.attachExplorerStatus();
 		this.registerEvent(
-			(this.app.workspace as any).on("layout-change", () => this.attachSearchAction())
+			(this.app.workspace as any).on("layout-change", () => {
+				this.attachSearchAction();
+				this.attachExplorerStatus();
+			})
 		);
 
 		this.addSettingTab(new SyncSettingTab(this.app, this));
@@ -630,8 +647,13 @@ export default class CloudMergeSync extends Plugin {
 		}
 		if (typeof document !== "undefined") {
 			this.registerDomEvent(document, "visibilitychange", () => {
-				if (document.hidden) void this.flushQueue();
-				else this.resumeFromBackground();
+				if (document.hidden) {
+					if (this.syncing) {
+						this.backgroundPaused = true;
+						this.setStatus("云同步 · 后台已暂停");
+					}
+					void this.flushQueue();
+				} else this.resumeFromBackground();
 			});
 		}
 		// iOS 上 visibilitychange 不一定触发，Obsidian 自己的 resumed 更可靠
@@ -660,6 +682,7 @@ export default class CloudMergeSync extends Plugin {
 				if (this.settings.serverUrl) void this.sync(false, false, false, "load");
 			})();
 			this.attachSearchAction();
+			this.attachExplorerStatus();
 			this.restartTimer();
 			this.startWatch();
 			// 启动后 10 秒查一次更新，之后每 6 小时一次
@@ -728,12 +751,8 @@ export default class CloudMergeSync extends Plugin {
 			globalThis.clearTimeout(this.queuePersistTimer);
 			this.queuePersistTimer = null;
 		}
-		try {
-			this.progressNotice?.hide?.();
-		} catch {
-			/* 浮窗可能已经没了 */
-		}
 		this.progressNotice = null;
+		this.detachExplorerStatus();
 		try {
 			await this.persist();
 			await this.flushQueue();
@@ -1364,6 +1383,14 @@ export default class CloudMergeSync extends Plugin {
 	private lastPaint = 0;
 	private progressNotice: any = null;
 	private progressTextEl: HTMLElement | null = null;
+	/** 手机抽屉文件数旁的同步状态节点 */
+	private explorerStatusEl: HTMLElement | null = null;
+	private explorerStatusObserver: MutationObserver | null = null;
+	private speedSamples: SpeedSample[] = [];
+	private lastStatusText = "";
+	/** 手机底栏的紧凑进度分段（只在进度刷新时有值）；其他状态为 null，底栏照旧显示纯文本 */
+	private explorerProgressParts: CompactProgressPart[] | null = null;
+	private backgroundPaused = false;
 
 	private fmtBytes(n: number): string {
 		if (n >= 1048576) return (n / 1048576).toFixed(1) + "MB";
@@ -1371,70 +1398,184 @@ export default class CloudMergeSync extends Plugin {
 		return Math.max(0, Math.round(n)) + "B";
 	}
 
-	/** 「同步中 · 下载 已完成 1234 / 未完成 614 · 7.2MB/94.6MB」 */
+	/** 「同步中 · 下载 已同步 1234 / 待同步 614 · 120KB/s」 */
 	progressText(): string {
 		const p = this.progress;
 		if (!p.phase) return "";
-		const label = p.phase === "push" ? "上传" : p.phase === "scan" ? "扫描" : "下载";
-		const left = Math.max(0, p.total - p.done);
-		const bytes =
-			p.phase === "scan"
-				? ""
-				: ` · ${this.fmtBytes(p.bytesDone)}/${this.fmtBytes(p.bytesTotal)}`;
-		return `同步中 · ${label} 已完成 ${p.done} / 未完成 ${left}` + bytes;
+		const speedBps =
+			p.phase === "scan" ? null : computeSpeedBps(this.speedSamples);
+		return formatProgressStatus({
+			phase: p.phase,
+			done: p.done,
+			total: p.total,
+			speedBps,
+		});
 	}
 
-	/** 状态栏和手动同步的浮窗一起刷新，200ms 节流，避免刷屏拖慢同步 */
+	/** 本轮同步真正经网络传输的字节（下载 blob、上传成功的内容），只用来算速度 */
+	private transferBytes = 0;
+
+	private noteTransferBytes(n: number): void {
+		if (!this.syncing) return;
+		if (!Number.isFinite(n) || n <= 0) return;
+		this.transferBytes += n;
+	}
+
+	/** 同步结束后的底栏短句：「已同步 10:52 · 上传 2 / 下载 5」；有失败则「部分完成，N 个失败」 */
+	syncResultStatus(s: { push: number; pull: number; del: number; conflict: number; failed: number }, issues = ""): string {
+		const time = new Date(this.settings.lastSync || Date.now()).toLocaleTimeString().slice(0, 5);
+		const parts: string[] = [];
+		if (s.push) parts.push(`上传 ${s.push}`);
+		if (s.pull) parts.push(`下载 ${s.pull}`);
+		if (s.del) parts.push(`删除 ${s.del}`);
+		if (s.conflict) parts.push(`冲突 ${s.conflict}`);
+		const tail = parts.length ? " · " + parts.join(" / ") : "";
+		if (s.failed) return `云同步 · 部分完成，${s.failed} 个失败${tail}`;
+		if (issues) return `云同步 · 已同步 ${time}${tail} · ${issues}`;
+		return `云同步 · 已同步 ${time}${tail}`;
+	}
+
+	/** 状态栏 + 手机文件数底栏一起刷新，200ms 节流 */
 	private paint(force = false): void {
 		if (!this.progress.phase) return;
 		const now = Date.now();
 		if (!force && now - this.lastPaint < 200) return;
 		this.lastPaint = now;
-		const text = this.progressText();
-		this.setStatus("云同步 · " + text);
-		try {
-			// 浮窗里有“取消”按钮，不能整块 setText，否则按钮会被抹掉
-			if (this.progressTextEl) (this.progressTextEl as any).setText(text);
-			else this.progressNotice?.noticeEl?.setText?.(text);
-		} catch {
-			/* 浮窗在手机上可能拿不到 DOM，忽略 */
+		if (this.progress.phase !== "scan") {
+			this.speedSamples = pushSpeedSample(this.speedSamples, this.transferBytes, now);
 		}
+		const text = this.progressText();
+		const p = this.progress;
+		const parts = compactProgressParts({
+			phase: p.phase,
+			done: p.done,
+			total: p.total,
+			speedBps: p.phase === "scan" ? null : computeSpeedBps(this.speedSamples),
+		});
+		this.setStatus("云同步 · " + text, { explorerParts: parts.length ? parts : null });
 	}
 
-	private setStatus(text: string): void {
+	private setStatus(text: string, opts?: { explorerParts?: CompactProgressPart[] | null }): void {
+		this.lastStatusText = text;
+		this.explorerProgressParts = opts?.explorerParts ?? null;
 		try {
 			this.statusEl?.setText(text);
 		} catch {
 			/* 状态栏不可用就算了 */
 		}
-		// 手机端没有状态栏，丝带图标的提示和呼吸灯就是唯一可见的进度
+		this.paintExplorerStatus(text);
+		// 手机端没有状态栏，丝带图标的提示和呼吸灯就是桌面外的进度信号
 		try {
 			this.ribbonEl?.setAttribute?.("aria-label", text);
 			this.ribbonEl?.setAttribute?.("title", text);
-			if (text.includes("同步中")) this.ribbonEl?.addClass?.("cms-ribbon-busy");
+			if (text.includes("同步中") || text.includes("后台已暂停")) this.ribbonEl?.addClass?.("cms-ribbon-busy");
 			else this.ribbonEl?.removeClass?.("cms-ribbon-busy");
 		} catch {
 			/* 忽略 */
 		}
 	}
 
-	/** 同步进度浮窗：常驻 + 取消按钮。手机上也是唯一能中断同步的入口 */
-	private makeProgressNotice(): Notice {
-		const n = new Notice("云同步中…", 0);
+	/** 把状态写到手机抽屉「N 个文件，M 个文件夹」旁；找不到底栏不报错 */
+	private paintExplorerStatus(text: string): void {
 		try {
-			const el: any = (n as any).noticeEl;
-			el.empty?.();
-			const text = el.createEl("span", { text: "云同步中…" });
-			text.style.marginRight = "10px";
-			const btn = el.createEl("button", { text: "取消" });
-			btn.style.padding = "0 8px";
-			btn.onclick = () => this.cancelSync();
-			this.progressTextEl = text;
+			this.attachExplorerStatus();
+			const el: any = this.explorerStatusEl;
+			if (!el) return;
+			// 底栏只显示「云同步 ·」后面的短句，更省地方
+			const short = text.replace(/^云同步 · /, "");
+			this.writeExplorerStatus(el, short);
+			this.applyExplorerStatusClasses(el, short);
 		} catch {
-			// DOM 拿不到就退回纯文字浮窗，至少能看到“云同步中”
-			this.progressTextEl = null;
+			/* 抽屉未打开或 DOM 不可用 */
 		}
-		return n;
+	}
+
+	/** 底栏颜色状态（按原来的长句判断）：失败红、进行中紫、完成灰 */
+	private applyExplorerStatusClasses(el: any, short: string): void {
+		el.classList?.remove?.("is-busy", "is-error", "is-ok");
+		if (short.includes("失败") || short.includes("中断") || short.includes("令牌")) {
+			el.classList?.add?.("is-error");
+		} else if (short.includes("同步中") || short.includes("后台已暂停") || short.includes("重试") || short.includes("取消")) {
+			el.classList?.add?.("is-busy");
+		} else if (short.includes("已同步") || short.includes("待命") || /\d{1,2}:\d{2}/.test(short)) {
+			el.classList?.add?.("is-ok");
+		}
+	}
+
+	/**
+	 * 写底栏内容：进度中用紧凑分段（↓ ✓35 ○76 120KB/s，分段上色），其他状态仍是纯文本。
+	 * 颜色状态类仍按原来的长句判断，所以「同步中」去掉后进度照样是紫色。
+	 */
+	private writeExplorerStatus(el: any, short: string): void {
+		renderExplorerStatusContent(el, {
+			text: short,
+			parts: this.explorerProgressParts,
+			ariaLabel: short,
+		});
+	}
+
+	/**
+	 * 挂到 .workspace-drawer-header-info（手机左侧抽屉文件数那一行）。
+	 * 桌面没有这个节点时静默跳过；抽屉重建后靠 MutationObserver / layout-change 补回。
+	 */
+	private attachExplorerStatus(): void {
+		if (typeof document === "undefined") return;
+		try {
+			const host = findExplorerCountHost(document);
+			if (!host) {
+				this.explorerStatusEl = null;
+				return;
+			}
+			const el = ensureExplorerSyncStatusEl(host);
+			this.explorerStatusEl = el;
+			if (el && this.lastStatusText) {
+				const short = this.lastStatusText.replace(/^云同步 · /, "");
+				this.writeExplorerStatus(el, short);
+				this.applyExplorerStatusClasses(el, short);
+			}
+			this.ensureExplorerStatusObserver();
+		} catch {
+			this.explorerStatusEl = null;
+		}
+	}
+
+	private ensureExplorerStatusObserver(): void {
+		if (typeof MutationObserver === "undefined" || typeof document === "undefined") return;
+		if (this.explorerStatusObserver) return;
+		try {
+			const obs = new MutationObserver(() => {
+				// 抽屉重绘会丢掉我们的节点；下一帧补回，避免在 observer 回调里同步改 DOM 死循环
+				const host = findExplorerCountHost(document);
+				const missing =
+					!host ||
+					!this.explorerStatusEl ||
+					!(host as any).contains?.(this.explorerStatusEl);
+				if (!missing) return;
+				globalThis.setTimeout(() => {
+					this.attachExplorerStatus();
+					if (this.lastStatusText) this.paintExplorerStatus(this.lastStatusText);
+				}, 0);
+			});
+			obs.observe(document.body, { childList: true, subtree: true });
+			this.explorerStatusObserver = obs;
+		} catch {
+			this.explorerStatusObserver = null;
+		}
+	}
+
+	private detachExplorerStatus(): void {
+		try {
+			this.explorerStatusObserver?.disconnect?.();
+		} catch {
+			/* ignore */
+		}
+		this.explorerStatusObserver = null;
+		try {
+			this.explorerStatusEl?.remove?.();
+		} catch {
+			/* ignore */
+		}
+		this.explorerStatusEl = null;
 	}
 
 	/** 取消当前轮：推进 runToken，让所有循环在下一个检查点退出 */
@@ -1444,15 +1585,9 @@ export default class CloudMergeSync extends Plugin {
 		this.cancelToken = this.currentToken;
 		this.runToken++;
 		this.resetQueuedSync();
-		try {
-			this.progressNotice?.hide?.();
-		} catch {
-			/* 浮窗可能已经没了 */
-		}
 		this.progressNotice = null;
 		this.progressTextEl = null;
 		this.setStatus("云同步 · 正在取消…");
-		new Notice("正在取消本轮同步，等当前请求结束", 4000);
 	}
 
 	private refreshConflictBadge(): void {
@@ -1702,28 +1837,13 @@ export default class CloudMergeSync extends Plugin {
 		this.failedPaths.clear();
 		this.runIssues = { conflict: 0, backup: 0, deleteRefused: 0, oversize: 0, sample: [] };
 		this.progress = { phase: "", done: 0, total: 0, bytesDone: 0, bytesTotal: 0 };
+		this.speedSamples = [];
+		this.transferBytes = 0;
+		this.backgroundPaused = false;
 		this.setStatus("云同步 · 同步中…");
-		// 上一轮如果被后台续传顶掉，它的进度浮窗可能还挂着；先收掉自己的旧浮窗
-		try {
-			this.progressNotice?.hide?.();
-		} catch {
-			/* 浮窗可能已经没了 */
-		}
+		// 0.11.5：不再弹同步进度浮窗（手动/自动都不弹），进度只写状态栏和手机文件数底栏
 		this.progressNotice = null;
 		this.progressTextEl = null;
-		let autoNoticeTimer: number | null = null;
-		if (manual) {
-			this.progressNotice = this.makeProgressNotice();
-		} else if (!quiet) {
-			// 自动同步不立刻弹窗，跑超过 1.5 秒才显示；既能看到进度，也能取消。
-			// watch/编辑 quiet：不弹进度窗，避免 iOS 全量被打断时连着刷「同步中」。
-			autoNoticeTimer = globalThis.setTimeout(() => {
-				if (this.syncing && token === this.runToken && !this.progressNotice) {
-					this.progressNotice = this.makeProgressNotice();
-					this.paint(true);
-				}
-			}, 1500);
-		}
 		let ok = false;
 		try {
 			if (runFull) {
@@ -1795,19 +1915,10 @@ export default class CloudMergeSync extends Plugin {
 			if (issues) msg += `｜${issues}`;
 			this.recordLog(s.failed === 0, msg);
 			this.progress = { phase: "", done: 0, total: 0, bytesDone: 0, bytesTotal: 0 };
-			this.setStatus(
-				s.failed
-					? `云同步 · 部分完成，${s.failed} 个失败`
-					: s.conflict
-					? `云同步 · 冲突 ${s.conflict}`
-					: `云同步 · ${new Date().toLocaleTimeString().slice(0, 5)}`
-			);
+			this.speedSamples = [];
 			this.refreshConflictBadge();
-			const mustTell = !!s.failed || !!issues;
-			if (mustTell || (!quiet && (manual || s.conflict || s.push + s.pull + s.del + s.dirs > 0))) {
-				if (s.failed) msg += "；失败的文件下次同步会自动重试";
-				new Notice(msg, mustTell ? 8000 : 4000);
-			}
+			// 0.11.5：同步结果/部分失败不再弹窗，汇总只写进日志和底栏（状态栏 + 手机文件数旁）
+			this.setStatus(this.syncResultStatus(s, issues));
 			// manual 策略下，手动同步结束直接打开冲突列表；自动同步发现新冲突时提示一次，
 			// 不再只亮角标让用户完全不知道发生了什么。
 			if (manual && this.settings.conflictPolicy === "manual" && this.conflicts.length > 0) {
@@ -1836,35 +1947,22 @@ export default class CloudMergeSync extends Plugin {
 			}
 			this.recordLog(false, msg);
 			this.progress = { phase: "", done: 0, total: 0, bytesDone: 0, bytesTotal: 0 };
-			this.setStatus("云同步 · 失败");
+			this.speedSamples = [];
+			const brief = shortFailReason(msg);
 			const wait = this.nextRetryDelay(msg);
 			if (wait > 0) {
-				// quiet（watch/编辑/自动重试）只改状态栏，不再弹窗；可重试的中断会自动续传
-				if (!quiet) {
-					new Notice(`同步中断：${msg}；${Math.round(wait / 1000)} 秒后自动续传`, 8000);
-				}
-			} else if (!quiet) {
-				// 连续失败 ≥8 次 nextRetryDelay 返回 0；静默轮仍只改状态栏，手动同步才弹窗
-				new Notice("同步失败：" + msg, 10000);
+				// 进度/中断/失败都写底栏，不再弹「同步中断」「同步失败」窗
+				this.setStatus(`云同步 · 中断：${brief}，${Math.round(wait / 1000)}s 后续传`);
+			} else {
+				this.setStatus(`云同步 · 失败：${brief}`);
 			}
 		} finally {
-			if (autoNoticeTimer !== null) {
-				globalThis.clearTimeout(autoNoticeTimer);
-				autoNoticeTimer = null;
-			}
 			// 全量失败/被后台顶掉都要退避：否则 iOS 回前台立刻又 since=0
 			if (!ok && runFull) this.noteFullFailure();
-			// 只有仍是当前轮时才收浮窗；被取消/被新一轮顶掉时，浮窗归新轮或 cancelSync 管
 			if (token === this.runToken) {
-				try {
-					this.progressNotice?.hide?.();
-				} catch {
-					/* 浮窗可能已经没了 */
-				}
 				this.progressNotice = null;
 				this.progressTextEl = null;
 				this.syncing = false;
-				this.kickQueuedUpdate();
 				// 实时降级恢复：本轮成功就回到长轮询＋正常心跳间隔（Phase 2）
 				if (ok && this.watchDegraded) {
 					this.watchDegraded = false;
@@ -1894,7 +1992,6 @@ export default class CloudMergeSync extends Plugin {
 				this.cancelRequested = false;
 				this.syncing = false;
 				this.setStatus("云同步 · 已取消");
-				this.kickQueuedUpdate();
 				if (this.pendingSync) {
 					this.scheduleQueuedRerun();
 				}
@@ -1958,13 +2055,18 @@ export default class CloudMergeSync extends Plugin {
 
 	/** 从后台回来时，判断上次是不是“假死”，是就强行解锁；然后先本地对账再增量（A12/C5） */
 	resumeFromBackground(): void {
+		const wasBackgroundPaused = this.backgroundPaused;
+		this.backgroundPaused = false;
 		if (this.syncing && Date.now() - this.lastTick > 90000) {
 			// 先让旧轮次作废，再清 syncing：旧轮次醒来后会在下一个检查点自行退出，不会和新轮抢着写
+			// 不重置 lastRev：persist 已把游标/队列落盘，下一轮增量从断点续
 			const wasFull = this.stats.mode === "full";
 			this.runToken++;
 			this.syncing = false;
 			if (wasFull) this.noteFullFailure();
 			this.setStatus("云同步 · 连接已断开，准备续传");
+		} else if (wasBackgroundPaused && this.syncing) {
+			this.setStatus("云同步 · 同步中…");
 		}
 		void (async () => {
 			// 前台恢复每次都跑 resumeReconcile：补记后台期间的外部改动，不做删除推断
@@ -1982,7 +2084,7 @@ export default class CloudMergeSync extends Plugin {
 	/* ------------------------ 自动热更新 ------------------------ */
 
 	private updateBusy = false;
-	private updateQueued = false;
+	private updateUserClicked = false;
 	private lastCheckAt = 0;
 	/** 磁盘上 manifest.json 的版本。热更新后就地重载时，内存里的 manifest 还是旧的，只能自己读盘 */
 	private diskVersion = "";
@@ -2054,22 +2156,12 @@ export default class CloudMergeSync extends Plugin {
 		}
 	}
 
-	/** 把排队的手动检查放出去；同步和更新检查共用 */
-	private kickQueuedUpdate(): void {
-		if (!this.updateQueued) return;
-		// 同步还没结束就留着，等 sync 的 finally 再放
-		if (this.syncing) return;
-		this.updateQueued = false;
-		globalThis.setTimeout(() => void this.checkUpdate(false, true), 100);
-	}
-
 	/** 从服务器或 GitHub 拿新版本。manual=true 表示用户主动点了「检查更新」 */
 	async checkUpdate(silent: boolean, manual = false): Promise<void> {
 		if (this.updateBusy) {
-			if (manual) {
-				this.updateQueued = true;
-				new Notice("正在检查更新，完成后再跑一轮", 4000);
-			}
+			// 已经在查：这一次点击并进当前这一轮，不再排第二轮。
+			// 若当前是静默自动检查，结束时仍把结果告诉用户。
+			if (manual) this.updateUserClicked = true;
 			return;
 		}
 		// 手动检查不受「自动检查更新」开关影响，否则点了按钮会毫无反应
@@ -2077,17 +2169,13 @@ export default class CloudMergeSync extends Plugin {
 		// 一分钟内重复触发（启动检查 + 手动点击）只算一次，避免两轮下载叠在一起
 		if (silent && Date.now() - this.lastCheckAt < 60000) return;
 		this.lastCheckAt = Date.now();
-		// 同步途中不折腾：手动检查排到同步结束后，别只闪一下加载提示
-		if (this.syncing) {
-			if (manual) {
-				this.updateQueued = true;
-				new Notice("正在同步，结束后自动检查更新", 5000);
-			} else {
-				globalThis.setTimeout(() => void this.checkUpdate(silent, manual), 60000);
-			}
+		// 自动检查碰上同步就稍后再问。手动点「检查更新」当场查这一次，不排到同步结束后再查。
+		if (this.syncing && !manual) {
+			globalThis.setTimeout(() => void this.checkUpdate(silent, manual), 60000);
 			return;
 		}
 		this.updateBusy = true;
+		if (manual) this.updateUserClicked = true;
 		let updNotice: Notice | null = null;
 		try {
 			// 服务器和 GitHub 同时问，任何一个慢都不拖住另一个
@@ -2121,7 +2209,7 @@ export default class CloudMergeSync extends Plugin {
 					pack?.source === "server" && Array.isArray(info?.notes) ? info.notes.map((x: any) => String(x)) : [];
 			}
 			if (!remote) {
-				if (!silent) new Notice("检查更新失败：服务器和 GitHub 都连不上", 6000);
+				if (!silent || this.updateUserClicked) new Notice("检查更新失败：服务器和 GitHub 都连不上", 6000);
 				return;
 			}
 			const cur = await this.readDiskVersion();
@@ -2130,10 +2218,10 @@ export default class CloudMergeSync extends Plugin {
 			const done = this.settings.installedVersion ?? "";
 			const baseline = isNewerVersion(done, cur) ? done : cur;
 			if (!remote || !isNewerVersion(remote, baseline)) {
-				if (!silent) new Notice(`已是最新版本 ${cur}`);
+				if (!silent || this.updateUserClicked) new Notice(`已是最新版本 ${cur}`);
 				return;
 			}
-			if (this.updateMode() === "notify" && !manual) {
+			if (this.updateMode() === "notify" && !manual && !this.updateUserClicked) {
 				new Notice(`发现新版本 ${remote}，可在设置里手动更新`, 8000);
 				return;
 			}
@@ -2199,7 +2287,7 @@ export default class CloudMergeSync extends Plugin {
 			// 只写盘，不自动重载。从插件自己的回调里 disable/enable 会把设置页顶掉，
 			// 移动端还会在插件列表里留下重复条目，并把自己再触发一遍。
 			updNotice.hide();
-			if (!silent) {
+			if (!silent || this.updateUserClicked) {
 				try {
 					new UpdateReadyModal(this, remote).open();
 				} catch {
@@ -2209,7 +2297,7 @@ export default class CloudMergeSync extends Plugin {
 				new Notice(`插件已更新到 ${remote}，重启 Obsidian 后生效`, 10000);
 			}
 		} catch (e: any) {
-			if (!silent) {
+			if (!silent || this.updateUserClicked) {
 				new Notice(`更新失败：${e?.message ?? e}；可以在 BRAT 里点 Check for updates 更新`, 12000);
 			}
 		} finally {
@@ -2219,7 +2307,7 @@ export default class CloudMergeSync extends Plugin {
 				/* 提示可能已经关了 */
 			}
 			this.updateBusy = false;
-			this.kickQueuedUpdate();
+			this.updateUserClicked = false;
 		}
 	}
 
@@ -2374,7 +2462,11 @@ export default class CloudMergeSync extends Plugin {
 					break;
 				}
 				if (res.status < 400) {
-					offset = Number(res.json.offset);
+					const next = Number(res.json.offset);
+					// 服务端确认接收的新增字节才计入速度；续传里已在服务端的部分不算
+					if (Number.isFinite(next) && next > offset) this.noteTransferBytes(next - offset);
+					else if (!Number.isFinite(next)) this.noteTransferBytes(slice.byteLength);
+					offset = next;
 					break;
 				}
 				if (++attempt >= 3) {
@@ -2669,7 +2761,7 @@ export default class CloudMergeSync extends Plugin {
 		if (/已超时|网络超时|net::|timeout|timed out|ETIMEDOUT|ECONNRESET|ECONNREFUSED|ENETUNREACH|EHOSTUNREACH|EAI_AGAIN|EPIPE|socket hang up|fetch failed/i.test(raw)) {
 			return false;
 		}
-		return /ENOSPC|EACCES|EPERM|EROFS|EBUSY|EINVAL|ENAMETOOLONG|EILSEQ|ENOTDIR|EISDIR|EEXIST|invalid (?:file|path|name)|filename|文件名|非法|路径不合法|file provider|NSFileProvider|iCloud|文件提供者/i.test(
+		return /ENOSPC|EACCES|EPERM|EROFS|EBUSY|EINVAL|ENAMETOOLONG|EILSEQ|ENOTDIR|EISDIR|EEXIST|already exists|destination file already exists|invalid (?:file|path|name)|filename|文件名|非法|路径不合法|file provider|NSFileProvider|iCloud|文件提供者/i.test(
 			raw
 		);
 	}
@@ -3175,7 +3267,6 @@ export default class CloudMergeSync extends Plugin {
 				// 扫描后文件被系统回收/iCloud 暂时下架：这一轮跳过，不要把整轮同步打断。
 				this.dirty.delete(f.path);
 				this.progress.done++;
-				this.progress.bytesDone += size;
 				this.paint();
 				continue;
 			}
@@ -3185,7 +3276,6 @@ export default class CloudMergeSync extends Plugin {
 				this.noteIssue("oversize", f.path);
 				this.dirty.delete(f.path);
 				this.progress.done++;
-				this.progress.bytesDone += size;
 				this.paint();
 				continue;
 			}
@@ -3218,6 +3308,8 @@ export default class CloudMergeSync extends Plugin {
 						content_b64: abToB64(buf),
 						mtime: Math.round(f.stat.mtime),
 					});
+					// 服务端已收到内容（含冲突响应）才算传输；抛错的不算
+					this.noteTransferBytes(buf.byteLength);
 				}
 
 				const applied = await this.applyPushResult(f, res, beforeMtime, beforeSize);
@@ -3239,7 +3331,6 @@ export default class CloudMergeSync extends Plugin {
 				}
 			}
 			this.progress.done++;
-			this.progress.bytesDone += size;
 			this.paint();
 			// 每 50 个落一次盘：中途关窗口/崩溃，下次不用从头再传
 			if (this.progress.done % 50 === 0) await this.persist();
@@ -3562,10 +3653,11 @@ export default class CloudMergeSync extends Plugin {
 			}
 			todo.push(af);
 		}
+		const pendingFileDeletes = Array.from(this.dirtyDeleted).filter((p) => !this.folders[p]).length;
 		this.progress = {
 			phase: "push",
 			done: 0,
-			total: todo.length + this.dirtyDeleted.size,
+			total: todo.length + pendingFileDeletes,
 			bytesDone: 0,
 			bytesTotal: todo.reduce((a, f) => a + (f.stat?.size ?? 0), 0),
 		};
@@ -3579,7 +3671,6 @@ export default class CloudMergeSync extends Plugin {
 			.sort((a, b) => pathDepth(b) - pathDepth(a));
 		if (deleteOk && folderDeletes.length) {
 			await this.pushFolderDeletes(folderDeletes);
-			this.progress.done += folderDeletes.length;
 			this.paint();
 		}
 		for (const p of Array.from(this.dirtyDeleted)) {
@@ -3823,7 +3914,7 @@ export default class CloudMergeSync extends Plugin {
 		this.progress = {
 			phase: "push",
 			done: 0,
-			total: todo.length + deletes.length + folderDeletes.length,
+			total: todo.length + deletes.length,
 			bytesDone: 0,
 			bytesTotal: todo.reduce((a, f) => a + (f.stat?.size ?? 0), 0),
 		};
@@ -3901,7 +3992,6 @@ export default class CloudMergeSync extends Plugin {
 		// 文件删除之后才删目录：先子后父，父目录只有在没有跟踪文件残留时才会被删
 		if (!deleteAborted) {
 			await this.pushFolderDeletes(folderDeletes);
-			this.progress.done += folderDeletes.length;
 			this.paint();
 		}
 
@@ -3972,10 +4062,11 @@ export default class CloudMergeSync extends Plugin {
 		this.pullSkipped = 0;
 		this.skippedEntries = [];
 
+		// 已同步/待同步按文件计：目录和墓碑（deleted）不算
 		this.progress = {
 			phase: "pull",
 			done: 0,
-			total: entries.length,
+			total: live.length,
 			bytesDone: 0,
 			bytesTotal: live.reduce((a, e) => a + (e.size ?? 0), 0),
 		};
@@ -4032,10 +4123,17 @@ export default class CloudMergeSync extends Plugin {
 					this.skippedEntries.push(e);
 					this.pullFailed.add(e.path);
 				}
-				this.progress.done++;
-				this.progress.bytesDone += e.size ?? 0;
+				// 只数文件条目；noop/跳过也算“处理完一个文件”，但不加传输字节（速度另记）
+				if (!e.dir && !e.deleted) this.progress.done++;
 				this.paint();
-				if (++sincePersist % 50 === 0) await this.persist();
+				if (++sincePersist % 50 === 0) {
+					try {
+						await this.persist();
+					} catch (pe) {
+						// 中途落盘失败不能打断拉取：否则 lastRev 停在旧游标，iOS 会反复 since=同一值
+						console.warn("[cloud-merge-sync] 拉取中途 checkpoint 落盘失败，本轮继续:", pe);
+					}
+				}
 			}
 		};
 
@@ -4394,6 +4492,7 @@ export default class CloudMergeSync extends Plugin {
 		let buf = await this.getBin(
 			`/v1/blob?vault=${encodeURIComponent(this.settings.vaultId)}&hash=${e.hash}`
 		);
+		this.noteTransferBytes(buf.byteLength);
 		// 下载内容必须和服务端给的哈希一致，否则坏文件会被永久当成“已同步”
 		// 旧服务端 / 测试桩可能给的不是 64 位 sha256，这时不做强校验
 		const wantHash = /^[0-9a-f]{64}$/i.test(e.hash) ? e.hash.toLowerCase() : "";
@@ -4403,6 +4502,7 @@ export default class CloudMergeSync extends Plugin {
 				buf = await this.getBin(
 					`/v1/blob?vault=${encodeURIComponent(this.settings.vaultId)}&hash=${e.hash}`
 				);
+				this.noteTransferBytes(buf.byteLength);
 				got = await sha256Hex(buf);
 				if (got && got !== wantHash) {
 					throw new Error(`文件校验失败：${e.path}（哈希不一致，已重试一次）`);
@@ -4485,7 +4585,13 @@ export default class CloudMergeSync extends Plugin {
 		if (af instanceof TFile) {
 			await this.app.vault.modifyBinary(af, buf);
 		} else {
-			await this.app.vault.createBinary(path, buf);
+			try {
+				await this.app.vault.createBinary(path, buf);
+			} catch (e) {
+				// 磁盘已有同名但 vault 索引没有：createBinary 抛 already exists，改覆盖写
+				if (!isDestExistsError(e)) throw e;
+				await (this.app.vault.adapter as any).writeBinary(path, buf);
+			}
 		}
 	}
 
@@ -4625,11 +4731,74 @@ export default class CloudMergeSync extends Plugin {
 			globalThis.clearTimeout(this.queuePersistTimer);
 			this.queuePersistTimer = null;
 		}
-		try {
-			await this.persistQueue();
-		} catch {
-			/* 落盘失败不阻止退出 */
+		if (this.persistTimer !== null) {
+			globalThis.clearTimeout(this.persistTimer);
+			this.persistTimer = null;
 		}
+		try {
+			// 切后台时 data.json（游标/files）和 sync-queue 都要落盘，回前台才能从断点续
+			await this.persist();
+		} catch {
+			try {
+				await this.persistQueue();
+			} catch {
+				/* 落盘失败不阻止退出 */
+			}
+		}
+	}
+
+	private dataPath(): string {
+		return `${this.pluginDir()}/data.json`;
+	}
+
+	/** 读一份 data.json 候选：不存在/损坏 → ok=false */
+	private async readDataCandidate(
+		adapter: any,
+		path: string
+	): Promise<QueueCandidate & { data: Partial<Persisted> | null }> {
+		try {
+			if (!(await adapter.exists(path))) return { ok: false, mtime: 0, data: null };
+			let mtime = 0;
+			try {
+				const st = adapter.stat ? await adapter.stat(path) : null;
+				mtime = Number(st?.mtime ?? 0) || 0;
+			} catch {
+				/* 没有 stat 也能比内容 */
+			}
+			const parsed = parseQueueSnapshot(await adapter.read(path));
+			if (!parsed) return { ok: false, mtime, data: null };
+			return { ok: true, mtime, data: parsed as Partial<Persisted> };
+		} catch (e) {
+			console.warn("[cloud-merge-sync] data.json 读取失败:", path, e);
+			return { ok: false, mtime: 0, data: null };
+		}
+	}
+
+	/**
+	 * 启动时若 data.json.tmp（或 bak）是更新的合法快照则用它恢复，
+	 * 与 loadQueue 同策略；回写 dest 以免 Obsidian 下次 saveData 盖回旧内容。
+	 */
+	private async recoverDataJson(fromLoad: Partial<Persisted>): Promise<Partial<Persisted>> {
+		const adapter: any = this.app.vault.adapter;
+		const p = this.dataPath();
+		const dest = await this.readDataCandidate(adapter, p);
+		const tmp = await this.readDataCandidate(adapter, p + QUEUE_TMP_SUFFIX);
+		const bak = await this.readDataCandidate(adapter, p + QUEUE_BAK_SUFFIX);
+		const which = chooseQueueFile(dest, tmp, bak);
+		if (which !== "tmp" && which !== "bak") return fromLoad;
+		const chosen = which === "tmp" ? tmp.data : bak.data;
+		if (!chosen) return fromLoad;
+		console.warn(
+			`[cloud-merge-sync] 从 data.json.${which === "tmp" ? "tmp" : "bak"} 恢复插件状态（lastRev`,
+			(chosen.settings as any)?.lastRev ?? "?",
+			"）"
+		);
+		try {
+			await atomicWriteText(adapter, p, JSON.stringify(chosen));
+		} catch (e) {
+			console.warn("[cloud-merge-sync] 恢复后回写 data.json 失败:", e);
+		}
+		return chosen;
 	}
 
 	async persist(): Promise<void> {
@@ -4651,7 +4820,15 @@ export default class CloudMergeSync extends Plugin {
 		// checkpoint 顺序（D4）：先 data.json（确认结果），后 sync-queue.json（清意图）。
 		// 崩溃留下 dirty 会重推，服务端同 hash 幂等；崩溃留下旧 files[] 由 sweep/启动对账补回。
 		this.persistChain = prev.then(async () => {
-			await (this.saveData(snapshot) as Promise<void>);
+			try {
+				await (this.saveData(snapshot) as Promise<void>);
+			} catch (e) {
+				// Obsidian saveData 走 rename/write，iOS 可能抛 Destination file already exists!
+				if (!isDestExistsError(e)) throw e;
+				const adapter: any = this.app.vault.adapter;
+				await atomicWriteText(adapter, this.dataPath(), JSON.stringify(snapshot));
+				console.warn("[cloud-merge-sync] saveData 因目标已存在失败，已改用原子写 data.json");
+			}
 			await this.persistQueue();
 		});
 		return this.persistChain;

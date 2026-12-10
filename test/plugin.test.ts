@@ -69,7 +69,7 @@ function mockApp(files: { path: string }[] = []) {
 }
 
 function plugin(files: { path: string }[] = []): CloudMergeSync {
-	const p = new CloudMergeSync(mockApp(files), { id: "obsidian-cloud-merge-sync", version: "0.11.3" });
+	const p = new CloudMergeSync(mockApp(files), { id: "obsidian-cloud-merge-sync", version: "0.11.5" });
 	(p as any).schedulePersist = () => {};
 	(p as any).scheduleQueuePersist = () => {};
 	(p as any).scheduleEditSync = () => {};
@@ -269,7 +269,7 @@ function livePlugin(): {
 			},
 		},
 	};
-	const p = new CloudMergeSync(app, { id: "obsidian-cloud-merge-sync", version: "0.11.3" });
+	const p = new CloudMergeSync(app, { id: "obsidian-cloud-merge-sync", version: "0.11.5" });
 	p.settings.serverUrl = "http://127.0.0.1:9";
 	p.settings.vaultId = "main";
 	p.settings.token = "test";
@@ -381,11 +381,13 @@ describe("watch + fullRescan pulls restored file incrementally (incident 9337/93
 		);
 	});
 
-	it("loud retryable failure still Notices", async () => {
+	it("loud retryable failure writes status, no 同步中断 Notice", async () => {
 		const { p } = livePlugin();
 		p.settings.lastRev = 9337;
 		p.settings.autoRetry = true;
 		notices.length = 0;
+		const texts: string[] = [];
+		(p as any).statusEl = { setText(t: string) { texts.push(t); } };
 		(p as any).getJson = async () => {
 			throw new Error("网络超时（连接被挂起）");
 		};
@@ -393,7 +395,14 @@ describe("watch + fullRescan pulls restored file incrementally (incident 9337/93
 		(p as any).persistQueue = async () => {};
 		await p.sync(false, true, false, "load");
 		(p as any).clearRetry();
-		assert.ok(notices.some((n) => n.includes("同步中断")), "non-quiet load should still Notice");
+		assert.ok(
+			!notices.some((n) => n.includes("同步中断") || n.includes("同步失败")),
+			"0.11.5 no interrupt/fail Notice, got " + JSON.stringify(notices)
+		);
+		assert.ok(
+			texts.some((t) => t.includes("中断") || t.includes("重试") || t.includes("失败")),
+			"status bar must show interrupt/retry, got " + JSON.stringify(texts)
+		);
 	});
 
 	it("quiet edit/retry with wait==0 does not pop 同步失败", async () => {
@@ -432,11 +441,13 @@ describe("watch + fullRescan pulls restored file incrementally (incident 9337/93
 		);
 	});
 
-	it("manual wait==0 still Notices 同步失败", async () => {
+	it("manual wait==0 writes 失败 to status, no Notice", async () => {
 		const { p } = livePlugin();
 		p.settings.lastRev = 9337;
 		p.settings.autoRetry = false;
 		notices.length = 0;
+		const texts: string[] = [];
+		(p as any).statusEl = { setText(t: string) { texts.push(t); } };
 		(p as any).getJson = async () => {
 			throw new Error("Destination file already exists!");
 		};
@@ -444,8 +455,12 @@ describe("watch + fullRescan pulls restored file incrementally (incident 9337/93
 		(p as any).persistQueue = async () => {};
 		await p.sync(true, true, false, "manual");
 		assert.ok(
-			notices.some((n) => n.includes("同步失败")),
-			"manual failure must Notice, got " + JSON.stringify(notices)
+			!notices.some((n) => n.includes("同步失败") || n.includes("同步中断")),
+			"manual failure must not Notice, got " + JSON.stringify(notices)
+		);
+		assert.ok(
+			texts.some((t) => t.includes("失败")),
+			"status must show 失败, got " + JSON.stringify(texts)
 		);
 	});
 });
@@ -535,6 +550,109 @@ describe("persistQueue dest-exists + tmp recovery", () => {
 		await (p2 as any).loadQueue();
 		assert.ok((p2 as any).dirty.has("kept.md"));
 		assert.equal((p2 as any).dirty.has("stale.md"), false);
+	});
+});
+
+describe("0.11.4 data.json persist + already-exists hardening", () => {
+	it("persist writes data.json via atomicWriteText when saveData hits already exists", async () => {
+		const { p, disk } = livePlugin();
+		p.settings.lastRev = 9342;
+		(p as any).files = { "a.md": { hash: "h", mtime: 1, size: 1 } };
+		(p as any).saveData = async () => {
+			throw new Error("Destination file already exists!");
+		};
+		await p.persist();
+		const dpath = (p as any).dataPath();
+		assert.ok(disk.has(dpath), "fallback must create data.json");
+		const body = JSON.parse(disk.get(dpath) ?? "{}");
+		assert.equal(body.settings.lastRev, 9342);
+		assert.ok(body.files["a.md"]);
+		assert.equal(disk.has(dpath + ".tmp"), false);
+	});
+
+	it("recoverDataJson prefers newer valid data.json.tmp", async () => {
+		const { p, disk } = livePlugin();
+		const dpath = (p as any).dataPath();
+		const stale = {
+			settings: { ...p.settings, lastRev: 9000 },
+			files: {},
+			conflicts: [],
+			logs: [],
+			folders: {},
+		};
+		await p.app.vault.adapter.write(dpath, JSON.stringify(stale));
+		const fresh = {
+			settings: { ...p.settings, lastRev: 10397 },
+			files: { "restored.md": { hash: "x", mtime: 1, size: 1 } },
+			conflicts: [],
+			logs: [],
+			folders: {},
+		};
+		await p.app.vault.adapter.write(dpath + ".tmp", JSON.stringify(fresh));
+		const destStat = await p.app.vault.adapter.stat(dpath);
+		const tmpStat = await p.app.vault.adapter.stat(dpath + ".tmp");
+		assert.ok(tmpStat.mtime > destStat.mtime);
+
+		const recovered = await (p as any).recoverDataJson({ settings: { lastRev: 9000 } });
+		assert.equal(recovered.settings.lastRev, 10397);
+		assert.ok(recovered.files["restored.md"]);
+		const rewritten = JSON.parse(disk.get(dpath) ?? "{}");
+		assert.equal(rewritten.settings.lastRev, 10397);
+		assert.equal(disk.has(dpath + ".tmp"), false);
+	});
+
+	it("checkpoint persist failure does not stop lastRev advance", async () => {
+		const { p } = livePlugin();
+		p.settings.lastRev = 9342;
+		let persistCalls = 0;
+		(p as any).persist = async () => {
+			persistCalls++;
+			throw new Error("Destination file already exists!");
+		};
+		(p as any).pullOne = async () => {};
+		(p as any).cleanupDeletedDirs = async () => {};
+		const entries = Array.from({ length: 50 }, (_, i) => ({
+			path: `n${i}.md`,
+			hash: `h${i}`,
+			size: 1,
+			mtime: 1,
+			rev: 9343 + i,
+			deleted: false,
+		}));
+		(p as any).getJson = async () => ({
+			rev: 9400,
+			entries,
+			vault_epoch: "",
+			full_required: false,
+		});
+		const ok = await (p as any).pullChanges();
+		assert.equal(ok, true);
+		assert.equal(p.settings.lastRev, 9400);
+		assert.ok(persistCalls >= 1, "checkpoint should have attempted persist");
+	});
+
+	it("isLocalError / isFatal treat Destination file already exists as local", () => {
+		const p = plugin();
+		const err = new Error("Destination file already exists!");
+		assert.equal((p as any).isLocalError(err), true);
+		assert.equal((p as any).isFatal(err), false);
+		assert.equal((p as any).isLocalError(new Error("EEXIST")), true);
+	});
+
+	it("writeBinary falls back to adapter.writeBinary when createBinary hits already exists", async () => {
+		const { p } = livePlugin();
+		const wrote: { path: string; bytes: number }[] = [];
+		(p.app.vault as any).createBinary = async () => {
+			throw new Error("Destination file already exists!");
+		};
+		(p.app.vault.adapter as any).writeBinary = async (path: string, buf: ArrayBuffer) => {
+			wrote.push({ path, bytes: buf.byteLength });
+		};
+		const buf = new TextEncoder().encode("hello-ios").buffer;
+		await (p as any).writeBinary("ghost/on-disk.md", buf);
+		assert.equal(wrote.length, 1);
+		assert.equal(wrote[0].path, "ghost/on-disk.md");
+		assert.equal(wrote[0].bytes, buf.byteLength);
 	});
 });
 
@@ -763,5 +881,320 @@ describe("queryRemotePaths + repair / folder deletes", () => {
 		assert.equal(gets.length, 0);
 		assert.equal((p as any).baselineOrphansPending, false);
 		assert.equal((p as any).lastFullManifestLive.size, 0, "must not pretend a partial query is the full live set");
+	});
+});
+
+
+describe("0.11.5 mobile status bar + background flush", () => {
+	it("progressText uses 已同步/待同步 and speed when available", () => {
+		const p = plugin();
+		p.progress = { phase: "pull", done: 3, total: 10, bytesDone: 0, bytesTotal: 1000 };
+		assert.equal(p.progressText(), "同步中 · 下载 已同步 3 / 待同步 7");
+		(p as any).speedSamples = [
+			{ t: Date.now() - 1000, bytes: 0 },
+			{ t: Date.now(), bytes: 200 * 1024 },
+		];
+		p.progress.bytesDone = 200 * 1024;
+		const text = p.progressText();
+		assert.match(text, /已同步 3 \/ 待同步 7/);
+		assert.match(text, /KB\/s|MB\/s|B\/s/);
+	});
+
+	it("sync does not create 云同步中 progress Notice", async () => {
+		const { notices } = await import("obsidian");
+		notices.length = 0;
+		const { p } = livePlugin();
+		const made: string[] = [];
+		(p as any).makeProgressNotice = () => {
+			made.push("notice");
+			return { hide() {} };
+		};
+		p.settings.serverUrl = "http://127.0.0.1:9";
+		p.settings.lastRev = 10;
+		(p as any).fullRescan = false;
+		(p as any).pendingFullReconcile = false;
+		(p as any).ensureConnectionState = async () => {};
+		(p as any).pullChanges = async () => true;
+		(p as any).pushDirty = async () => {};
+		(p as any).pushChanges = async () => {};
+		(p as any).persist = async () => {};
+		(p as any).persistQueue = async () => {};
+		(p as any).statSweep = () => {};
+		(p as any).recordLog = () => {};
+		await p.sync(false, true, false, "manual");
+		assert.equal(made.length, 0, "must not open progress notice");
+		assert.equal(
+			notices.some((n) => String(n).includes("云同步中")),
+			false
+		);
+	});
+
+	it("flushQueue persists data.json cursor, not only the queue", async () => {
+		const { p, disk } = livePlugin();
+		p.settings.lastRev = 4242;
+		(p as any).files = { "a.md": { hash: "h", mtime: 1, size: 1 } };
+		(p as any).saveData = async (data: any) => {
+			await p.app.vault.adapter.write((p as any).dataPath(), JSON.stringify(data));
+		};
+		let persistCalls = 0;
+		const orig = p.persist.bind(p);
+		p.persist = async () => {
+			persistCalls++;
+			return orig();
+		};
+		await (p as any).flushQueue();
+		assert.ok(persistCalls >= 1);
+		const body = JSON.parse(disk.get((p as any).dataPath()) ?? "{}");
+		assert.equal(body.settings.lastRev, 4242);
+	});
+
+	it("resumeFromBackground does not reset lastRev", async () => {
+		const { p } = livePlugin();
+		p.settings.lastRev = 9001;
+		p.settings.syncOnFocus = false;
+		p.syncing = true;
+		p.lastTick = Date.now() - 120000;
+		(p as any).localReconcile = async () => {};
+		p.resumeFromBackground();
+		assert.equal(p.settings.lastRev, 9001);
+		assert.equal(p.syncing, false);
+	});
+
+	it("hidden while syncing sets 后台已暂停 status text", () => {
+		const p = plugin();
+		p.syncing = true;
+		const texts: string[] = [];
+		(p as any).statusEl = { setText(t: string) { texts.push(t); } };
+		(p as any).setStatus("云同步 · 后台已暂停");
+		assert.ok(texts.some((t) => t.includes("后台已暂停")));
+		assert.equal((p as any).lastStatusText.includes("后台已暂停"), true);
+	});
+});
+
+describe("0.11.5 review fixes: result notice + transfer-only speed + file-only counts", () => {
+	function manifest(entries: any[]) {
+		return { rev: 20, entries, vault_epoch: "", full_required: false };
+	}
+
+	it("non-quiet load sync with transfers does not pop a result Notice; status bar gets summary", async () => {
+		const { p } = livePlugin();
+		p.settings.lastRev = 10;
+		(p as any).fullRescan = false;
+		(p as any).pendingFullReconcile = false;
+		notices.length = 0;
+		const texts: string[] = [];
+		(p as any).statusEl = { setText(t: string) { texts.push(t); } };
+		(p as any).statSweep = () => {};
+		(p as any).pullChanges = async () => {
+			(p as any).stats.pull = 3;
+			return true;
+		};
+		(p as any).pushDirty = async () => {
+			(p as any).stats.push = 2;
+		};
+		(p as any).pushChanges = async () => {
+			(p as any).stats.push = 2;
+		};
+		(p as any).persist = async () => {};
+		(p as any).persistQueue = async () => {};
+		await p.sync(false, true, false, "load");
+		assert.deepEqual(
+			notices.filter((n) => /上传|下载|云同步中/.test(String(n))),
+			[],
+			"sync result must not pop, got " + JSON.stringify(notices)
+		);
+		const last = (p as any).lastStatusText as string;
+		assert.match(last, /已同步 \d{1,2}:\d{2}/);
+		assert.match(last, /上传 2/);
+		assert.match(last, /下载 3/);
+	});
+
+	it("syncResultStatus: failures and issues go to status text", () => {
+		const p = plugin();
+		const base = { push: 0, pull: 1, del: 0, conflict: 0, failed: 2 };
+		assert.match(p.syncResultStatus(base), /部分完成，2 个失败 · 下载 1/);
+		assert.match(p.syncResultStatus({ ...base, failed: 0 }, "超限 1"), /已同步 .*下载 1 · 超限 1/);
+	});
+
+	it("pull progress counts only files (no dirs, no tombstones); speed ignores noop", async () => {
+		const { p } = livePlugin();
+		p.settings.lastRev = 10;
+		p.syncing = true;
+		(p as any).cleanupDeletedDirs = async () => {};
+		(p as any).persist = async () => {};
+		(p as any).getJson = async () =>
+			manifest([
+				{ path: "new.md", hash: "a", size: 100, mtime: 1, rev: 11 },
+				{ path: "same.md", hash: "b", size: 5000, mtime: 1, rev: 12 },
+				{ path: "folder", dir: true, rev: 13 },
+				{ path: "gone.md", deleted: true, size: 999, rev: 14 },
+			]);
+		const calls: string[] = [];
+		(p as any).pullOne = async (e: any) => {
+			calls.push(e.path);
+			if (e.path === "new.md") {
+				// 模拟真正下载了 blob
+				(p as any).noteTransferBytes(100);
+				return "applied";
+			}
+			if (e.path === "same.md") return "noop";
+			return "applied";
+		};
+		const ok = await (p as any).pullChanges();
+		assert.equal(ok, true);
+		assert.equal(calls.length, 4, "all entries are still processed");
+		assert.equal(p.progress.total, 2, "total = live files only");
+		assert.equal(p.progress.done, 2, "done = processed live files");
+		assert.equal((p as any).transferBytes, 100, "noop/dir/tombstone add no transfer bytes");
+	});
+
+	it("pullOne counts downloaded blob bytes once per GET", async () => {
+		const { p } = livePlugin();
+		p.syncing = true;
+		(p as any).getBin = async () => new TextEncoder().encode("hello world").buffer;
+		(p as any).writeBinary = async () => {};
+		(p as any).ensureFolder = async () => {};
+		const r = await (p as any).pullOne({ path: "x.md", hash: "h", size: 11, mtime: 1 });
+		assert.equal(r, "applied");
+		assert.equal((p as any).transferBytes, 11);
+	});
+
+	it("uploadFiles: skipped (oversize/missing) files add no speed bytes; successful upload counts", async () => {
+		const { p } = livePlugin();
+		p.syncing = true;
+		const mk = (path: string, size: number) => {
+			const f = new TFile();
+			f.path = path;
+			f.name = path;
+			f.stat = { mtime: 1, ctime: 1, size };
+			return f;
+		};
+		const ok = mk("ok.md", 50);
+		const big = mk("big.bin", 5000);
+		const gone = mk("gone.md", 70);
+		(p.app.vault as any).getAbstractFileByPath = (path: string) =>
+			path === "gone.md" ? null : path === "ok.md" ? ok : big;
+		(p.app.vault as any).readBinary = async () => new ArrayBuffer(50);
+		(p as any).post = async () => ({ status: "ok" });
+		(p as any).applyPushResult = async () => true;
+		(p as any).persist = async () => {};
+		await (p as any).uploadFiles([gone, big, ok], 1000);
+		assert.equal((p as any).transferBytes, 50);
+		assert.equal(p.progress.done, 3, "all files processed for file count");
+	});
+
+	it("makeProgressNotice no longer exists", () => {
+		const p = plugin();
+		assert.equal(typeof (p as any).makeProgressNotice, "undefined");
+	});
+});
+
+describe("0.11.6 compact mobile explorer progress", () => {
+	function fakeDoc() {
+		function fakeEl(tag: string, cls = ""): any {
+			const el: any = {
+				tag,
+				className: cls,
+				textContent: "",
+				children: [] as any[],
+				parentNode: null as any,
+				empty() {
+					this.children = [];
+					this.textContent = "";
+				},
+				createEl(t: string, o?: any) {
+					const c = fakeEl(t, o?.cls ?? "");
+					c.textContent = o?.text ?? "";
+					c.parentNode = this;
+					this.children.push(c);
+					return c;
+				},
+				createDiv(o?: any) {
+					return this.createEl("div", o);
+				},
+				appendChild(c: any) {
+					c.parentNode = this;
+					this.children.push(c);
+					return c;
+				},
+				setText(t: string) {
+					this.children = [];
+					this.textContent = t;
+				},
+				setAttribute() {},
+				contains(n: any) {
+					return this.children.includes(n);
+				},
+				querySelector(sel: string) {
+					const want = sel.replace(":scope > .", "").replace(/^\./, "");
+					return this.children.find((c: any) => String(c.className).split(" ").includes(want)) ?? null;
+				},
+			};
+			const set = new Set<string>(cls ? cls.split(" ") : []);
+			el.classList = {
+				add: (...c: string[]) => c.forEach((x) => set.add(x)),
+				remove: (...c: string[]) => c.forEach((x) => set.delete(x)),
+				contains: (c: string) => set.has(c),
+			};
+			el._classes = set;
+			return el;
+		}
+		const host = fakeEl("div", "workspace-drawer-header-info");
+		const doc: any = { host, body: {} };
+		doc.querySelector = (sel: string) => (sel === ".workspace-drawer-header-info" ? doc.host : null);
+		return { doc, fakeEl };
+	}
+	const shown = (el: any) =>
+		el.children.length ? el.children.map((c: any) => c.textContent).join(" ") : el.textContent;
+
+	it("progress paints compact colored parts in explorer, desktop status bar keeps long text", () => {
+		const { doc } = fakeDoc();
+		const g = globalThis as any;
+		const orig = g.document;
+		g.document = doc;
+		try {
+			const p = plugin();
+			const desktop: string[] = [];
+			(p as any).statusEl = { setText: (t: string) => desktop.push(t) };
+			p.progress = { phase: "pull", done: 35, total: 111, bytesDone: 0, bytesTotal: 0 };
+			(p as any).speedSamples = [
+				{ t: Date.now() - 1000, bytes: 0 },
+				{ t: Date.now(), bytes: 120 * 1024 },
+			];
+			(p as any).transferBytes = 120 * 1024;
+			(p as any).paint(true);
+			const el = doc.host.children[0];
+			assert.ok(el, "explorer status node created");
+			assert.match(desktop[desktop.length - 1], /^云同步 · 同步中 · 下载 已同步 35 \/ 待同步 76/);
+			assert.match(shown(el), /^↓ ✓35 ○76( \d+(\.\d+)?(KB|MB|B)\/s)?$/);
+			assert.deepEqual(
+				el.children.map((c: any) => c.className),
+				el.children.length === 4
+					? ["cms-explorer-seg is-pull", "cms-explorer-seg is-done", "cms-explorer-seg is-pending", "cms-explorer-seg is-speed"]
+					: ["cms-explorer-seg is-pull", "cms-explorer-seg is-done", "cms-explorer-seg is-pending"]
+			);
+			assert.ok(el._classes.has("is-busy"), "progress keeps busy (purple) color");
+
+			// 抽屉重建：host 被换成新节点，补回的状态节点仍是紧凑分段
+			const oldHost = doc.host;
+			doc.host = Object.assign(Object.create(Object.getPrototypeOf(oldHost)), oldHost, { children: [] });
+			(p as any).explorerStatusEl = null;
+			(p as any).attachExplorerStatus();
+			const el2 = doc.host.children[0];
+			assert.ok(el2);
+			assert.deepEqual(
+				el2.children.map((c: any) => c.textContent),
+				el.children.map((c: any) => c.textContent)
+			);
+			assert.ok(el2.children.length >= 3);
+
+			// 同步结束等其他状态：回到纯文本，不再分段
+			(p as any).setStatus("云同步 · 已同步 10:52 · 下载 5");
+			assert.equal(el2.children.length, 0);
+			assert.equal(el2.textContent, "已同步 10:52 · 下载 5");
+		} finally {
+			if (orig === undefined) delete g.document;
+			else g.document = orig;
+		}
 	});
 });
