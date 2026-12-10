@@ -568,13 +568,17 @@ export function formatSpeed(bytesPerSec: number): string {
 	return Math.round(bytesPerSec) + "B/s";
 }
 
+/** 0.11.7：速率统计窗口从 2 秒放宽到 10 秒，样本保留 15 秒 */
+export const SPEED_WINDOW_MS = 10000;
+export const SPEED_KEEP_MS = 15000;
+
 /**
  * 用最近 windowMs 内的字节样本估速。样本不足（窗口内没有前进）返回 null。
  */
 export function computeSpeedBps(
 	samples: SpeedSample[],
 	now = Date.now(),
-	windowMs = 2000
+	windowMs = SPEED_WINDOW_MS
 ): number | null {
 	if (!samples.length) return null;
 	const cutoff = now - windowMs;
@@ -597,7 +601,7 @@ export function pushSpeedSample(
 	samples: SpeedSample[],
 	bytes: number,
 	now = Date.now(),
-	keepMs = 5000
+	keepMs = SPEED_KEEP_MS
 ): SpeedSample[] {
 	const last = samples[samples.length - 1];
 	if (last && last.bytes === bytes && now - last.t < 200) return samples;

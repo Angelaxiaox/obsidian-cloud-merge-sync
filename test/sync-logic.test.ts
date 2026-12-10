@@ -654,9 +654,11 @@ describe("0.11.5 status text + explorer host", () => {
 	it("pushSpeedSample drops stale points", () => {
 		let s = pushSpeedSample([], 0, 1000);
 		s = pushSpeedSample(s, 10, 2000);
-		s = pushSpeedSample(s, 20, 8000); // keepMs=5000 → 1000/2000 都过期
+		s = pushSpeedSample(s, 20, 8000); // 0.11.7 keepMs=15000 → 1000/2000 仍保留
+		assert.equal(s[0].t, 1000);
+		s = pushSpeedSample(s, 30, 20000); // 超过 15 秒，旧样本丢掉
 		assert.equal(s[0].t, 8000);
-		assert.equal(s[s.length - 1].bytes, 20);
+		assert.equal(s[s.length - 1].bytes, 30);
 		s = pushSpeedSample([{ t: 5000, bytes: 1 }], 2, 7000);
 		assert.equal(s[0].t, 5000);
 		assert.equal(s[1].bytes, 2);

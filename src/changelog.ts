@@ -9,6 +9,15 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
 	{
+		version: "0.11.7",
+		date: "2026-12-10",
+		items: [],
+		fixes: [
+			"底栏网速时有时无：速率统计窗口从 2 秒放宽到 10 秒；这一刻算不出新速度时继续显示上一次的速度",
+			"上传 4MB 以上大文件时，手机底栏不再被「文件名 百分比」整行替换，保留紧凑进度和网速",
+		],
+	},
+	{
 		version: "0.11.6",
 		date: "2026-12-10",
 		items: [

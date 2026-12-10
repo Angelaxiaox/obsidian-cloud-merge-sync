@@ -54,6 +54,15 @@ var import_obsidian = require("obsidian");
 // src/changelog.ts
 var CHANGELOG = [
   {
+    version: "0.11.7",
+    date: "2026-12-10",
+    items: [],
+    fixes: [
+      "\u5E95\u680F\u7F51\u901F\u65F6\u6709\u65F6\u65E0\uFF1A\u901F\u7387\u7EDF\u8BA1\u7A97\u53E3\u4ECE 2 \u79D2\u653E\u5BBD\u5230 10 \u79D2\uFF1B\u8FD9\u4E00\u523B\u7B97\u4E0D\u51FA\u65B0\u901F\u5EA6\u65F6\u7EE7\u7EED\u663E\u793A\u4E0A\u4E00\u6B21\u7684\u901F\u5EA6",
+      "\u4E0A\u4F20 4MB \u4EE5\u4E0A\u5927\u6587\u4EF6\u65F6\uFF0C\u624B\u673A\u5E95\u680F\u4E0D\u518D\u88AB\u300C\u6587\u4EF6\u540D \u767E\u5206\u6BD4\u300D\u6574\u884C\u66FF\u6362\uFF0C\u4FDD\u7559\u7D27\u51D1\u8FDB\u5EA6\u548C\u7F51\u901F"
+    ]
+  },
+  {
     version: "0.11.6",
     date: "2026-12-10",
     items: [
@@ -1000,7 +1009,9 @@ function formatSpeed(bytesPerSec) {
   if (bytesPerSec >= 1024) return Math.round(bytesPerSec / 1024) + "KB/s";
   return Math.round(bytesPerSec) + "B/s";
 }
-function computeSpeedBps(samples, now = Date.now(), windowMs = 2e3) {
+var SPEED_WINDOW_MS = 1e4;
+var SPEED_KEEP_MS = 15e3;
+function computeSpeedBps(samples, now = Date.now(), windowMs = SPEED_WINDOW_MS) {
   if (!samples.length) return null;
   const cutoff = now - windowMs;
   let first = samples[0];
@@ -1017,7 +1028,7 @@ function computeSpeedBps(samples, now = Date.now(), windowMs = 2e3) {
   if (dt < 200 || db <= 0) return null;
   return db * 1e3 / dt;
 }
-function pushSpeedSample(samples, bytes, now = Date.now(), keepMs = 5e3) {
+function pushSpeedSample(samples, bytes, now = Date.now(), keepMs = SPEED_KEEP_MS) {
   const last = samples[samples.length - 1];
   if (last && last.bytes === bytes && now - last.t < 200) return samples;
   const next = samples.concat([{ t: now, bytes }]);
@@ -1399,6 +1410,8 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
     this.explorerStatusEl = null;
     this.explorerStatusObserver = null;
     this.speedSamples = [];
+    /** 0.11.7：上一次算出的有效网速；这一刻算不出新速度时继续显示它，避免底栏网速时有时无 */
+    this.lastSpeedBps = null;
     this.lastStatusText = "";
     /** 手机底栏的紧凑进度分段（只在进度刷新时有值）；其他状态为 null，底栏照旧显示纯文本 */
     this.explorerProgressParts = null;
@@ -2214,6 +2227,25 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
       return String((_a = res.text) != null ? _a : "");
     });
   }
+  /**
+   * 0.11.7：分块上传的「文件名 百分比」只写桌面状态栏。
+   * 手机底栏若正在显示紧凑进度（↓/↑ ✓ ○ 网速），保留紧凑进度，不让它被文件名百分比整行替换。
+   */
+  showChunkStatus(text) {
+    var _a, _b;
+    if (this.progress.phase && this.progress.phase !== "scan") {
+      this.paint(true);
+      (_b = (_a = this.statusEl) == null ? void 0 : _a.setText) == null ? void 0 : _b.call(_a, text);
+      return;
+    }
+    this.setStatus(text);
+  }
+  /** 新速度算得出就更新并返回；算不出（窗口内没有新字节）就返回上一次的速度 */
+  displaySpeedBps() {
+    const sp = computeSpeedBps(this.speedSamples);
+    if (sp != null && Number.isFinite(sp) && sp > 0) this.lastSpeedBps = sp;
+    return this.lastSpeedBps;
+  }
   fmtBytes(n) {
     if (n >= 1048576) return (n / 1048576).toFixed(1) + "MB";
     if (n >= 1024) return Math.round(n / 1024) + "KB";
@@ -2223,7 +2255,7 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
   progressText() {
     const p = this.progress;
     if (!p.phase) return "";
-    const speedBps = p.phase === "scan" ? null : computeSpeedBps(this.speedSamples);
+    const speedBps = p.phase === "scan" ? null : this.displaySpeedBps();
     return formatProgressStatus({
       phase: p.phase,
       done: p.done,
@@ -2264,7 +2296,7 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
       phase: p.phase,
       done: p.done,
       total: p.total,
-      speedBps: p.phase === "scan" ? null : computeSpeedBps(this.speedSamples)
+      speedBps: p.phase === "scan" ? null : this.displaySpeedBps()
     });
     this.setStatus("\u4E91\u540C\u6B65 \xB7 " + text, { explorerParts: parts.length ? parts : null });
   }
@@ -2595,6 +2627,7 @@ ${this.settings.vaultId}`;
     this.runIssues = { conflict: 0, backup: 0, deleteRefused: 0, oversize: 0, sample: [] };
     this.progress = { phase: "", done: 0, total: 0, bytesDone: 0, bytesTotal: 0 };
     this.speedSamples = [];
+    this.lastSpeedBps = null;
     this.transferBytes = 0;
     this.backgroundPaused = false;
     this.setStatus("\u4E91\u540C\u6B65 \xB7 \u540C\u6B65\u4E2D\u2026");
@@ -2653,6 +2686,7 @@ ${this.settings.vaultId}`;
       this.recordLog(s.failed === 0, msg);
       this.progress = { phase: "", done: 0, total: 0, bytesDone: 0, bytesTotal: 0 };
       this.speedSamples = [];
+      this.lastSpeedBps = null;
       this.refreshConflictBadge();
       this.setStatus(this.syncResultStatus(s, issues));
       if (manual && this.settings.conflictPolicy === "manual" && this.conflicts.length > 0) {
@@ -2675,6 +2709,7 @@ ${this.settings.vaultId}`;
       this.recordLog(false, msg);
       this.progress = { phase: "", done: 0, total: 0, bytesDone: 0, bytesTotal: 0 };
       this.speedSamples = [];
+      this.lastSpeedBps = null;
       const brief = shortFailReason(msg);
       const wait = this.nextRetryDelay(msg);
       if (wait > 0) {
@@ -3051,7 +3086,7 @@ ${this.settings.vaultId}`;
     const id = init.upload_id;
     let offset = init.offset || 0;
     if (init.resumed && offset > 0) {
-      this.setStatus(`\u4E91\u540C\u6B65 \xB7 \u7EED\u4F20 ${f.name} ${Math.floor(offset / size * 100)}%`);
+      this.showChunkStatus(`\u4E91\u540C\u6B65 \xB7 \u7EED\u4F20 ${f.name} ${Math.floor(offset / size * 100)}%`);
     }
     while (offset < size) {
       const end = Math.min(offset + CHUNK_SIZE, size);
@@ -3101,7 +3136,7 @@ ${this.settings.vaultId}`;
         }
         await sleep(1e3 * attempt);
       }
-      this.setStatus(`\u4E91\u540C\u6B65 \xB7 ${f.name} ${Math.floor(offset / size * 100)}%`);
+      this.showChunkStatus(`\u4E91\u540C\u6B65 \xB7 ${f.name} ${Math.floor(offset / size * 100)}%`);
     }
     return await this.post("/v1/upload/finish", { vault: this.settings.vaultId, id });
   }

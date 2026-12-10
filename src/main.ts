@@ -1387,10 +1387,33 @@ export default class CloudMergeSync extends Plugin {
 	private explorerStatusEl: HTMLElement | null = null;
 	private explorerStatusObserver: MutationObserver | null = null;
 	private speedSamples: SpeedSample[] = [];
+	/** 0.11.7：上一次算出的有效网速；这一刻算不出新速度时继续显示它，避免底栏网速时有时无 */
+	private lastSpeedBps: number | null = null;
 	private lastStatusText = "";
 	/** 手机底栏的紧凑进度分段（只在进度刷新时有值）；其他状态为 null，底栏照旧显示纯文本 */
 	private explorerProgressParts: CompactProgressPart[] | null = null;
 	private backgroundPaused = false;
+
+	/**
+	 * 0.11.7：分块上传的「文件名 百分比」只写桌面状态栏。
+	 * 手机底栏若正在显示紧凑进度（↓/↑ ✓ ○ 网速），保留紧凑进度，不让它被文件名百分比整行替换。
+	 */
+	private showChunkStatus(text: string): void {
+		if (this.progress.phase && this.progress.phase !== "scan") {
+			// 先按当前传输字节重算紧凑进度（含网速），再把桌面状态栏换成文件名百分比
+			this.paint(true);
+			this.statusEl?.setText?.(text);
+			return;
+		}
+		this.setStatus(text);
+	}
+
+	/** 新速度算得出就更新并返回；算不出（窗口内没有新字节）就返回上一次的速度 */
+	private displaySpeedBps(): number | null {
+		const sp = computeSpeedBps(this.speedSamples);
+		if (sp != null && Number.isFinite(sp) && sp > 0) this.lastSpeedBps = sp;
+		return this.lastSpeedBps;
+	}
 
 	private fmtBytes(n: number): string {
 		if (n >= 1048576) return (n / 1048576).toFixed(1) + "MB";
@@ -1402,8 +1425,7 @@ export default class CloudMergeSync extends Plugin {
 	progressText(): string {
 		const p = this.progress;
 		if (!p.phase) return "";
-		const speedBps =
-			p.phase === "scan" ? null : computeSpeedBps(this.speedSamples);
+		const speedBps = p.phase === "scan" ? null : this.displaySpeedBps();
 		return formatProgressStatus({
 			phase: p.phase,
 			done: p.done,
@@ -1450,7 +1472,7 @@ export default class CloudMergeSync extends Plugin {
 			phase: p.phase,
 			done: p.done,
 			total: p.total,
-			speedBps: p.phase === "scan" ? null : computeSpeedBps(this.speedSamples),
+			speedBps: p.phase === "scan" ? null : this.displaySpeedBps(),
 		});
 		this.setStatus("云同步 · " + text, { explorerParts: parts.length ? parts : null });
 	}
@@ -1838,6 +1860,7 @@ export default class CloudMergeSync extends Plugin {
 		this.runIssues = { conflict: 0, backup: 0, deleteRefused: 0, oversize: 0, sample: [] };
 		this.progress = { phase: "", done: 0, total: 0, bytesDone: 0, bytesTotal: 0 };
 		this.speedSamples = [];
+		this.lastSpeedBps = null;
 		this.transferBytes = 0;
 		this.backgroundPaused = false;
 		this.setStatus("云同步 · 同步中…");
@@ -1916,6 +1939,7 @@ export default class CloudMergeSync extends Plugin {
 			this.recordLog(s.failed === 0, msg);
 			this.progress = { phase: "", done: 0, total: 0, bytesDone: 0, bytesTotal: 0 };
 			this.speedSamples = [];
+			this.lastSpeedBps = null;
 			this.refreshConflictBadge();
 			// 0.11.5：同步结果/部分失败不再弹窗，汇总只写进日志和底栏（状态栏 + 手机文件数旁）
 			this.setStatus(this.syncResultStatus(s, issues));
@@ -1948,6 +1972,7 @@ export default class CloudMergeSync extends Plugin {
 			this.recordLog(false, msg);
 			this.progress = { phase: "", done: 0, total: 0, bytesDone: 0, bytesTotal: 0 };
 			this.speedSamples = [];
+			this.lastSpeedBps = null;
 			const brief = shortFailReason(msg);
 			const wait = this.nextRetryDelay(msg);
 			if (wait > 0) {
@@ -2418,7 +2443,7 @@ export default class CloudMergeSync extends Plugin {
 		const id: string = init.upload_id;
 		let offset: number = init.offset || 0;
 		if (init.resumed && offset > 0) {
-			this.setStatus(`云同步 · 续传 ${f.name} ${Math.floor((offset / size) * 100)}%`);
+			this.showChunkStatus(`云同步 · 续传 ${f.name} ${Math.floor((offset / size) * 100)}%`);
 		}
 
 		while (offset < size) {
@@ -2474,7 +2499,7 @@ export default class CloudMergeSync extends Plugin {
 				}
 				await sleep(1000 * attempt);
 			}
-			this.setStatus(`云同步 · ${f.name} ${Math.floor((offset / size) * 100)}%`);
+			this.showChunkStatus(`云同步 · ${f.name} ${Math.floor((offset / size) * 100)}%`);
 		}
 
 		return await this.post("/v1/upload/finish", { vault: this.settings.vaultId, id });
