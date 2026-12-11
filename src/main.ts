@@ -143,6 +143,8 @@ interface SyncQueue {
 	dirty: string[];
 	folderDirty: string[];
 	pendingInferredDeletes: string[];
+	/** 服务端已删、但本地还没清掉的目录；重启后必须继续清理，不能当成新目录上传 */
+	remoteDeletedDirs?: string[];
 	pendingFullReconcile: boolean;
 	lastFullReconcile: number;
 	lastFullAttempt: number;
@@ -428,6 +430,8 @@ export default class CloudMergeSync extends Plugin {
 	private suppressEventsUntil = 0;
 	/** 按路径的写盘抑制：大文件写盘可能超过全局窗口，不能让它变成“用户编辑” */
 	private remoteWriteUntil = new Map<string, number>();
+	/** 插件主动 trash/rmdir 的路径：只抑制这些删除事件，不能吞掉 5 秒内用户对同一路径的真删除 */
+	private remoteDeleteUntil = new Map<string, number>();
 	/** 本轮因本地脏/读不到而跳过的 manifest 项；下一轮只重放这些，不再重放整段 */
 	private deferred = new Map<string, any>();
 	private skippedEntries: any[] = [];
@@ -822,6 +826,42 @@ export default class CloudMergeSync extends Plugin {
 		}
 	}
 
+	/** 只判断这次删除是不是插件自己 trash/rmdir 触发的；不能用写盘抑制窗口代替 */
+	private isSelfDelete(path?: string): boolean {
+		if (!path) return false;
+		const now = Date.now();
+		let p = path;
+		for (;;) {
+			const until = this.remoteDeleteUntil.get(p);
+			if (until) {
+				if (now < until) return true;
+				this.remoteDeleteUntil.delete(p);
+			}
+			const i = p.lastIndexOf("/");
+			if (i < 0) break;
+			p = p.slice(0, i);
+		}
+		return false;
+	}
+
+	/** 插件主动 trash/rmdir 前调用：只抑制这条路径（及其子项）的 delete 事件 */
+	private beginRemoteDelete(path?: string): void {
+		if (!path) return;
+		const until = Date.now() + 5000;
+		this.remoteDeleteUntil.set(path, until);
+		let i = path.indexOf("/");
+		while (i > 0) {
+			this.remoteDeleteUntil.set(path.slice(0, i), until);
+			i = path.indexOf("/", i + 1);
+		}
+		if (this.remoteDeleteUntil.size > 512) {
+			const now = Date.now();
+			for (const [p, t] of this.remoteDeleteUntil) {
+				if (t <= now) this.remoteDeleteUntil.delete(p);
+			}
+		}
+	}
+
 	private noteChange(path: string): void {
 		if (
 			shouldIgnoreNoteEvent({
@@ -840,9 +880,11 @@ export default class CloudMergeSync extends Plugin {
 		// 删除后又出现同名文件：这是用户重建，撤销待删意图，不能反手再删一次。
 		// 目录也一样：目录里新建/改动了文件，说明用户要把这个目录留下来。
 		let cancelled = this.dirtyDeleted.delete(path);
+		let restoredDir = this.remoteDeletedDirs.delete(path);
 		let i = path.indexOf("/");
 		while (i > 0) {
 			if (this.dirtyDeleted.delete(path.slice(0, i))) cancelled = true;
+			if (this.remoteDeletedDirs.delete(path.slice(0, i))) restoredDir = true;
 			i = path.indexOf("/", i + 1);
 		}
 		this.dirty.add(path);
@@ -851,12 +893,13 @@ export default class CloudMergeSync extends Plugin {
 		this.scheduleQueuePersist();
 		// 只有撤销了待删意图才需要立刻落盘；普通编辑不用每 500ms 重写一遍 files 索引
 		if (cancelled) this.schedulePersist();
+		if (restoredDir) this.scheduleQueuePersist();
 	}
 
 	private noteDeleted(path: string): void {
 		if (
 			shouldIgnoreNoteEvent({
-				selfEvent: this.isSelfEvent(path),
+				selfEvent: this.isSelfDelete(path),
 				excluded: this.isExcluded(path),
 				conflictCopy: this.isConflictCopyPath(path),
 				localBackup: this.isLocalBackupPath(path),
@@ -876,6 +919,8 @@ export default class CloudMergeSync extends Plugin {
 	private noteRename(to: string, from: string): void {
 		if (this.isSelfEvent(to) || this.isSelfEvent(from) || !to || !from) return;
 		if (this.isExcluded(to) || this.isExcluded(from)) return;
+		this.remoteDeletedDirs.delete(to);
+		this.remoteDeletedDirs.delete(from);
 		this.renames.push({ from, to });
 		this.dirty.add(to);
 		// 改名接口失败时还要靠普通的“建新 + 删旧”兜底，所以旧路径先记着
@@ -888,6 +933,8 @@ export default class CloudMergeSync extends Plugin {
 	private noteFolderRename(to: string, from: string): void {
 		if (this.isSelfEvent(to) || this.isSelfEvent(from) || !to || !from) return;
 		if (this.isExcluded(to) || this.isExcluded(from)) return;
+		this.remoteDeletedDirs.delete(to);
+		this.remoteDeletedDirs.delete(from);
 		this.renames.push({ from, to });
 		// 目录改名失败时靠“建新 + 删旧”兜底；成功时 pushRenames 会清掉这条意图
 		this.dirtyDeleted.add(from);
@@ -908,6 +955,8 @@ export default class CloudMergeSync extends Plugin {
 	/** 新建空目录：入队等增量轮创建，不再依赖 localFolders() 全树扫描（A5） */
 	private noteFolderCreate(path: string): void {
 		if (!path || this.isSelfEvent(path) || this.isExcluded(path)) return;
+		const restored = this.remoteDeletedDirs.delete(path);
+		if (restored) this.scheduleQueuePersist();
 		if (this.folders[path] || this.folderDirty.has(path)) return;
 		this.folderDirty.add(path);
 		this.scheduleQueuePersist();
@@ -1022,22 +1071,7 @@ export default class CloudMergeSync extends Plugin {
 		}
 		// 3. 删除意图校验：本地已重建 → 取消意图；内容与基线不同则改标 dirty（防误删重建文件）
 		for (const p of Array.from(this.dirtyDeleted)) {
-			const af = this.app.vault.getAbstractFileByPath(p);
-			if (!af) continue;
-			this.dirtyDeleted.delete(p);
-			if (af instanceof TFile) {
-				const rec = this.files[p];
-				let same = false;
-				if (rec) {
-					try {
-						same = await this.localMatchesRecord(af, p, rec);
-					} catch {
-						same = false;
-					}
-				}
-				if (!same) this.dirty.add(p);
-			}
-			this.stats.kept++;
+			await this.settleDeleteIntent(p);
 		}
 		// 4. 改名校验（A3 第 6 步）
 		const keptRenames: { from: string; to: string }[] = [];
@@ -1094,6 +1128,52 @@ export default class CloudMergeSync extends Plugin {
 		this.lastLocalScanAt = Date.now();
 		await this.persist();
 		await this.persistQueue();
+	}
+
+	/** 启动对账第 3 步：处理一条待删意图。文件夹和文件分开，避免把空壳当成用户重建。 */
+	private async settleDeleteIntent(p: string): Promise<void> {
+		const af: any = this.app.vault.getAbstractFileByPath(p);
+		if (!af) return;
+		const isFolder =
+			af instanceof TFolder ||
+			(!(af instanceof TFile) && (Array.isArray(af.children) || !!this.folders[p]));
+		if (isFolder) {
+			// 文件夹删除意图：只有真空壳要主动删掉，不能因为“目录还存在”就取消删除。
+			// 里面有内容说明用户重新放了东西，才按重建处理。
+			let counts: { files: number; folders: number };
+			try {
+				counts = await this.listDirCounts(p);
+			} catch {
+				return; // 读不到就保留意图，下一轮再试
+			}
+			if (counts.files === 0 && counts.folders === 0) {
+				try {
+					this.beginRemoteWrite(p);
+					this.beginRemoteDelete(p);
+					await (this.app.vault.adapter as any).rmdir(p, false);
+				} catch (e) {
+					console.warn("云同步：启动清理空目录失败，保留删除意图", p, e);
+				}
+				return; // 空壳已删或删失败，两种情况都保留删除意图
+			}
+			this.dirtyDeleted.delete(p);
+			this.stats.kept++;
+			return;
+		}
+		this.dirtyDeleted.delete(p);
+		if (af instanceof TFile) {
+			const rec = this.files[p];
+			let same = false;
+			if (rec) {
+				try {
+					same = await this.localMatchesRecord(af, p, rec);
+				} catch {
+					same = false;
+				}
+			}
+			if (!same) this.dirty.add(p);
+		}
+		this.stats.kept++;
 	}
 
 	/* -------------------------- 定时器 -------------------------- */
@@ -1663,7 +1743,7 @@ export default class CloudMergeSync extends Plugin {
 		this.deferred.clear();
 		this.skippedEntries = [];
 		this.pullFailed.clear();
-		this.dirDeletes.clear();
+		this.remoteDeletedDirs.clear();
 		this.failedPaths.clear();
 		this.folderDirty.clear();
 		this.pendingInferredDeletes.clear();
@@ -2732,6 +2812,7 @@ export default class CloudMergeSync extends Plugin {
 		}
 		if (same) {
 			this.beginRemoteWrite(f.path);
+			this.beginRemoteDelete(f.path);
 			try {
 				await this.app.vault.trash(f, true);
 				this.stats.del++;
@@ -3042,16 +3123,64 @@ export default class CloudMergeSync extends Plugin {
 	private async pushFolders(incremental: boolean, dirs: Set<string>): Promise<void> {
 		if (incremental) return; // 增量轮不做全量目录扫描，留给定时/手动轮
 		const token = this.runToken;
-		for (const p of dirs) {
+		const candidates = Array.from(dirs).filter((p) => !this.folders[p] && !this.isExcluded(p));
+		if (!candidates.length) return;
+		// 上传前先问服务端：本地目录在服务端可能已经是“删除墓碑”。
+		// 旧逻辑直接 POST /v1/folder，会把 iPad 刚删掉的目录重新建回来（问题 A/B）。
+		let byPath = new Map<string, RemotePathInfo>();
+		try {
+			const infos = await this.queryRemotePaths(candidates);
+			byPath = new Map(infos.map((i) => [i.path, i]));
+		} catch (e) {
+			// 查不到状态就不猜：本轮跳过目录上传，下一轮再试，宁可慢也不复活墓碑。
+			console.warn("[cloud-merge-sync] 目录上传前查询路径状态失败，跳过本轮目录创建:", e);
+			return;
+		}
+		for (const p of candidates) {
 			if (token !== this.runToken) throw new Error(SUPERSEDED);
 			if (this.folders[p]) continue;
+			const info = byPath.get(p);
+			const explicit = this.folderDirty.has(p);
+			if (info?.kind === "live" && info.dir) {
+				// 服务端已经是存活目录：记上，不必再 POST。
+				this.folders[p] = true;
+				this.folderDirty.delete(p);
+				this.remoteDeletedDirs.delete(p);
+				continue;
+			}
+			if (info?.kind === "deleted" && info.dir && !explicit && !info.hasLiveChildren) {
+				// 服务端刚删掉的目录，本地只是旧空壳：跳过并排队清理，绝不推活。
+				this.remoteDeletedDirs.add(p);
+				this.scheduleQueuePersist();
+				console.warn("[cloud-merge-sync] 服务端已删除该目录，跳过本地空壳上传:", p);
+				continue;
+			}
+			if (info?.kind === "deleted" && !info.dir && !explicit) {
+				// 已删除的文件路径，不能当目录恢复；留给用户明确新建目录。
+				console.warn("[cloud-merge-sync] 服务端同路径是已删除文件，跳过目录创建:", p);
+				continue;
+			}
+			if (!info) {
+				console.warn("[cloud-merge-sync] 路径状态缺少条目，跳过目录创建:", p);
+				continue;
+			}
 			try {
-				await this.post("/v1/folder", {
+				const res = await this.post("/v1/folder", {
 					vault: this.settings.vaultId,
 					path: p,
 					device: this.settings.deviceName,
+					explicit,
 				});
+				if (res?.status === "deleted-remotely") {
+					// 旧服务端不认识 explicit，或新服务端判定为空壳墓碑：按删除处理。
+					this.remoteDeletedDirs.add(p);
+					this.folderDirty.delete(p);
+					this.scheduleQueuePersist();
+					continue;
+				}
 				this.folders[p] = true;
+				this.folderDirty.delete(p);
+				this.remoteDeletedDirs.delete(p);
 				this.stats.dirs++;
 			} catch (e) {
 				if (this.isFatal(e)) throw e;
@@ -3107,6 +3236,7 @@ export default class CloudMergeSync extends Plugin {
 				);
 				delete this.folders[p];
 				this.dirtyDeleted.delete(p);
+				this.remoteDeletedDirs.delete(p);
 				for (const k of Array.from(this.deferred.keys())) {
 					if (k === p || k.startsWith(p + "/")) this.deferred.delete(k);
 				}
@@ -3377,13 +3507,20 @@ export default class CloudMergeSync extends Plugin {
 				continue;
 			}
 			try {
-				await this.post("/v1/folder", {
+				const res = await this.post("/v1/folder", {
 					vault: this.settings.vaultId,
 					path: p,
 					device: this.settings.deviceName,
+					explicit: true,
 				});
+				if (res?.status === "deleted-remotely") {
+					// 用户明确建的目录，不能被当成空壳清掉；留队列下一轮再试。
+					console.warn("[cloud-merge-sync] 服务端仍判目录为已删除，保留新建意图:", p);
+					continue;
+				}
 				this.folders[p] = true;
 				this.folderDirty.delete(p);
+				this.remoteDeletedDirs.delete(p);
 				this.stats.dirs++;
 			} catch (e) {
 				if (this.isFatal(e)) throw e;
@@ -3895,6 +4032,7 @@ export default class CloudMergeSync extends Plugin {
 					// 显式删的目录被 pull 只复活了空壳：先清掉本地空壳，再交给服务端删
 					try {
 						this.beginRemoteWrite(p);
+						this.beginRemoteDelete(p);
 						await (this.app.vault.adapter as any).rmdir(p, false);
 					} catch {
 						/* 删不掉就让下一轮再试 */
@@ -4168,30 +4306,73 @@ export default class CloudMergeSync extends Plugin {
 		if (fatal) throw fatal;
 	}
 
-	private dirDeletes = new Set<string>();
+	/** 服务端已删、本地还没清掉的目录；持久化在 sync-queue.json，重启后继续清 */
+	private remoteDeletedDirs = new Set<string>();
 
+	private async listDirCounts(p: string): Promise<{ files: number; folders: number }> {
+		const adapter: any = this.app.vault.adapter;
+		if (typeof adapter?.list === "function") {
+			const r = await adapter.list(p);
+			// 真实 Obsidian 返回 {files, folders}；测试桩可能返回 null，退回索引树。
+			if (r && Array.isArray(r.files) && Array.isArray(r.folders)) {
+				return { files: r.files.length, folders: r.folders.length };
+			}
+		}
+		const af: any = this.app.vault.getAbstractFileByPath(p);
+		const kids: any[] = Array.isArray(af?.children) ? af.children : [];
+		let files = 0;
+		let folders = 0;
+		for (const c of kids) {
+			if (c instanceof TFolder || Array.isArray(c?.children)) folders++;
+			else files++;
+		}
+		return { files, folders };
+	}
+
+	/**
+	 * 清理服务端已删的本地目录。必须子项先于父项：
+	 * - 目录里还有任何文件/子目录（含隐藏文件）：保留记录，下一轮再试，绝不丢记录；
+	 * - 真空目录才 rmdir；失败也保留记录。
+	 * 记录持久化在 sync-queue.json，重启不会像旧版那样只靠内存。
+	 */
 	private async cleanupDeletedDirs(): Promise<void> {
-		for (const p of Array.from(this.dirDeletes)) {
+		const token = this.runToken;
+		const list = Array.from(this.remoteDeletedDirs).sort((a, b) => pathDepth(b) - pathDepth(a));
+		let changed = false;
+		for (const p of list) {
+			if (token !== this.runToken) throw new Error(SUPERSEDED);
+			if (!this.remoteDeletedDirs.has(p)) continue;
 			const af: any = this.app.vault.getAbstractFileByPath(p);
 			if (!af || (!(af instanceof TFolder) && !Array.isArray(af.children))) {
-				this.dirDeletes.delete(p);
+				// 已经是文件或已不存在：目录删除意图完成
+				this.remoteDeletedDirs.delete(p);
+				changed = true;
 				continue;
 			}
-			// 只删空目录，里面有文件就留给文件的删除逻辑
-			if (af.children && af.children.length > 0) {
-				this.dirDeletes.delete(p);
+			let counts: { files: number; folders: number };
+			try {
+				counts = await this.listDirCounts(p);
+			} catch (e) {
+				console.warn("云同步：读取待删目录内容失败，保留记录下轮重试", p, e);
+				continue;
+			}
+			if (counts.files > 0 || counts.folders > 0) {
+				// 里面有用户/其它设备的内容，留给文件删除逻辑；记录必须保留，
+				// 否则下一次全量同步会把空壳当新目录重新推上服务端（问题 A）。
 				continue;
 			}
 			try {
 				this.beginRemoteWrite(p);
+				this.beginRemoteDelete(p);
 				await (this.app.vault.adapter as any).rmdir(p, false);
-				this.dirDeletes.delete(p);
+				this.remoteDeletedDirs.delete(p);
+				changed = true;
 				this.stats.del++;
 			} catch (e) {
-				// 删不掉就留着，下一轮再试，别把队列清了导致永远残留
-				console.warn("云同步：删除空目录失败", p, e);
+				console.warn("云同步：删除空目录失败，保留记录下轮重试", p, e);
 			}
 		}
+		if (changed) this.scheduleQueuePersist();
 	}
 
 	/** 是否是服务端生成的冲突副本；这类文件只做本地保留，绝不当作新笔记上传 */
@@ -4389,6 +4570,7 @@ export default class CloudMergeSync extends Plugin {
 			const existing = await this.findExistingLocalBackup(path, af);
 			const backup = existing || (await this.backupLocalFile(path, af));
 			this.beginRemoteWrite(path);
+			this.beginRemoteDelete(path);
 			await this.app.vault.trash(af, true);
 			this.stats.del++;
 			return backup;
@@ -4414,11 +4596,13 @@ export default class CloudMergeSync extends Plugin {
 					(c) => c.path !== e.path && !c.path.startsWith(prefix) &&
 						c.conflictPath !== e.path && !(c.conflictPath ?? "").startsWith(prefix)
 				);
-				this.dirDeletes.add(e.path);
+				this.remoteDeletedDirs.add(e.path);
+				this.scheduleQueuePersist();
 				delete this.folders[e.path];
 				return "applied";
 			}
 			await this.ensureFolderPath(e.path);
+			this.remoteDeletedDirs.delete(e.path);
 			this.folders[e.path] = true;
 			this.stats.dirs++;
 			return "applied";
@@ -4485,6 +4669,7 @@ export default class CloudMergeSync extends Plugin {
 			if (af instanceof TFile) {
 				// 同路径变成目录时千万别递归 trash，会把目录里的笔记一起埋掉
 				this.beginRemoteWrite(e.path);
+				this.beginRemoteDelete(e.path);
 				try {
 					await this.app.vault.trash(af, true);
 					this.stats.del++;
@@ -4693,6 +4878,7 @@ export default class CloudMergeSync extends Plugin {
 		this.dirty = new Set(Array.isArray(q.dirty) ? q.dirty : []);
 		this.folderDirty = new Set(Array.isArray(q.folderDirty) ? q.folderDirty : []);
 		this.pendingInferredDeletes = new Set(Array.isArray(q.pendingInferredDeletes) ? q.pendingInferredDeletes : []);
+		this.remoteDeletedDirs = new Set(Array.isArray(q.remoteDeletedDirs) ? q.remoteDeletedDirs.map(String) : []);
 		this.heldLocal = new Set(Array.isArray(q.heldLocal) ? q.heldLocal : []);
 		this.baselineOrphansPending = !!q.baselineOrphansPending;
 		this.pendingFullReconcile = !!q.pendingFullReconcile;
@@ -4721,6 +4907,7 @@ export default class CloudMergeSync extends Plugin {
 			dirty: Array.from(this.dirty),
 			folderDirty: Array.from(this.folderDirty),
 			pendingInferredDeletes: Array.from(this.pendingInferredDeletes),
+			remoteDeletedDirs: Array.from(this.remoteDeletedDirs),
 			heldLocal: Array.from(this.heldLocal),
 			baselineOrphansPending: this.baselineOrphansPending,
 			pendingFullReconcile: this.pendingFullReconcile,
@@ -4911,14 +5098,15 @@ export default class CloudMergeSync extends Plugin {
 	}
 
 	async restoreFolder(path: string): Promise<void> {
-		await this.post("/v1/restore", {
+		const res = await this.post("/v1/restore", {
 			vault: this.settings.vaultId,
 			path,
 			device: this.settings.deviceName,
 			dir: true,
 		});
 		await this.persist();
-		new Notice("已恢复整目录，正在拉取到本地…");
+		const n = Number(res?.count ?? 0);
+		new Notice(n > 1 ? `已恢复整目录（含 ${n - 1} 个子项），正在拉取到本地…` : "已恢复整目录，正在拉取到本地…");
 		// 目录恢复同样走增量：服务端 rev 已前进，since 游标会把目录和子项拉下来（D9）
 		await this.sync(false, true, true, "restore");
 	}
@@ -4978,6 +5166,7 @@ export default class CloudMergeSync extends Plugin {
 		if (af instanceof TFile) {
 			try {
 				this.beginRemoteWrite(copyPath);
+				this.beginRemoteDelete(copyPath);
 				await this.app.vault.trash(af, true);
 				this.stats.del++;
 				localRemoved = true;
@@ -5091,6 +5280,7 @@ export default class CloudMergeSync extends Plugin {
 			}
 			try {
 				this.beginRemoteWrite(f.path);
+				this.beginRemoteDelete(f.path);
 				await this.app.vault.trash(f, true);
 			} catch {
 				// 本地删不掉：服务端已删，保留 files 记录等下一轮墓碑重试，不能谎报清理成功
@@ -6457,7 +6647,7 @@ class DeletedModal extends Modal {
 			el.createEl("p", { text: "服务端没有还在保留期内的删除记录。" });
 			return;
 		}
-		el.createEl("p", { text: "恢复会把服务端上的旧版本重新设为当前版本，然后同步到各设备；目录会连同里面的文件一起恢复。" });
+		el.createEl("p", { text: "恢复会把服务端上的旧版本重新设为当前版本，然后同步到各设备；目录会连同里面的文件一起恢复，包括更早单独删除、但仍在保留期内的子项。" });
 
 		const box = el.createDiv();
 		files.forEach((e) => {
@@ -6468,7 +6658,11 @@ class DeletedModal extends Modal {
 			row.style.padding = "6px 0";
 			row.style.borderBottom = "1px solid var(--background-modifier-border)";
 
-			const name = row.createEl("span", { text: e.path + (e.dir ? "（目录）" : "") });
+			const restoreCount = Number(e.restore_count ?? 0);
+			const label = e.dir
+				? `${e.path}（目录${restoreCount > 0 ? `，将恢复 ${restoreCount} 个子项` : ""}）`
+				: e.path;
+			const name = row.createEl("span", { text: label });
 			name.style.flex = "1";
 			name.style.fontSize = "13px";
 			const meta = row.createEl("span", {

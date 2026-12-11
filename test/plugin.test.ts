@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import CloudMergeSync, { BaselineOrphanModal } from "../src/main";
-import { TFile, notices } from "obsidian";
+import { TFile, TFolder, notices } from "obsidian";
 import { mergeInferredDeletes, PATH_STATUS_BATCH, PATH_STATUS_ENDPOINT } from "../src/sync-logic";
 
 function officialPathStatus(order: string[], extra: Record<string, Record<string, unknown>> = {}) {
@@ -1196,5 +1196,161 @@ describe("0.11.6 compact mobile explorer progress", () => {
 			if (orig === undefined) delete g.document;
 			else g.document = orig;
 		}
+	});
+});
+
+describe("remote dir deletion (A/B/F)", () => {
+	function folder(path: string, children: any[] = []): TFolder {
+		const f = new TFolder();
+		f.path = path;
+		f.children = children;
+		return f;
+	}
+
+	it("cleanup keeps the record when a directory still has children", async () => {
+		const p = plugin();
+		const f = folder("proj", [new TFile()]);
+		(p as any).app.vault.getAbstractFileByPath = (x: string) => (x === "proj" ? f : null);
+		(p as any).app.vault.adapter.list = async () => ({ files: ["proj/a.md"], folders: [] });
+		(p as any).remoteDeletedDirs = new Set(["proj"]);
+
+		await (p as any).cleanupDeletedDirs();
+		assert.ok((p as any).remoteDeletedDirs.has("proj"), "non-empty dir record must survive");
+	});
+
+	it("cleanup removes a truly empty dir and clears its record", async () => {
+		const p = plugin();
+		const f = folder("proj", []);
+		(p as any).app.vault.getAbstractFileByPath = (x: string) => (x === "proj" ? f : null);
+		(p as any).app.vault.adapter.list = async () => ({ files: [], folders: [] });
+		let removed: string[] = [];
+		(p as any).app.vault.adapter.rmdir = async (x: string) => {
+			removed.push(x);
+		};
+		(p as any).remoteDeletedDirs = new Set(["proj"]);
+
+		await (p as any).cleanupDeletedDirs();
+		assert.deepEqual(removed, ["proj"]);
+		assert.equal((p as any).remoteDeletedDirs.size, 0);
+	});
+
+	it("cleanup removes child before parent", async () => {
+		const p = plugin();
+		const child = folder("a/b", []);
+		const parent = folder("a", [child]);
+		(p as any).app.vault.getAbstractFileByPath = (x: string) =>
+			x === "a" ? parent : x === "a/b" ? child : null;
+		(p as any).app.vault.adapter.list = async () => ({ files: [], folders: [] });
+		const removed: string[] = [];
+		(p as any).app.vault.adapter.rmdir = async (x: string) => {
+			removed.push(x);
+		};
+		(p as any).remoteDeletedDirs = new Set(["a", "a/b"]);
+
+		await (p as any).cleanupDeletedDirs();
+		assert.deepEqual(removed, ["a/b", "a"]);
+	});
+
+	it("persists remoteDeletedDirs across queue reload", async () => {
+		const { p } = livePlugin();
+		(p as any).remoteDeletedDirs = new Set(["旧目录", "旧目录/子目录"]);
+		await (p as any).persistQueue();
+
+		const p2 = new CloudMergeSync((p as any).app, { id: "obsidian-cloud-merge-sync", version: "0.11.8" });
+		p2.settings = { ...p.settings };
+		(p2 as any).scheduleQueuePersist = () => {};
+		await (p2 as any).loadQueue();
+		assert.deepEqual(Array.from((p2 as any).remoteDeletedDirs).sort(), ["旧目录", "旧目录/子目录"].sort());
+	});
+
+	it("full push skips a server-deleted dir instead of recreating it", async () => {
+		const p = plugin();
+		(p as any).queryRemotePaths = async () => [{ path: "old", kind: "deleted", dir: true }];
+		let posts: any[] = [];
+		(p as any).post = async (u: string, b: any) => {
+			posts.push({ u, b });
+			return { status: "created" };
+		};
+		await (p as any).pushFolders(false, new Set(["old"]));
+		assert.equal(posts.length, 0, "must not POST /v1/folder for a tombstoned dir");
+		assert.ok((p as any).remoteDeletedDirs.has("old"));
+	});
+
+	it("full push restores a server-deleted dir only when explicitly created by user", async () => {
+		const p = plugin();
+		(p as any).queryRemotePaths = async () => [{ path: "old", kind: "deleted", dir: true }];
+		(p as any).folderDirty = new Set(["old"]);
+		let body: any = null;
+		(p as any).post = async (_u: string, b: any) => {
+			body = b;
+			return { status: "restored" };
+		};
+		await (p as any).pushFolders(false, new Set(["old"]));
+		assert.equal(body?.explicit, true);
+		assert.equal((p as any).folders["old"], true);
+		assert.ok(!(p as any).remoteDeletedDirs.has("old"));
+	});
+
+	it("full push adopts a live server dir without POSTing", async () => {
+		const p = plugin();
+		(p as any).queryRemotePaths = async () => [{ path: "live", kind: "live", dir: true }];
+		let posts = 0;
+		(p as any).post = async () => {
+			posts++;
+			return { status: "kept" };
+		};
+		await (p as any).pushFolders(false, new Set(["live"]));
+		assert.equal(posts, 0);
+		assert.equal((p as any).folders["live"], true);
+	});
+
+	it("startup delete intent deletes an empty folder but keeps the intent", async () => {
+		const p = plugin();
+		const f = folder("proj", []);
+		(p as any).app.vault.getAbstractFileByPath = (x: string) => (x === "proj" ? f : null);
+		(p as any).app.vault.adapter.list = async () => ({ files: [], folders: [] });
+		let removed = 0;
+		(p as any).app.vault.adapter.rmdir = async () => {
+			removed++;
+		};
+		(p as any).folders["proj"] = true;
+		(p as any).dirtyDeleted = new Set(["proj"]);
+
+		await (p as any).settleDeleteIntent("proj");
+		assert.equal(removed, 1);
+		assert.ok((p as any).dirtyDeleted.has("proj"), "intent must survive so the server delete still goes out");
+	});
+
+	it("startup delete intent is cancelled when the folder has user content", async () => {
+		const p = plugin();
+		const f = folder("proj", [new TFile()]);
+		(p as any).app.vault.getAbstractFileByPath = (x: string) => (x === "proj" ? f : null);
+		(p as any).app.vault.adapter.list = async () => ({ files: ["proj/new.md"], folders: [] });
+		let removed = 0;
+		(p as any).app.vault.adapter.rmdir = async () => {
+			removed++;
+		};
+		(p as any).folders["proj"] = true;
+		(p as any).dirtyDeleted = new Set(["proj"]);
+
+		await (p as any).settleDeleteIntent("proj");
+		assert.equal(removed, 0);
+		assert.ok(!(p as any).dirtyDeleted.has("proj"));
+	});
+});
+
+describe("self delete suppression (I)", () => {
+	it("does not swallow a user delete just because the plugin recently wrote the same path", () => {
+		const p = plugin();
+		(p as any).beginRemoteWrite("a.md");
+		(p as any).noteDeleted("a.md");
+		assert.ok((p as any).dirtyDeleted.has("a.md"), "user delete must still be recorded");
+	});
+
+	it("suppresses delete events caused by the plugin's own trash/rmdir", () => {
+		const p = plugin();
+		(p as any).beginRemoteDelete("dir");
+		(p as any).noteDeleted("dir/child.md");
+		assert.equal((p as any).dirtyDeleted.size, 0);
 	});
 });
