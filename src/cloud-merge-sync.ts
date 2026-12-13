@@ -86,6 +86,7 @@ BulkDeleteConfirmModal,
 	SyncSettingTab,
 	UpdateReadyModal,
 } from "./ui";
+import * as schedule from "./plugin/schedule";
 import * as pull from "./plugin/pull";
 import * as push from "./plugin/push";
 import * as conflict from "./plugin/conflict";
@@ -748,23 +749,11 @@ export default class CloudMergeSync extends Plugin {
 	pathStatusMissing = false;
 
 	restartTimer() {
-		this.stopTimer();
-		if (this.settings.paused) return;
-		const mins = this.watchDegraded ? 5 : Number(this.settings.autoSyncMinutes);
-		if (!mins || mins <= 0) return;
-		this.timer = globalThis.setInterval(() => {
-			// 心跳只跑增量（A8）：拉 since=lastRev + 推队列，不做全量扫描。
-			// 每日全量到期由 sync 入口的“每日到期”检查分派（D1）。legacy 模式保留旧全量行为。
-			if (!this.syncing) void this.sync(false, this.settings.schedulerMode !== "legacy", true, "timer");
-		}, mins * 60 * 1000);
-		this.registerInterval(this.timer);
+		return schedule.restartTimer(this);
 	}
 
 	stopTimer() {
-		if (this.timer !== null) {
-			globalThis.clearInterval(this.timer);
-			this.timer = null;
-		}
+		return schedule.stopTimer(this);
 	}
 
 	/**
@@ -772,96 +761,20 @@ export default class CloudMergeSync extends Plugin {
 	 * 比 WebSocket 简单，requestUrl 和手机端都能用；失败就退回定时同步。
 	 */
 	startWatch(): void {
-		this.stopWatch();
-		if (!this.settings.realtime || !this.settings.serverUrl || this.settings.paused) return;
-		// 只读闸门期间不挂 watch：since 停在高位会让服务端每次立即返回 changed，忙循环（D2）
-		if (this.readOnlyGate) return;
-		this.watchStopped = false;
-		const gen = ++this.watchGen;
-		void this.watchLoop(gen);
+		return schedule.startWatch(this);
 	}
 
 	stopWatch(): void {
-		this.watchStopped = true;
-		this.watchGen++;
-		if (this.watchTimer !== null) {
-			globalThis.clearTimeout(this.watchTimer);
-			this.watchTimer = null;
-		}
+		return schedule.stopWatch(this);
 	}
 
 	/** watch 失败计数；连续 3 次失败降级为 5 分钟轮询，返回 false 表示应退出循环 */
 	watchBackoff(): boolean {
-		this.watchFailures++;
-		if (this.watchFailures >= 3) {
-			this.watchDegraded = true;
-			this.stopWatch();
-			this.restartTimer();
-			this.setStatus("云同步 · 实时降级，每 5 分钟检查");
-			new Notice("实时同步连续失败，已降级为每 5 分钟检查；恢复后自动回到实时", 8000);
-			return false;
-		}
-		return true;
+		return schedule.watchBackoff(this);
 	}
 
 	async watchLoop(gen: number): Promise<void> {
-		const alive = () => !this.watchStopped && gen === this.watchGen;
-		while (alive()) {
-			let changed = false;
-			try {
-				const res = await this.req(
-					{
-						url: this.url(
-							`/v1/watch?vault=${encodeURIComponent(this.settings.vaultId)}` +
-								`&since=${this.settings.lastRev}&timeout=25`
-						),
-						method: "GET",
-						headers: this.headers(),
-						throw: false,
-					},
-					35000
-				);
-				if (!alive()) return;
-				if (res.status === 200) {
-					this.watchFailures = 0;
-					const rev = Number(res.json?.rev);
-					if (rev > 0) this.lastKnownServerRev = rev;
-				}
-				if (res.status === 200 && res.json?.changed) {
-					changed = true;
-					if (this.syncing) this.enqueueSync(false, true, "watch");
-					// watch 只拉增量＋有 dirty 才推，quiet 不弹成功通知（D9/I12）
-					else await this.sync(false, true, true, "watch");
-				} else if (res.status === 401 || res.status === 403) {
-					// 令牌被吊销/填错：长轮询没有意义，停掉并明确告诉用户，不要静默失效
-					this.stopWatch();
-					this.setStatus("云同步 · 令牌失效");
-					new Notice("同步令牌已失效（401/403），实时同步已停止；请到插件设置更新令牌", 12000);
-					return;
-				} else if (isSoftWatchHttpStatus(res.status)) {
-					// nginx 499 / 408：iOS 进后台或代理掐断长轮询，不是服务端故障
-					await sleep(1200);
-					continue;
-				} else if (res.status >= 400) {
-					if (!this.watchBackoff()) return;
-					await sleep(10000);
-					continue;
-				}
-			} catch (e) {
-				// 网络断开/服务端重启：等 10 秒再挂，不要刷屏；连续失败降级为定时轮询
-				if (!alive()) return;
-				if (isSoftWatchError(String((e as any)?.message ?? e))) {
-					await sleep(1200);
-					continue;
-				}
-				if (!this.watchBackoff()) return;
-				await sleep(10000);
-				continue;
-			}
-			if (!alive()) return;
-			// 变化处理完/超时返回后稍等一下；失败时退到 15 秒，避免 lastRev 没动时打成忙循环
-			await sleep(changed ? (this.failCount > 0 ? 15000 : 3000) : 1200);
-		}
+		return schedule.watchLoop(this, gen);
 	}
 
 	/* --------------------------- 请求 --------------------------- */
@@ -1077,14 +990,7 @@ export default class CloudMergeSync extends Plugin {
 
 	/** 取消当前轮：推进 runToken，让所有循环在下一个检查点退出 */
 	cancelSync(): void {
-		if (!this.syncing) return;
-		this.cancelRequested = true;
-		this.cancelToken = this.currentToken;
-		this.runToken++;
-		this.resetQueuedSync();
-		this.progressNotice = null;
-		this.progressTextEl = null;
-		this.setStatus("云同步 · 正在取消…");
+		return schedule.cancelSync(this);
 	}
 
 	refreshConflictBadge(): void {
@@ -1103,7 +1009,7 @@ export default class CloudMergeSync extends Plugin {
 	}
 
 	connectionKey(): string {
-		return `${String(this.settings.serverUrl || "").replace(/\/+$/, "")}\n${this.settings.vaultId}`;
+		return schedule.connectionKey(this);
 	}
 
 	/**
@@ -1112,391 +1018,43 @@ export default class CloudMergeSync extends Plugin {
 	 * 只在 sync 开头做一次，避免设置页每敲一个字符就清一次索引。
 	 */
 	async ensureConnectionState(): Promise<void> {
-		const key = this.connectionKey();
-		if (!this.settings.connKey) {
-			this.settings.connKey = key;
-			// 从没有 connKey 的旧版升级上来：先做一次安全对账，
-			// 避免升级后、首次同步前换了服务器/仓库却仍沿用旧 lastRev。
-			if (this.settings.lastRev > 0) {
-				this.settings.lastRev = 0;
-				this.settings.lastFullRescan = 0;
-				this.fullRescan = true;
-				this.pendingFullReconcile = true;
-				await this.persist();
-				new Notice("首次启用连接校验，已重置同步游标并全量对账一次", 8000);
-			}
-			return;
-		}
-		if (this.settings.connKey === key) return;
-		this.settings.connKey = key;
-		this.files = {};
-		this.folders = {};
-		this.conflicts = [];
-		this.dirty.clear();
-		this.dirtyDeleted.clear();
-		this.renames = [];
-		this.deferred.clear();
-		this.skippedEntries = [];
-		this.pullFailed.clear();
-		this.remoteDeletedDirs.clear();
-		this.failedPaths.clear();
-		this.folderDirty.clear();
-		this.pendingInferredDeletes.clear();
-		this.heldLocal.clear();
-		this.baselineOrphansPending = false;
-		this.lastFullManifestLive.clear();
-		this.readOnlyGate = "";
-		this.vaultEpoch = "";
-		this.pendingEpoch = "";
-		this.settings.lastRev = 0;
-		this.settings.lastFullRescan = 0;
-		this.fullRescan = true;
-		this.pendingFullReconcile = true;
-		await this.persist();
-		await this.persistQueue();
-		this.refreshConflictBadge();
-		new Notice("服务器或仓库已变更，已重置同步索引；本轮会全量拉取", 8000);
+		return schedule.ensureConnectionState(this);
 	}
 
 	/** 只读闸门（D2）：回滚/换库/墓碑过期时停同步，等用户确认；状态持久化，重启不丢 */
 	async setReadOnlyGate(reason: string, serverEpoch = ""): Promise<void> {
-		if (this.readOnlyGate === reason) return;
-		this.readOnlyGate = reason;
-		this.pendingEpoch = serverEpoch;
-		this.pendingFullReconcile = true;
-		this.stopWatch();
-		await this.persist();
-		await this.persistQueue();
-		this.setStatus("云同步 · 需确认");
-		const why =
-			reason === "epoch"
-				? "服务器仓库被重建（换库）"
-				: reason === "rollback"
-				? "服务器版本回退"
-				: "离线过久，部分删除记录已过期";
-		new Notice(
-			`同步保护：${why}。确认前不会推送或删除。请运行命令「确认并重建同步基线」或在设置里点按钮恢复。`,
-			15000
-		);
+		return schedule.setReadOnlyGate(this, reason, serverEpoch);
 	}
 
 	/** 用户确认后重建基线：采纳新 epoch、游标归零、跑一次全量（保留 files 索引，同 hash 不重下） */
 	async confirmRebuildBaseline(): Promise<void> {
-		if (!this.readOnlyGate) {
-			new Notice("当前没有待确认的同步保护");
-			return;
-		}
-		if (this.pendingEpoch) this.vaultEpoch = this.pendingEpoch;
-		this.readOnlyGate = "";
-		this.pendingEpoch = "";
-		this.settings.lastRev = 0;
-		this.pendingFullReconcile = true;
-		this.baselineOrphansPending = true;
-		this.lastFullManifestLive.clear();
-		this.deferred.clear();
-		this.pullFailed.clear();
-		await this.persist();
-		await this.persistQueue();
-		this.startWatch();
-		void this.sync(true, false, false, "manual");
+		return schedule.confirmRebuildBaseline(this);
 	}
 
 	/** 同步中再来一轮：记下 quiet/trigger，补跑时沿用（D9） */
 	enqueueSync(manual: boolean, quiet: boolean, trigger: string): void {
-		const next = queueSyncRequest(this.queuedSyncSnapshot(), { manual, quiet, trigger });
-		this.pendingSync = next.pending;
-		this.pendingManual = next.manual;
-		this.pendingQuiet = next.quiet;
-		this.pendingTrigger = next.trigger;
+		return schedule.enqueueSync(this, manual, quiet, trigger);
 	}
 
 	queuedSyncSnapshot(): QueuedSync {
-		return {
-			pending: this.pendingSync,
-			manual: this.pendingManual,
-			quiet: this.pendingQuiet,
-			trigger: this.pendingTrigger,
-		};
+		return schedule.queuedSyncSnapshot(this);
 	}
 
 	resetQueuedSync(): void {
-		this.pendingSync = EMPTY_QUEUED_SYNC.pending;
-		this.pendingManual = EMPTY_QUEUED_SYNC.manual;
-		this.pendingQuiet = EMPTY_QUEUED_SYNC.quiet;
-		this.pendingTrigger = EMPTY_QUEUED_SYNC.trigger;
+		return schedule.resetQueuedSync(this);
 	}
 
 	scheduleQueuedRerun(): void {
-		const args = queuedRerunArgs(this.queuedSyncSnapshot());
-		this.resetQueuedSync();
-		if (this.pendingSyncTimer !== null) globalThis.clearTimeout(this.pendingSyncTimer);
-		this.pendingSyncTimer = globalThis.setTimeout(() => {
-			this.pendingSyncTimer = null;
-			void this.sync(args.manual, args.incremental, args.quiet, args.trigger);
-		}, 1500);
+		return schedule.scheduleQueuedRerun(this);
 	}
 
 	/** 设置页用：当前闸门原因 */
 	gateReason(): string {
-		return this.readOnlyGate;
+		return schedule.gateReason(this);
 	}
 
 	async sync(manual: boolean, incremental = false, quiet = false, trigger = ""): Promise<void> {
-		// 只读闸门：用户确认前不同步（D2）；watch 已停，这里兜住定时器/编辑等入口
-		if (this.readOnlyGate) {
-			this.setStatus("云同步 · 需确认");
-			if (manual) new Notice("同步保护中：请先运行「确认并重建同步基线」", 8000);
-			return;
-		}
-		if (this.settings.paused && !manual) return;
-		if (this.syncing) {
-			this.enqueueSync(manual, quiet, trigger || (manual ? "manual" : ""));
-			if (manual) new Notice("正在同步中，完成后再跑一轮");
-			return;
-		}
-		if (!this.settings.serverUrl) {
-			if (manual) new Notice("先到插件设置里填服务器地址");
-			return;
-		}
-		this.cancelRequested = false;
-		// 服务器/仓库换了：先清游标和索引，再走首轮全量拉取
-		await this.ensureConnectionState();
-		// ensureConnectionState 里可能有 await：两个“立即同步”同时进来时，后到的排队
-		if (this.syncing) {
-			this.enqueueSync(manual, quiet, trigger || (manual ? "manual" : ""));
-			if (manual) new Notice("正在同步中，完成后再跑一轮");
-			return;
-		}
-		// 取消恰好发生在 ensure 期间：别再启动这一轮
-		if (this.cancelRequested) {
-			this.cancelRequested = false;
-			if (manual) new Notice("已取消本轮同步", 4000);
-			return;
-		}
-		// 每日全量到期检查（D1）：只在启动/前台/心跳/网络恢复这类触发器上检查，
-		// watch/编辑触发不得升级为全量（I1）。到期以“每日到期”名义分派 FULL。
-		const legacy = this.settings.schedulerMode === "legacy";
-		if (
-			!legacy &&
-			!this.fullRescan &&
-			!this.pendingFullReconcile &&
-			this.settings.lastRev > 0 &&
-			!isLightSyncTrigger(trigger)
-		) {
-			const hours = Number(this.settings.fullReconcileHours ?? 24) || 24;
-			const last = this.lastFullReconcile || Number(this.settings.lastFullRescan ?? 0);
-			// 时钟回拨保护：now < last 视为到期一次，执行后钳制（8.10）
-			if (Date.now() - last > hours * 3600 * 1000 || Date.now() < last) {
-				this.pendingFullReconcile = true;
-				void this.persistQueue();
-			}
-		}
-		// legacy 回滚模式：保留旧的 7 天全量重扫
-		if (
-			legacy &&
-			!this.fullRescan &&
-			this.settings.lastRev > 0 &&
-			Date.now() - Number(this.settings.lastFullRescan ?? 0) > 7 * 24 * 3600 * 1000
-		) {
-			this.fullRescan = true;
-		}
-		// FULL 只能由手动全量、每日到期（pending）、版本/连接变化（fullRescan）、首次同步触发；
-		// watch/编辑即使有 pending/fullRescan 也只跑增量，pending 留给下一个合法触发器。
-		// 全量刚失败或服务端只超前一小段时，先增量把游标推上去（否则 iOS 会卡在 since=0）。
-		const fullDecision = shouldRunFull({
-			manual,
-			trigger,
-			lastRev: this.settings.lastRev,
-			fullRescan: this.fullRescan,
-			pendingFullReconcile: this.pendingFullReconcile,
-			legacy,
-			incremental,
-			knownServerRev: this.lastKnownServerRev,
-			lastFullFailAt: this.lastFullFailAt,
-			fullBackoffMs: this.fullBackoffMs,
-		});
-		const runFull = fullDecision.runFull;
-		if (
-			!runFull &&
-			(this.fullRescan || this.pendingFullReconcile) &&
-			(fullDecision.reason === "full-backoff" || fullDecision.reason === "small-gap")
-		) {
-			console.warn("[cloud-merge-sync] 推迟全量对账，本轮改增量：", fullDecision.reason);
-		}
-		this.syncing = true;
-		this.lastTick = Date.now();
-		this.clearRetry();
-		const token = ++this.runToken;
-		this.currentToken = token;
-		this.stats = { push: 0, pull: 0, del: 0, conflict: 0, moved: 0, dirs: 0, failed: 0, skipped: 0, kept: 0, hashCalls: 0, hashedBytes: 0, sweepMs: 0, manifestEntries: 0, trigger: "", mode: "" };
-		this.stats.trigger = trigger || (manual ? "manual" : incremental ? "incremental" : "auto");
-		this.stats.mode = runFull ? "full" : "incremental";
-		this.failedPaths.clear();
-		this.runIssues = { conflict: 0, backup: 0, deleteRefused: 0, oversize: 0, sample: [] };
-		this.progress = { phase: "", done: 0, total: 0, bytesDone: 0, bytesTotal: 0 };
-		this.speedSamples = [];
-		this.lastSpeedBps = null;
-		this.transferBytes = 0;
-		this.backgroundPaused = false;
-		this.setStatus("云同步 · 同步中…");
-		// 0.11.5：不再弹同步进度浮窗（手动/自动都不弹），进度只写状态栏和手机文件数底栏
-		this.progressNotice = null;
-		this.progressTextEl = null;
-		let ok = false;
-		try {
-			if (runFull) {
-				// 首次同步必须先拉一遍建立基线，否则每个文件都会因为 base 为空被当成并发新建，
-				// 服务端会给你刷出一堆冲突副本。排除项变更后的全量重扫也走同样流程，
-				// 但用的是 fullRescan 这个内存标志，不会把 lastRev 清零、误触“首次同步”分支。
-				this.lastFullAttempt = Date.now();
-				void this.persistQueue();
-				const first = this.settings.lastRev === 0;
-				// 首轮拉取有任何一个文件失败都不能继续上传：
-				// 手机端文件索引没加载完时，继续上传会把“本地没看到”误判成“用户删了”，
-				// 从而把云端文件批量删掉。
-				const pulled = await this.pullChanges(this.fullRescan);
-				if (!pulled) {
-					if (this.readOnlyGate) throw new Error(SUPERSEDED); // 闸门已提示，静默退出
-					throw new Error(
-						`${first ? "首次同步" : "全量重扫"}拉取未完成，已中止上传，避免把云端文件误判为本地删除；稍后会自动重试`
-					);
-				}
-				await this.persist();
-				await this.pushChanges(false);
-				// 首轮是“先拉基线再推”，推完必须再拉一次把 lastRev 前移，
-				// 否则下一轮仍会被当成首次同步，先拉旧清单把刚改名的旧路径又建回来。
-				await this.pullChanges();
-				await this.persist();
-				this.fullRescan = false;
-				this.settings.lastFullRescan = Date.now();
-				// 全部成功才更新 lastFullReconcile、清 pending（I5）
-				this.lastFullReconcile = Date.now();
-				this.pendingFullReconcile = false;
-				this.pendingInferredDeletes.clear();
-				this.fullFailStreak = 0;
-				this.lastFullFailAt = 0;
-				this.fullBackoffMs = 0;
-				await this.persistQueue();
-			} else {
-				// 增量常态（A8）：元数据 sweep 补记外部改动 → 先拉后推 → 再拉吸收合并结果。
-				// 不读文件内容、不做目录树 IO、不做推断删除。
-				this.statSweep();
-				const pulled = await this.pullChanges();
-				if (!pulled) {
-					if (this.readOnlyGate) throw new Error(SUPERSEDED);
-					throw new Error("拉取未完成，已中止上传，避免在旧 base 上盲目合并；稍后会自动重试");
-				}
-				await this.persist();
-				await this.pushDirty();
-				// 推送后必须再拉一次：服务端可能刚生成了合并结果或冲突副本。
-				await this.pullChanges();
-				await this.persist();
-			}
-			this.settings.lastSync = Date.now();
-			await this.persist();
-			this.failCount = 0;
-			ok = true;
-			const s = this.stats;
-			const issues = this.issueSummary();
-			let msg =
-				`上传 ${s.push}｜下载 ${s.pull}｜删除 ${s.del}` +
-				(s.dirs ? `｜目录 ${s.dirs}` : "") +
-				(s.conflict ? `｜冲突 ${s.conflict}` : "") +
-				(s.moved ? `｜重命名 ${s.moved}` : "") +
-				(s.skipped ? `｜跳过 ${s.skipped}` : "") +
-				(s.kept ? `｜保留本地 ${s.kept}` : "") +
-				(s.failed ? `｜失败 ${s.failed}` : "");
-			if (s.failed && this.failedPaths.size) {
-				const sample = Array.from(this.failedPaths).slice(0, 3);
-				msg += `；失败示例：${sample.join("、")}${this.failedPaths.size > 3 ? "…" : ""}`;
-			}
-			if (issues) msg += `｜${issues}`;
-			this.recordLog(s.failed === 0, msg);
-			this.progress = { phase: "", done: 0, total: 0, bytesDone: 0, bytesTotal: 0 };
-			this.speedSamples = [];
-			this.lastSpeedBps = null;
-			this.refreshConflictBadge();
-			// 0.11.5：同步结果/部分失败不再弹窗，汇总只写进日志和底栏（状态栏 + 手机文件数旁）
-			this.setStatus(this.syncResultStatus(s, issues));
-			// manual 策略下，手动同步结束直接打开冲突列表；自动同步发现新冲突时提示一次，
-			// 不再只亮角标让用户完全不知道发生了什么。
-			if (manual && this.settings.conflictPolicy === "manual" && this.conflicts.length > 0) {
-				this.showConflicts();
-			} else if (
-				!manual &&
-				this.settings.conflictPolicy === "manual" &&
-				this.conflicts.length > this.conflictNoticeCount
-			) {
-				new Notice(
-					`有 ${this.conflicts.length} 个未处理冲突，打开命令面板「查看未处理的冲突」处理`,
-					8000
-				);
-			}
-			this.conflictNoticeCount = this.conflicts.length;
-		} catch (e: any) {
-			const msg = String(e?.message ?? e);
-			// 这一轮已经被新一轮接管（多半是后台回来强行续传），静默退出
-			if (msg === SUPERSEDED) return;
-			console.error("[cloud-merge-sync]", e);
-			// 先把这一轮已经成功的进度落盘，重试时不用从头再来
-			try {
-				await this.persist();
-			} catch {
-				/* 落盘失败不掩盖原始错误 */
-			}
-			this.recordLog(false, msg);
-			this.progress = { phase: "", done: 0, total: 0, bytesDone: 0, bytesTotal: 0 };
-			this.speedSamples = [];
-			this.lastSpeedBps = null;
-			const brief = shortFailReason(msg);
-			const wait = this.nextRetryDelay(msg);
-			if (wait > 0) {
-				// 进度/中断/失败都写底栏，不再弹「同步中断」「同步失败」窗
-				this.setStatus(`云同步 · 中断：${brief}，${Math.round(wait / 1000)}s 后续传`);
-			} else {
-				this.setStatus(`云同步 · 失败：${brief}`);
-			}
-		} finally {
-			// 全量失败/被后台顶掉都要退避：否则 iOS 回前台立刻又 since=0
-			if (!ok && runFull) this.noteFullFailure();
-			if (token === this.runToken) {
-				this.progressNotice = null;
-				this.progressTextEl = null;
-				this.syncing = false;
-				// 实时降级恢复：本轮成功就回到长轮询＋正常心跳间隔（Phase 2）
-				if (ok && this.watchDegraded) {
-					this.watchDegraded = false;
-					this.watchFailures = 0;
-					this.restartTimer();
-					this.startWatch();
-				}
-				// 同步过程中又有新改动 / 又被点了一次：结束后补一轮增量，不丢。
-				// 有失败文件时不要自动重排，否则一个坏文件会变成死循环。
-				// 补跑条件只统计“可推送”的队列（D5）：冲突副本/备份/排除项不算，
-				// 否则编辑一个冲突副本就会永久 1.5 秒空转。
-				const pushableDirty = Array.from(this.dirty).some((p) => !this.isUnpushablePath(p));
-				if (
-					this.pendingSync ||
-					(ok && this.stats.failed === 0 && (pushableDirty || this.dirtyDeleted.size || this.renames.length || this.folderDirty.size))
-				) {
-					if (!this.pendingSync) {
-						// 只有 dirty 补跑：必须走增量，不能把刚跑完的手动全量再升一轮。
-						// quiet/watch 沿用本轮，避免 watch 补跑弹窗（D9）。
-						const t = trigger === "watch" || trigger === "edit" ? trigger : "edit";
-						this.enqueueSync(false, quiet, t);
-					}
-					this.scheduleQueuedRerun();
-				}
-			} else if (this.cancelRequested && token === this.cancelToken) {
-				// 旧轮真正退出了，才放开 syncing；期间点过“立即同步”的，这里补跑
-				this.cancelRequested = false;
-				this.syncing = false;
-				this.setStatus("云同步 · 已取消");
-				if (this.pendingSync) {
-					this.scheduleQueuedRerun();
-				}
-			}
-		}
+		return schedule.sync(this, manual, incremental, quiet, trigger);
 	}
 
 	/* ---------------------- 断线自动续传 ---------------------- */
@@ -1505,80 +1063,22 @@ export default class CloudMergeSync extends Plugin {
 	failCount = 0;
 
 	clearRetry(): void {
-		if (this.retryTimer !== null) {
-			globalThis.clearTimeout(this.retryTimer);
-			this.retryTimer = null;
-		}
+		return schedule.clearRetry(this);
 	}
 
 	/** 返回重试等待毫秒数；0 表示不重试（配置错或已放弃）。D8：1s/2s/5s/10s/30s＋抖动 */
 	nextRetryDelay(msg: string): number {
-		if (!this.settings.autoRetry) return 0;
-		// 批量删除保护是“等用户确认”的终止态，自动重试只会反复弹窗。
-		if (msg.includes("安全检查：")) return 0;
-		// 4xx 是配置/权限问题，重试只会一直错；429 是限流，稍后必须再来
-		const m = /HTTP (\d{3})/.exec(msg);
-		const code = m ? Number(m[1]) : 0;
-		if (code && code < 500 && code !== 429) return 0;
-		if (this.failCount >= 8) return 0;
-		const table = [1000, 2000, 5000, 10000, 30000];
-		let delay = table[Math.min(this.failCount, table.length - 1)];
-		if (code === 429) {
-			// 服务端给了 Retry-After 就按它来，否则至少等 10 秒
-			const ra = /retry-after[:\s]+(\d+)/i.exec(msg);
-			delay = ra ? Math.max(1000, Number(ra[1]) * 1000) : Math.max(10000, delay);
-		}
-		delay = Math.round(delay * (0.8 + Math.random() * 0.4));
-		this.failCount++;
-		this.clearRetry();
-		this.setStatus(
-			code === 429
-				? `云同步 · 被限流，${Math.round(delay / 1000)} 秒后重试`
-				: `云同步 · ${Math.round(delay / 1000)} 秒后重试`
-		);
-		this.retryTimer = globalThis.setTimeout(() => {
-			this.retryTimer = null;
-			void this.sync(false, this.settings.schedulerMode !== "legacy", true, "retry");
-		}, delay);
-		return delay;
+		return schedule.nextRetryDelay(this, msg);
 	}
 
 	/** 全量失败退避：同一轮 SUPERSEDE/finally 可能各走一次，2 秒内只记一回 */
 	noteFullFailure(): void {
-		const now = Date.now();
-		if (this.lastFullFailAt && now - this.lastFullFailAt < 2000) return;
-		this.fullFailStreak++;
-		this.lastFullFailAt = now;
-		this.fullBackoffMs = nextFullBackoffMs(this.fullFailStreak);
-		void this.persistQueue();
+		return schedule.noteFullFailure(this);
 	}
 
 	/** 从后台回来时，判断上次是不是“假死”，是就强行解锁；然后先本地对账再增量（A12/C5） */
 	resumeFromBackground(): void {
-		const wasBackgroundPaused = this.backgroundPaused;
-		this.backgroundPaused = false;
-		if (this.syncing && Date.now() - this.lastTick > 90000) {
-			// 先让旧轮次作废，再清 syncing：旧轮次醒来后会在下一个检查点自行退出，不会和新轮抢着写
-			// 不重置 lastRev：persist 已把游标/队列落盘，下一轮增量从断点续
-			const wasFull = this.stats.mode === "full";
-			this.runToken++;
-			this.syncing = false;
-			if (wasFull) this.noteFullFailure();
-			this.setStatus("云同步 · 连接已断开，准备续传");
-		} else if (wasBackgroundPaused && this.syncing) {
-			this.setStatus("云同步 · 同步中…");
-		}
-		void (async () => {
-			// 前台恢复每次都跑 resumeReconcile：补记后台期间的外部改动，不做删除推断
-			await this.localReconcile("resume");
-			const inc = this.settings.schedulerMode !== "legacy";
-			if (this.retryTimer !== null) {
-				this.clearRetry();
-				if (!this.syncing) void this.sync(false, inc, true, "foreground");
-				return;
-			}
-			if (this.settings.syncOnFocus && !this.syncing) void this.sync(false, inc, true, "foreground");
-		})();
+		return schedule.resumeFromBackground(this);
 	}
 
 	/* ------------------------ 自动热更新 ------------------------ */
