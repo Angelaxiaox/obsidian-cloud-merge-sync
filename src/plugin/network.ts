@@ -1,5 +1,6 @@
 import type CloudMergeSync from "../cloud-merge-sync";
 import { requestUrl } from "obsidian";
+import { sleep } from "../types";
 
 export function url(plugin: CloudMergeSync, p: string) : string {
 	// 更新包可能来自 GitHub 的绝对地址
@@ -68,4 +69,73 @@ export async function getText(plugin: CloudMergeSync, p: string, timeoutMs = 600
 		if (res.status >= 400) throw new Error(`${p} -> HTTP ${res.status}`);
 		return String(res.text ?? "");
 	});
+}
+
+export async function withRetry<T>(plugin: CloudMergeSync, fn: () => Promise<T>) : Promise<T> {
+	let last: any = null;
+	for (let i = 0; i < 3; i++) {
+		try {
+			return await fn();
+		} catch (e: any) {
+			last = e;
+			const m = /HTTP (\d{3})/.exec(String(e?.message ?? e));
+			const code = m ? Number(m[1]) : 0;
+			if (code === 429) {
+				// 服务端按 IP 限流：优先按 Retry-After 等，别立刻重试把配额打得更狠
+				const h = e?.headers ?? {};
+				const ra = Number(h["retry-after"] ?? h["Retry-After"] ?? 0);
+				if (i < 2) {
+					await sleep(Math.min(30000, ra > 0 ? ra * 1000 : 5000 * (i + 1)));
+					continue;
+				}
+			}
+			if (code && code < 500 && code !== 429) throw e;
+			if (i < 2) await sleep(500 * (i + 1));
+		}
+	}
+	throw last;
+}
+
+export async function post(plugin: CloudMergeSync, 
+		p: string,
+		payload: any,
+		timeoutMs = 120000,
+		extraHeaders: Record<string, string> = {}
+	) : Promise<any> {
+	return plugin.withRetry(async () => {
+		const res = await plugin.req(
+			{
+				url: plugin.url(p),
+				method: "POST",
+				headers: { ...plugin.headers(), ...extraHeaders },
+				contentType: "application/json",
+				body: JSON.stringify(payload),
+				throw: false,
+			},
+			timeoutMs
+		);
+		if (res.status >= 400) {
+			// 把状态码和 JSON 挂在错误上：409 need-children / 批量删除保护 / 类型冲突要分开处理
+			const err: any = new Error(`${p} -> HTTP ${res.status} ${res.text ?? ""}`);
+			err.status = res.status;
+			err.json = res.json;
+			err.text = res.text;
+			err.headers = res.headers ?? {};
+			throw err;
+		}
+		return res.json;
+	});
+}
+
+export async function getJsonOnce(plugin: CloudMergeSync, p: string, timeoutMs: number) : Promise<any | null> {
+	try {
+		const res = await plugin.req(
+			{ url: plugin.url(p), method: "GET", headers: plugin.headersFor(p), throw: false },
+			timeoutMs
+		);
+		if (res.status >= 400) return null;
+		return res.json;
+	} catch {
+		return null;
+	}
 }

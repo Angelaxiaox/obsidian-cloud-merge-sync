@@ -6590,6 +6590,67 @@ async function getText(plugin, p, timeoutMs = 6e4) {
     return String((_a = res.text) != null ? _a : "");
   });
 }
+async function withRetry(plugin, fn) {
+  var _a, _b, _c, _d;
+  let last = null;
+  for (let i = 0; i < 3; i++) {
+    try {
+      return await fn();
+    } catch (e) {
+      last = e;
+      const m = /HTTP (\d{3})/.exec(String((_a = e == null ? void 0 : e.message) != null ? _a : e));
+      const code = m ? Number(m[1]) : 0;
+      if (code === 429) {
+        const h = (_b = e == null ? void 0 : e.headers) != null ? _b : {};
+        const ra = Number((_d = (_c = h["retry-after"]) != null ? _c : h["Retry-After"]) != null ? _d : 0);
+        if (i < 2) {
+          await sleep(Math.min(3e4, ra > 0 ? ra * 1e3 : 5e3 * (i + 1)));
+          continue;
+        }
+      }
+      if (code && code < 500 && code !== 429) throw e;
+      if (i < 2) await sleep(500 * (i + 1));
+    }
+  }
+  throw last;
+}
+async function post(plugin, p, payload, timeoutMs = 12e4, extraHeaders = {}) {
+  return plugin.withRetry(async () => {
+    var _a, _b;
+    const res = await plugin.req(
+      {
+        url: plugin.url(p),
+        method: "POST",
+        headers: { ...plugin.headers(), ...extraHeaders },
+        contentType: "application/json",
+        body: JSON.stringify(payload),
+        throw: false
+      },
+      timeoutMs
+    );
+    if (res.status >= 400) {
+      const err = new Error(`${p} -> HTTP ${res.status} ${(_a = res.text) != null ? _a : ""}`);
+      err.status = res.status;
+      err.json = res.json;
+      err.text = res.text;
+      err.headers = (_b = res.headers) != null ? _b : {};
+      throw err;
+    }
+    return res.json;
+  });
+}
+async function getJsonOnce(plugin, p, timeoutMs) {
+  try {
+    const res = await plugin.req(
+      { url: plugin.url(p), method: "GET", headers: plugin.headersFor(p), throw: false },
+      timeoutMs
+    );
+    if (res.status >= 400) return null;
+    return res.json;
+  } catch (e) {
+    return null;
+  }
+}
 
 // src/plugin/status.ts
 function showChunkStatus(plugin, text) {
@@ -7485,66 +7546,14 @@ var CloudMergeSync = class extends import_obsidian25.Plugin {
   }
   /** 网络抖动重试 3 次；4xx 是逻辑错误，重试没意义，直接抛。429 例外：它是限流，等一会儿再来。 */
   async withRetry(fn) {
-    var _a, _b, _c, _d;
-    let last = null;
-    for (let i = 0; i < 3; i++) {
-      try {
-        return await fn();
-      } catch (e) {
-        last = e;
-        const m = /HTTP (\d{3})/.exec(String((_a = e == null ? void 0 : e.message) != null ? _a : e));
-        const code = m ? Number(m[1]) : 0;
-        if (code === 429) {
-          const h = (_b = e == null ? void 0 : e.headers) != null ? _b : {};
-          const ra = Number((_d = (_c = h["retry-after"]) != null ? _c : h["Retry-After"]) != null ? _d : 0);
-          if (i < 2) {
-            await sleep(Math.min(3e4, ra > 0 ? ra * 1e3 : 5e3 * (i + 1)));
-            continue;
-          }
-        }
-        if (code && code < 500 && code !== 429) throw e;
-        if (i < 2) await sleep(500 * (i + 1));
-      }
-    }
-    throw last;
+    return withRetry(this, fn);
   }
   async post(p, payload, timeoutMs = 12e4, extraHeaders = {}) {
-    return this.withRetry(async () => {
-      var _a, _b;
-      const res = await this.req(
-        {
-          url: this.url(p),
-          method: "POST",
-          headers: { ...this.headers(), ...extraHeaders },
-          contentType: "application/json",
-          body: JSON.stringify(payload),
-          throw: false
-        },
-        timeoutMs
-      );
-      if (res.status >= 400) {
-        const err = new Error(`${p} -> HTTP ${res.status} ${(_a = res.text) != null ? _a : ""}`);
-        err.status = res.status;
-        err.json = res.json;
-        err.text = res.text;
-        err.headers = (_b = res.headers) != null ? _b : {};
-        throw err;
-      }
-      return res.json;
-    });
+    return post(this, p, payload, timeoutMs, extraHeaders);
   }
   /** 不重试的一次性 GET；更新检查用，失败就失败，不能拖住一轮 */
   async getJsonOnce(p, timeoutMs) {
-    try {
-      const res = await this.req(
-        { url: this.url(p), method: "GET", headers: this.headersFor(p), throw: false },
-        timeoutMs
-      );
-      if (res.status >= 400) return null;
-      return res.json;
-    } catch (e) {
-      return null;
-    }
+    return getJsonOnce(this, p, timeoutMs);
   }
   async getJson(p, timeoutMs = 3e4) {
     return getJson(this, p, timeoutMs);

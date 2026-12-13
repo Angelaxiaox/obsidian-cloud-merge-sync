@@ -666,28 +666,7 @@ export default class CloudMergeSync extends Plugin {
 
 	/** 网络抖动重试 3 次；4xx 是逻辑错误，重试没意义，直接抛。429 例外：它是限流，等一会儿再来。 */
 	async withRetry<T>(fn: () => Promise<T>): Promise<T> {
-		let last: any = null;
-		for (let i = 0; i < 3; i++) {
-			try {
-				return await fn();
-			} catch (e: any) {
-				last = e;
-				const m = /HTTP (\d{3})/.exec(String(e?.message ?? e));
-				const code = m ? Number(m[1]) : 0;
-				if (code === 429) {
-					// 服务端按 IP 限流：优先按 Retry-After 等，别立刻重试把配额打得更狠
-					const h = e?.headers ?? {};
-					const ra = Number(h["retry-after"] ?? h["Retry-After"] ?? 0);
-					if (i < 2) {
-						await sleep(Math.min(30000, ra > 0 ? ra * 1000 : 5000 * (i + 1)));
-						continue;
-					}
-				}
-				if (code && code < 500 && code !== 429) throw e;
-				if (i < 2) await sleep(500 * (i + 1));
-			}
-		}
-		throw last;
+		return network.withRetry(this, fn);
 	}
 
 	async post(
@@ -696,43 +675,12 @@ export default class CloudMergeSync extends Plugin {
 		timeoutMs = 120000,
 		extraHeaders: Record<string, string> = {}
 	): Promise<any> {
-		return this.withRetry(async () => {
-			const res = await this.req(
-				{
-					url: this.url(p),
-					method: "POST",
-					headers: { ...this.headers(), ...extraHeaders },
-					contentType: "application/json",
-					body: JSON.stringify(payload),
-					throw: false,
-				},
-				timeoutMs
-			);
-			if (res.status >= 400) {
-				// 把状态码和 JSON 挂在错误上：409 need-children / 批量删除保护 / 类型冲突要分开处理
-				const err: any = new Error(`${p} -> HTTP ${res.status} ${res.text ?? ""}`);
-				err.status = res.status;
-				err.json = res.json;
-				err.text = res.text;
-				err.headers = res.headers ?? {};
-				throw err;
-			}
-			return res.json;
-		});
+		return network.post(this, p, payload, timeoutMs, extraHeaders);
 	}
 
 	/** 不重试的一次性 GET；更新检查用，失败就失败，不能拖住一轮 */
 	async getJsonOnce(p: string, timeoutMs: number): Promise<any | null> {
-		try {
-			const res = await this.req(
-				{ url: this.url(p), method: "GET", headers: this.headersFor(p), throw: false },
-				timeoutMs
-			);
-			if (res.status >= 400) return null;
-			return res.json;
-		} catch {
-			return null;
-		}
+		return network.getJsonOnce(this, p, timeoutMs);
 	}
 
 	async getJson(p: string, timeoutMs = 30000) : Promise<any> {
