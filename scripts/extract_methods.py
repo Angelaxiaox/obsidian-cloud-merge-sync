@@ -70,17 +70,19 @@ def method_span(lines, start: int) -> tuple[int, int, str]:
                 j = i
                 while j < len(window) and window[j] in " \t\r\n":
                     j += 1
-                if j < len(window) and window[j] in "|&":
-                    # union/intersection continues
+                if j >= len(window):
+                    break
+                nxt = window[j]
+                if nxt in "|&":
                     i = j + 1
                     continue
-                if j < len(window) and window[j] == "{":
+                # generics / arrays / callable / qualified names continue the type
+                if nxt in "<[(" or nxt.isalnum() or nxt in "_.":
+                    continue
+                if nxt == "{":
+                    # body starts here (object return types already opened brace>0 above)
                     i = j
                     break
-                # identifier continuation like Promise<...> already done
-                if j < len(window) and (window[j].isalnum() or window[j] in "_."):
-                    continue
-                # unexpected; try find next {
                 k = window.find("{", i)
                 if k < 0:
                     raise RuntimeError(f"no body after return type at {start+1}")
@@ -197,14 +199,17 @@ def extract_one(lines, name: str):
                 j = i
                 while j < len(block) and block[j] in " \t\r\n":
                     j += 1
-                if j < len(block) and block[j] in "|&":
+                if j >= len(block):
+                    break
+                nxt = block[j]
+                if nxt in "|&":
                     i = j + 1
                     continue
-                if j < len(block) and block[j] == "{":
+                if nxt in "<[(" or nxt.isalnum() or nxt in "_.":
+                    continue
+                if nxt == "{":
                     brace = j
                     break
-                if j < len(block) and (block[j].isalnum() or block[j] in "_."):
-                    continue
                 k = block.find("{", i)
                 brace = k
                 break
