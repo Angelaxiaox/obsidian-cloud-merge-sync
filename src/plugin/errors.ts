@@ -3,11 +3,12 @@ import { Notice } from "obsidian";
 import { DeletedModal } from "../ui/deleted-modal";
 import { FailedPathsModal } from "../ui/failed-paths-modal";
 import { LogModal } from "../ui/log-modal";
+import { ops } from "./ops";
 
 export function isFatal(plugin: CloudMergeSync, e: any) : boolean {
 	const raw = String(e?.message ?? e);
-	if (plugin.isMissingFileError(e)) return false;
-	if (plugin.isLocalError(e)) return false;
+	if (ops.isMissingFileError(plugin, e)) return false;
+	if (ops.isLocalError(plugin, e)) return false;
 	const m = /HTTP (\d{3})/.exec(raw);
 	if (!m) return true; // 网络错误/超时/协议异常：整轮停下来重试更稳
 	const code = Number(m[1]);
@@ -35,20 +36,20 @@ export function isMissingFileError(plugin: CloudMergeSync, e: any) : boolean {
 }
 
 export function noteFailure(plugin: CloudMergeSync, path: string, e: any) : void {
-	plugin.stats.failed++;
-	plugin.failedPaths.add(path);
+	plugin.run.stats.failed++;
+	plugin.failures.failedPaths.add(path);
 	console.warn("[cloud-merge-sync] 单文件失败:", path, e);
 }
 
 export function noteIssue(plugin: CloudMergeSync, kind: "conflict" | "backup" | "deleteRefused" | "oversize", path: string) : void {
-	plugin.runIssues[kind]++;
-	if (plugin.runIssues.sample.length < 3 && !plugin.runIssues.sample.includes(path)) {
-		plugin.runIssues.sample.push(path);
+	plugin.run.issues[kind]++;
+	if (plugin.run.issues.sample.length < 3 && !plugin.run.issues.sample.includes(path)) {
+		plugin.run.issues.sample.push(path);
 	}
 }
 
 export function issueSummary(plugin: CloudMergeSync) : string {
-	const r = plugin.runIssues;
+	const r = plugin.run.issues;
 	const parts: string[] = [];
 	// 冲突数已经在主摘要里，这里只补其它问题，避免重复
 	if (r.backup) parts.push(`备份 ${r.backup}`);
@@ -69,8 +70,8 @@ export function serverErrorText(plugin: CloudMergeSync, e: any) : string {
 }
 
 export function recordLog(plugin: CloudMergeSync, ok: boolean, msg: string) : void {
-	const s = plugin.stats;
-	plugin.logs.unshift({
+	const s = plugin.run.stats;
+	plugin.index.logs.unshift({
 		ts: Date.now(),
 		push: s.push,
 		pull: s.pull,
@@ -80,8 +81,8 @@ export function recordLog(plugin: CloudMergeSync, ok: boolean, msg: string) : vo
 		ok,
 		msg,
 	});
-	if (plugin.logs.length > 50) plugin.logs.length = 50;
-	void plugin.persist();
+	if (plugin.index.logs.length > 50) plugin.index.logs.length = 50;
+	void ops.persist(plugin);
 }
 
 export function getExcludeList(plugin: CloudMergeSync) : string[] {
@@ -98,10 +99,10 @@ export async function setExcludeList(plugin: CloudMergeSync, list: string[]) : P
 	plugin.settings.excluded = uniq.join(", ");
 	// 排除项变了就从头对一遍清单，否则被跳过的文件永远补不回来。
 	// 这里不能把 lastRev 清零：那会误走“首次同步”分支，把本地已经删掉的文件又从云端拉回来。
-	plugin.fullRescan = true;
-	plugin.pendingFullReconcile = true;
-	await plugin.persist();
-	await plugin.persistQueue();
+	plugin.sched.fullRescan = true;
+	plugin.sched.pendingFullReconcile = true;
+	await ops.persist(plugin);
+	await ops.persistQueue(plugin);
 }
 
 export function isExcluded(plugin: CloudMergeSync, p: string) : boolean {
@@ -109,7 +110,7 @@ export function isExcluded(plugin: CloudMergeSync, p: string) : boolean {
 	// 而且嵌套仓库的 .git 里全是对象文件，传上去只会刷失败。
 	const segs = p.split("/");
 	if (segs.includes(".git") || segs.includes(".obsidian") || segs.includes(".trash")) return true;
-	return plugin.getExcludeList().some((x) => p === x || p.startsWith(x + "/"));
+	return ops.getExcludeList(plugin).some((x) => p === x || p.startsWith(x + "/"));
 }
 
 export async function mtimeOf(plugin: CloudMergeSync, path: string) : Promise<number> {
@@ -147,13 +148,13 @@ export function showFailedFiles(plugin: CloudMergeSync) : void {
 }
 
 export async function listDeleted(plugin: CloudMergeSync) : Promise<any[]> {
-	const d = await plugin.getJson(`/v1/deleted?vault=${encodeURIComponent(plugin.settings.vaultId)}`);
+	const d = await ops.getJson(plugin, `/v1/deleted?vault=${encodeURIComponent(plugin.settings.vaultId)}`);
 	return d.entries ?? [];
 }
 
 export async function showDeleted(plugin: CloudMergeSync) : Promise<void> {
 	try {
-		const list = await plugin.listDeleted();
+		const list = await ops.listDeleted(plugin);
 		new DeletedModal(this, list).open();
 	} catch (e: any) {
 		new Notice("取最近删除失败：" + (e?.message ?? e), 6000);

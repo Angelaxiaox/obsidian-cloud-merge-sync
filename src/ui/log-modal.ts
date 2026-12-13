@@ -15,12 +15,12 @@ export class LogModal extends Modal {
 		el.empty();
 		el.createEl("h3", { text: "最近同步记录" });
 
-		if (!this.plugin.logs.length) {
+		if (!this.plugin.index.logs.length) {
 			el.createEl("p", { text: "还没有记录。" });
 			return;
 		}
 
-		const lines = this.plugin.logs.map((l) => {
+		const lines = this.plugin.index.logs.map((l) => {
 			const t = new Date(l.ts).toLocaleString();
 			const mark = l.ok ? "✓" : "✗";
 			return `${t}  ${mark}  rev=${l.rev}  上传${l.push} 下载${l.pull} 删除${l.del} 冲突${l.conflict}\n    ${l.msg ?? ""}`;

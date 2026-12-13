@@ -16,7 +16,7 @@ export class ConflictListModal extends Modal {
 		el.empty();
 		el.createEl("h3", { text: "未处理的冲突" });
 
-		const list = this.plugin.conflicts;
+		const list = this.plugin.conflict.records;
 		if (list.length) {
 			el.createEl("p", {
 				text: "这些文件两边都改过同一处。主文件保留服务端干净版，本地改动在 (conflict …) 副本里；点「并排对比」看两份原文，再决定用哪份。",
@@ -75,7 +75,7 @@ export class ConflictListModal extends Modal {
 						const ok = await this.plugin.deleteConflictCopy(rec);
 						if (ok) {
 							this.close();
-							if (this.plugin.conflicts.length) this.plugin.showConflicts();
+							if (this.plugin.conflict.records.length) this.plugin.showConflicts();
 						} else {
 							del.setText("删除副本");
 						}
@@ -109,7 +109,7 @@ export class ConflictListModal extends Modal {
 				8000
 			);
 			this.close();
-			if (this.plugin.conflicts.length) this.plugin.showConflicts();
+			if (this.plugin.conflict.records.length) this.plugin.showConflicts();
 		};
 
 

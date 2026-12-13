@@ -1032,7 +1032,7 @@ var ConflictListModal = class extends import_obsidian6.Modal {
     const el = this.contentEl;
     el.empty();
     el.createEl("h3", { text: "\u672A\u5904\u7406\u7684\u51B2\u7A81" });
-    const list = this.plugin.conflicts;
+    const list = this.plugin.conflict.records;
     if (list.length) {
       el.createEl("p", {
         text: "\u8FD9\u4E9B\u6587\u4EF6\u4E24\u8FB9\u90FD\u6539\u8FC7\u540C\u4E00\u5904\u3002\u4E3B\u6587\u4EF6\u4FDD\u7559\u670D\u52A1\u7AEF\u5E72\u51C0\u7248\uFF0C\u672C\u5730\u6539\u52A8\u5728 (conflict \u2026) \u526F\u672C\u91CC\uFF1B\u70B9\u300C\u5E76\u6392\u5BF9\u6BD4\u300D\u770B\u4E24\u4EFD\u539F\u6587\uFF0C\u518D\u51B3\u5B9A\u7528\u54EA\u4EFD\u3002"
@@ -1088,7 +1088,7 @@ var ConflictListModal = class extends import_obsidian6.Modal {
             const ok = await this.plugin.deleteConflictCopy(rec);
             if (ok) {
               this.close();
-              if (this.plugin.conflicts.length) this.plugin.showConflicts();
+              if (this.plugin.conflict.records.length) this.plugin.showConflicts();
             } else {
               del.setText("\u5220\u9664\u526F\u672C");
             }
@@ -1121,7 +1121,7 @@ var ConflictListModal = class extends import_obsidian6.Modal {
         8e3
       );
       this.close();
-      if (this.plugin.conflicts.length) this.plugin.showConflicts();
+      if (this.plugin.conflict.records.length) this.plugin.showConflicts();
     };
     const archive = el.createEl("button", { text: "\u6E05\u7406\u5B8C\u5168\u91CD\u590D\u7684\u51B2\u7A81\u526F\u672C" });
     archive.style.marginTop = "12px";
@@ -1228,7 +1228,7 @@ var ConflictResolveModal = class extends import_obsidian7.Modal {
           lines.splice(h.start, h.end - h.start + 1, ...repl);
         }
         await this.plugin.app.vault.modify(this.file, lines.join("\n"));
-        const rec = this.plugin.conflicts.find(
+        const rec = this.plugin.conflict.records.find(
           (c) => this.conflictPath ? c.conflictPath === this.conflictPath : c.path === this.file.path
         );
         let copyDeleted = true;
@@ -1237,7 +1237,7 @@ var ConflictResolveModal = class extends import_obsidian7.Modal {
         }
         if (copyDeleted) {
           const usedCopy = this.conflictPath || (rec == null ? void 0 : rec.conflictPath) || "";
-          this.plugin.conflicts = this.plugin.conflicts.filter((c) => {
+          this.plugin.conflict.records = this.plugin.conflict.records.filter((c) => {
             if (usedCopy) return c.conflictPath !== usedCopy;
             return c.path !== this.file.path;
           });
@@ -1333,7 +1333,7 @@ var FailedPathsModal = class extends import_obsidian9.Modal {
     const el = this.contentEl;
     el.empty();
     el.createEl("h3", { text: "\u540C\u6B65\u5931\u8D25\u7684\u6587\u4EF6" });
-    const paths = Array.from(this.plugin.failedPaths).sort();
+    const paths = Array.from(this.plugin.failures.failedPaths).sort();
     if (!paths.length) {
       el.createEl("p", { text: "\u5F53\u524D\u6CA1\u6709\u5931\u8D25\u8BB0\u5F55\u3002\u5931\u8D25\u7684\u6587\u4EF6\u4F1A\u5728\u4E0B\u6B21\u540C\u6B65\u81EA\u52A8\u91CD\u8BD5\u3002" });
       return;
@@ -1386,11 +1386,11 @@ var LogModal = class extends import_obsidian10.Modal {
     const el = this.contentEl;
     el.empty();
     el.createEl("h3", { text: "\u6700\u8FD1\u540C\u6B65\u8BB0\u5F55" });
-    if (!this.plugin.logs.length) {
+    if (!this.plugin.index.logs.length) {
       el.createEl("p", { text: "\u8FD8\u6CA1\u6709\u8BB0\u5F55\u3002" });
       return;
     }
-    const lines = this.plugin.logs.map((l) => {
+    const lines = this.plugin.index.logs.map((l) => {
       var _a2;
       const t = new Date(l.ts).toLocaleString();
       const mark = l.ok ? "\u2713" : "\u2717";
@@ -1715,7 +1715,7 @@ var ChangelogModal = class extends import_obsidian14.Modal {
     el.empty();
     el.addClass("cms-log");
     const cur = this.plugin.runningVersion();
-    const rem = this.plugin.latestRemote;
+    const rem = this.plugin.updates.latestRemote;
     const head = el.createDiv({ cls: "cms-log-head" });
     const headText = head.createDiv({ cls: "cms-log-headtext" });
     const headRow = headText.createDiv({ cls: "cms-log-headrow" });
@@ -2029,18 +2029,63 @@ var SyncSettingTab = class extends import_obsidian15.PluginSettingTab {
   /** 设置页里的版本文案；检查更新后只刷新这一行，不重建整页 */
   versionDescription(run) {
     const inst = this.plugin.installedVersion();
-    const rem = this.plugin.latestRemote;
+    const rem = this.plugin.updates.latestRemote;
     return (inst !== run ? `\u5DF2\u5B89\u88C5 v${inst}\uFF0C\u91CD\u542F Obsidian \u540E\u751F\u6548\uFF1B` : "") + (rem.version ? isNewerVersion(rem.version, inst) ? `\u53D1\u73B0\u65B0\u7248\u672C v${rem.version}\uFF0C\u53EF\u4EE5\u66F4\u65B0` + (rem.checkedAt ? `\uFF08${new Date(rem.checkedAt).toLocaleTimeString()} \u68C0\u67E5\uFF09` : "") : "\u5DF2\u662F\u6700\u65B0" : "\u8FD8\u6CA1\u68C0\u67E5\u8FC7\u66F4\u65B0");
   }
 };
 
 // src/plugin/errors.ts
+var errors_exports = {};
+__export(errors_exports, {
+  getExcludeList: () => getExcludeList,
+  isExcluded: () => isExcluded,
+  isFatal: () => isFatal,
+  isLocalError: () => isLocalError,
+  isMissingFileError: () => isMissingFileError,
+  issueSummary: () => issueSummary,
+  listDeleted: () => listDeleted,
+  mtimeOf: () => mtimeOf,
+  noteFailure: () => noteFailure,
+  noteIssue: () => noteIssue,
+  pathExists: () => pathExists,
+  recordLog: () => recordLog,
+  serverErrorText: () => serverErrorText,
+  setExcludeList: () => setExcludeList,
+  showDeleted: () => showDeleted,
+  showFailedFiles: () => showFailedFiles,
+  showLog: () => showLog
+});
 var import_obsidian16 = require("obsidian");
+
+// src/plugin/ops.ts
+var impl = {};
+function ownFn(plugin, name) {
+  if (!plugin || !Object.prototype.hasOwnProperty.call(plugin, name)) return void 0;
+  const fn = plugin[name];
+  return typeof fn === "function" ? fn : void 0;
+}
+function callOp(plugin, name, ...args) {
+  const stub = ownFn(plugin, name);
+  if (stub) return stub.apply(plugin, args);
+  const fn = impl[name];
+  if (!fn) throw new Error(`ops.${name} \u5C1A\u672A\u7ED1\u5B9A`);
+  return fn(plugin, ...args);
+}
+var ops = new Proxy(
+  {},
+  {
+    get(_t, prop) {
+      return (plugin, ...args) => callOp(plugin, prop, ...args);
+    }
+  }
+);
+
+// src/plugin/errors.ts
 function isFatal(plugin, e) {
   var _a;
   const raw = String((_a = e == null ? void 0 : e.message) != null ? _a : e);
-  if (plugin.isMissingFileError(e)) return false;
-  if (plugin.isLocalError(e)) return false;
+  if (ops.isMissingFileError(plugin, e)) return false;
+  if (ops.isLocalError(plugin, e)) return false;
   const m = /HTTP (\d{3})/.exec(raw);
   if (!m) return true;
   const code = Number(m[1]);
@@ -2065,18 +2110,18 @@ function isMissingFileError(plugin, e) {
   );
 }
 function noteFailure(plugin, path, e) {
-  plugin.stats.failed++;
-  plugin.failedPaths.add(path);
+  plugin.run.stats.failed++;
+  plugin.failures.failedPaths.add(path);
   console.warn("[cloud-merge-sync] \u5355\u6587\u4EF6\u5931\u8D25:", path, e);
 }
 function noteIssue(plugin, kind, path) {
-  plugin.runIssues[kind]++;
-  if (plugin.runIssues.sample.length < 3 && !plugin.runIssues.sample.includes(path)) {
-    plugin.runIssues.sample.push(path);
+  plugin.run.issues[kind]++;
+  if (plugin.run.issues.sample.length < 3 && !plugin.run.issues.sample.includes(path)) {
+    plugin.run.issues.sample.push(path);
   }
 }
 function issueSummary(plugin) {
-  const r = plugin.runIssues;
+  const r = plugin.run.issues;
   const parts = [];
   if (r.backup) parts.push(`\u5907\u4EFD ${r.backup}`);
   if (r.deleteRefused) parts.push(`\u62D2\u7EDD\u5220\u9664 ${r.deleteRefused}`);
@@ -2093,8 +2138,8 @@ function serverErrorText(plugin, e) {
   return String((_c = e == null ? void 0 : e.message) != null ? _c : e);
 }
 function recordLog(plugin, ok, msg) {
-  const s = plugin.stats;
-  plugin.logs.unshift({
+  const s = plugin.run.stats;
+  plugin.index.logs.unshift({
     ts: Date.now(),
     push: s.push,
     pull: s.pull,
@@ -2104,8 +2149,8 @@ function recordLog(plugin, ok, msg) {
     ok,
     msg
   });
-  if (plugin.logs.length > 50) plugin.logs.length = 50;
-  void plugin.persist();
+  if (plugin.index.logs.length > 50) plugin.index.logs.length = 50;
+  void ops.persist(plugin);
 }
 function getExcludeList(plugin) {
   return plugin.settings.excluded.split(",").map((s) => s.trim()).filter(Boolean);
@@ -2115,15 +2160,15 @@ async function setExcludeList(plugin, list) {
     new Set(list.map((s) => s.trim().replace(/^\/+|\/+$/g, "")).filter(Boolean))
   );
   plugin.settings.excluded = uniq.join(", ");
-  plugin.fullRescan = true;
-  plugin.pendingFullReconcile = true;
-  await plugin.persist();
-  await plugin.persistQueue();
+  plugin.sched.fullRescan = true;
+  plugin.sched.pendingFullReconcile = true;
+  await ops.persist(plugin);
+  await ops.persistQueue(plugin);
 }
 function isExcluded(plugin, p) {
   const segs = p.split("/");
   if (segs.includes(".git") || segs.includes(".obsidian") || segs.includes(".trash")) return true;
-  return plugin.getExcludeList().some((x) => p === x || p.startsWith(x + "/"));
+  return ops.getExcludeList(plugin).some((x) => p === x || p.startsWith(x + "/"));
 }
 async function mtimeOf(plugin, path) {
   var _a;
@@ -2156,13 +2201,13 @@ function showFailedFiles(plugin) {
 }
 async function listDeleted(plugin) {
   var _a;
-  const d = await plugin.getJson(`/v1/deleted?vault=${encodeURIComponent(plugin.settings.vaultId)}`);
+  const d = await ops.getJson(plugin, `/v1/deleted?vault=${encodeURIComponent(plugin.settings.vaultId)}`);
   return (_a = d.entries) != null ? _a : [];
 }
 async function showDeleted(plugin) {
   var _a;
   try {
-    const list = await plugin.listDeleted();
+    const list = await ops.listDeleted(plugin);
     new DeletedModal(this, list).open();
   } catch (e) {
     new import_obsidian16.Notice("\u53D6\u6700\u8FD1\u5220\u9664\u5931\u8D25\uFF1A" + ((_a = e == null ? void 0 : e.message) != null ? _a : e), 6e3);
@@ -2170,6 +2215,20 @@ async function showDeleted(plugin) {
 }
 
 // src/plugin/events.ts
+var events_exports = {};
+__export(events_exports, {
+  beginRemoteDelete: () => beginRemoteDelete,
+  beginRemoteWrite: () => beginRemoteWrite,
+  isSelfDelete: () => isSelfDelete,
+  isSelfEvent: () => isSelfEvent,
+  noteChange: () => noteChange,
+  noteDeleted: () => noteDeleted,
+  noteFolderCreate: () => noteFolderCreate,
+  noteFolderRename: () => noteFolderRename,
+  noteRename: () => noteRename,
+  registerVaultEvents: () => registerVaultEvents,
+  scheduleEditSync: () => scheduleEditSync
+});
 var import_obsidian17 = require("obsidian");
 
 // src/sync-logic.ts
@@ -2686,45 +2745,45 @@ function registerVaultEvents(plugin) {
     }
   };
   watch("modify", (f) => {
-    if (f instanceof import_obsidian17.TFile) plugin.noteChange(f.path);
+    if (f instanceof import_obsidian17.TFile) ops.noteChange(plugin, f.path);
   });
   watch("create", (f) => {
     var _a;
-    if (f instanceof import_obsidian17.TFile) plugin.noteChange(f.path);
-    else if (f instanceof import_obsidian17.TFolder || Array.isArray(f == null ? void 0 : f.children)) plugin.noteFolderCreate(String((_a = f == null ? void 0 : f.path) != null ? _a : ""));
+    if (f instanceof import_obsidian17.TFile) ops.noteChange(plugin, f.path);
+    else if (f instanceof import_obsidian17.TFolder || Array.isArray(f == null ? void 0 : f.children)) ops.noteFolderCreate(plugin, String((_a = f == null ? void 0 : f.path) != null ? _a : ""));
   });
   watch("delete", (f) => {
-    if (f == null ? void 0 : f.path) plugin.noteDeleted(f.path);
+    if (f == null ? void 0 : f.path) ops.noteDeleted(plugin, f.path);
   });
   watch("rename", (f, oldPath) => {
     var _a, _b;
-    if (f instanceof import_obsidian17.TFolder || Array.isArray(f == null ? void 0 : f.children)) plugin.noteFolderRename(String((_a = f == null ? void 0 : f.path) != null ? _a : ""), oldPath);
-    else if (f instanceof import_obsidian17.TFile || typeof (f == null ? void 0 : f.extension) === "string") plugin.noteRename(String((_b = f == null ? void 0 : f.path) != null ? _b : ""), oldPath);
+    if (f instanceof import_obsidian17.TFolder || Array.isArray(f == null ? void 0 : f.children)) ops.noteFolderRename(plugin, String((_a = f == null ? void 0 : f.path) != null ? _a : ""), oldPath);
+    else if (f instanceof import_obsidian17.TFile || typeof (f == null ? void 0 : f.extension) === "string") ops.noteRename(plugin, String((_b = f == null ? void 0 : f.path) != null ? _b : ""), oldPath);
   });
 }
 function isSelfEvent(plugin, path) {
-  if (!path) return Date.now() < plugin.suppressEventsUntil;
-  const until = plugin.remoteWriteUntil.get(path);
+  if (!path) return Date.now() < plugin.guards.suppressUntil;
+  const until = plugin.guards.remoteWriteUntil.get(path);
   if (!until) return false;
   if (Date.now() < until) return true;
-  plugin.remoteWriteUntil.delete(path);
+  plugin.guards.remoteWriteUntil.delete(path);
   return false;
 }
 function beginRemoteWrite(plugin, path) {
-  plugin.suppressEventsUntil = Date.now() + 1500;
+  plugin.guards.suppressUntil = Date.now() + 1500;
   if (path) {
     const until = Date.now() + 5e3;
-    plugin.remoteWriteUntil.set(path, until);
+    plugin.guards.remoteWriteUntil.set(path, until);
     let i = path.indexOf("/");
     while (i > 0) {
-      plugin.remoteWriteUntil.set(path.slice(0, i), until);
+      plugin.guards.remoteWriteUntil.set(path.slice(0, i), until);
       i = path.indexOf("/", i + 1);
     }
   }
-  if (plugin.remoteWriteUntil.size > 512) {
+  if (plugin.guards.remoteWriteUntil.size > 512) {
     const now = Date.now();
-    for (const [p, t] of plugin.remoteWriteUntil) {
-      if (t <= now) plugin.remoteWriteUntil.delete(p);
+    for (const [p, t] of plugin.guards.remoteWriteUntil) {
+      if (t <= now) plugin.guards.remoteWriteUntil.delete(p);
     }
   }
 }
@@ -2733,10 +2792,10 @@ function isSelfDelete(plugin, path) {
   const now = Date.now();
   let p = path;
   for (; ; ) {
-    const until = plugin.remoteDeleteUntil.get(p);
+    const until = plugin.guards.remoteDeleteUntil.get(p);
     if (until) {
       if (now < until) return true;
-      plugin.remoteDeleteUntil.delete(p);
+      plugin.guards.remoteDeleteUntil.delete(p);
     }
     const i = p.lastIndexOf("/");
     if (i < 0) break;
@@ -2747,109 +2806,119 @@ function isSelfDelete(plugin, path) {
 function beginRemoteDelete(plugin, path) {
   if (!path) return;
   const until = Date.now() + 5e3;
-  plugin.remoteDeleteUntil.set(path, until);
+  plugin.guards.remoteDeleteUntil.set(path, until);
   let i = path.indexOf("/");
   while (i > 0) {
-    plugin.remoteDeleteUntil.set(path.slice(0, i), until);
+    plugin.guards.remoteDeleteUntil.set(path.slice(0, i), until);
     i = path.indexOf("/", i + 1);
   }
-  if (plugin.remoteDeleteUntil.size > 512) {
+  if (plugin.guards.remoteDeleteUntil.size > 512) {
     const now = Date.now();
-    for (const [p, t] of plugin.remoteDeleteUntil) {
-      if (t <= now) plugin.remoteDeleteUntil.delete(p);
+    for (const [p, t] of plugin.guards.remoteDeleteUntil) {
+      if (t <= now) plugin.guards.remoteDeleteUntil.delete(p);
     }
   }
 }
 function noteChange(plugin, path) {
   if (shouldIgnoreNoteEvent({
-    selfEvent: plugin.isSelfEvent(path),
-    excluded: plugin.isExcluded(path),
-    conflictCopy: plugin.isConflictCopyPath(path),
-    localBackup: plugin.isLocalBackupPath(path)
+    selfEvent: ops.isSelfEvent(plugin, path),
+    excluded: ops.isExcluded(plugin, path),
+    conflictCopy: ops.isConflictCopyPath(plugin, path),
+    localBackup: ops.isLocalBackupPath(plugin, path)
   }))
     return;
-  if (plugin.heldLocal.has(path)) {
-    plugin.heldLocal.delete(path);
-    plugin.scheduleQueuePersist();
+  if (plugin.queue.heldLocal.has(path)) {
+    plugin.queue.heldLocal.delete(path);
+    ops.scheduleQueuePersist(plugin);
   }
-  let cancelled = plugin.dirtyDeleted.delete(path);
-  let restoredDir = plugin.remoteDeletedDirs.delete(path);
+  let cancelled = plugin.queue.dirtyDeleted.delete(path);
+  let restoredDir = plugin.queue.remoteDeletedDirs.delete(path);
   let i = path.indexOf("/");
   while (i > 0) {
-    if (plugin.dirtyDeleted.delete(path.slice(0, i))) cancelled = true;
-    if (plugin.remoteDeletedDirs.delete(path.slice(0, i))) restoredDir = true;
+    if (plugin.queue.dirtyDeleted.delete(path.slice(0, i))) cancelled = true;
+    if (plugin.queue.remoteDeletedDirs.delete(path.slice(0, i))) restoredDir = true;
     i = path.indexOf("/", i + 1);
   }
-  plugin.dirty.add(path);
-  plugin.scheduleEditSync();
-  plugin.scheduleQueuePersist();
-  if (cancelled) plugin.schedulePersist();
-  if (restoredDir) plugin.scheduleQueuePersist();
+  plugin.queue.dirty.add(path);
+  ops.scheduleEditSync(plugin);
+  ops.scheduleQueuePersist(plugin);
+  if (cancelled) ops.schedulePersist(plugin);
+  if (restoredDir) ops.scheduleQueuePersist(plugin);
 }
 function noteDeleted(plugin, path) {
   if (shouldIgnoreNoteEvent({
-    selfEvent: plugin.isSelfDelete(path),
-    excluded: plugin.isExcluded(path),
-    conflictCopy: plugin.isConflictCopyPath(path),
-    localBackup: plugin.isLocalBackupPath(path)
+    selfEvent: ops.isSelfDelete(plugin, path),
+    excluded: ops.isExcluded(plugin, path),
+    conflictCopy: ops.isConflictCopyPath(plugin, path),
+    localBackup: ops.isLocalBackupPath(plugin, path)
   }))
     return;
-  const kept = folderDirtyAfterDelete(plugin.folderDirty, path);
-  if (kept.length !== plugin.folderDirty.size) plugin.folderDirty = new Set(kept);
-  plugin.heldLocal.delete(path);
-  plugin.dirtyDeleted.add(path);
-  plugin.dirty.delete(path);
-  plugin.scheduleEditSync();
-  plugin.schedulePersist();
-  plugin.scheduleQueuePersist();
+  const kept = folderDirtyAfterDelete(plugin.queue.folderDirty, path);
+  if (kept.length !== plugin.queue.folderDirty.size) plugin.queue.folderDirty = new Set(kept);
+  plugin.queue.heldLocal.delete(path);
+  plugin.queue.dirtyDeleted.add(path);
+  plugin.queue.dirty.delete(path);
+  ops.scheduleEditSync(plugin);
+  ops.schedulePersist(plugin);
+  ops.scheduleQueuePersist(plugin);
 }
 function noteRename(plugin, to, from) {
-  if (plugin.isSelfEvent(to) || plugin.isSelfEvent(from) || !to || !from) return;
-  if (plugin.isExcluded(to) || plugin.isExcluded(from)) return;
-  plugin.remoteDeletedDirs.delete(to);
-  plugin.remoteDeletedDirs.delete(from);
-  plugin.renames.push({ from, to });
-  plugin.dirty.add(to);
-  plugin.dirtyDeleted.add(from);
-  plugin.scheduleEditSync();
-  plugin.schedulePersist();
+  if (ops.isSelfEvent(plugin, to) || ops.isSelfEvent(plugin, from) || !to || !from) return;
+  if (ops.isExcluded(plugin, to) || ops.isExcluded(plugin, from)) return;
+  plugin.queue.remoteDeletedDirs.delete(to);
+  plugin.queue.remoteDeletedDirs.delete(from);
+  plugin.queue.renames.push({ from, to });
+  plugin.queue.dirty.add(to);
+  plugin.queue.dirtyDeleted.add(from);
+  ops.scheduleEditSync(plugin);
+  ops.schedulePersist(plugin);
 }
 function noteFolderRename(plugin, to, from) {
-  if (plugin.isSelfEvent(to) || plugin.isSelfEvent(from) || !to || !from) return;
-  if (plugin.isExcluded(to) || plugin.isExcluded(from)) return;
-  plugin.remoteDeletedDirs.delete(to);
-  plugin.remoteDeletedDirs.delete(from);
-  plugin.renames.push({ from, to });
-  plugin.dirtyDeleted.add(from);
-  plugin.scheduleEditSync();
-  plugin.schedulePersist();
+  if (ops.isSelfEvent(plugin, to) || ops.isSelfEvent(plugin, from) || !to || !from) return;
+  if (ops.isExcluded(plugin, to) || ops.isExcluded(plugin, from)) return;
+  plugin.queue.remoteDeletedDirs.delete(to);
+  plugin.queue.remoteDeletedDirs.delete(from);
+  plugin.queue.renames.push({ from, to });
+  plugin.queue.dirtyDeleted.add(from);
+  ops.scheduleEditSync(plugin);
+  ops.schedulePersist(plugin);
 }
 function scheduleEditSync(plugin) {
   if (!plugin.settings.syncOnEdit || !plugin.settings.serverUrl) return;
-  if (plugin.editTimer !== null) globalThis.clearTimeout(plugin.editTimer);
-  plugin.editTimer = globalThis.setTimeout(() => {
-    plugin.editTimer = null;
-    void plugin.sync(false, true, true, "edit");
+  if (plugin.sched.editTimer !== null) globalThis.clearTimeout(plugin.sched.editTimer);
+  plugin.sched.editTimer = globalThis.setTimeout(() => {
+    plugin.sched.editTimer = null;
+    void ops.sync(plugin, false, true, true, "edit");
   }, 4e3);
 }
 function noteFolderCreate(plugin, path) {
-  if (!path || plugin.isSelfEvent(path) || plugin.isExcluded(path)) return;
-  const restored = plugin.remoteDeletedDirs.delete(path);
-  if (restored) plugin.scheduleQueuePersist();
-  if (plugin.folders[path] || plugin.folderDirty.has(path)) return;
-  plugin.folderDirty.add(path);
-  plugin.scheduleQueuePersist();
-  plugin.scheduleEditSync();
+  if (!path || ops.isSelfEvent(plugin, path) || ops.isExcluded(plugin, path)) return;
+  const restored = plugin.queue.remoteDeletedDirs.delete(path);
+  if (restored) ops.scheduleQueuePersist(plugin);
+  if (plugin.index.folders[path] || plugin.queue.folderDirty.has(path)) return;
+  plugin.queue.folderDirty.add(path);
+  ops.scheduleQueuePersist(plugin);
+  ops.scheduleEditSync(plugin);
 }
 
 // src/plugin/tokens.ts
+var tokens_exports = {};
+__export(tokens_exports, {
+  createToken: () => createToken,
+  listDevices: () => listDevices,
+  listTokens: () => listTokens,
+  refreshConnectionSettings: () => refreshConnectionSettings,
+  revokeToken: () => revokeToken,
+  showTokens: () => showTokens,
+  testConnection: () => testConnection
+});
 async function listDevices(plugin) {
   var _a, _b, _c, _d;
-  const d = await plugin.getJson("/v1/tokens");
+  const d = await ops.getJson(plugin, "/v1/tokens");
   let serverVersion = String((_a = d.server_version) != null ? _a : "");
   if (!serverVersion) {
     try {
-      const h = await plugin.getJson("/v1/health", 6e3);
+      const h = await ops.getJson(plugin, "/v1/health", 6e3);
       serverVersion = String((_b = h == null ? void 0 : h.version) != null ? _b : "");
     } catch (e) {
     }
@@ -2863,17 +2932,17 @@ async function listDevices(plugin) {
   };
 }
 async function listTokens(plugin) {
-  return (await plugin.listDevices()).tokens;
+  return (await ops.listDevices(plugin)).tokens;
 }
 async function createToken(plugin, name) {
-  const d = await plugin.post("/v1/tokens", { name });
+  const d = await ops.post(plugin, "/v1/tokens", { name });
   return d.token;
 }
 async function revokeToken(plugin, idOrName, name) {
   const id = name !== void 0 ? idOrName : "";
   const nm = name !== void 0 ? name : idOrName;
-  if (id) await plugin.post("/v1/tokens", { revoke_id: id });
-  else await plugin.post("/v1/tokens", { revoke: nm });
+  if (id) await ops.post(plugin, "/v1/tokens", { revoke_id: id });
+  else await ops.post(plugin, "/v1/tokens", { revoke: nm });
 }
 function showTokens(plugin) {
   new DeviceTokenModal(this).open();
@@ -2882,8 +2951,9 @@ async function testConnection(plugin) {
   var _a, _b, _c;
   if (!plugin.settings.serverUrl) return "\u5148\u586B\u670D\u52A1\u5668\u5730\u5740";
   try {
-    const res = await plugin.req(
-      { url: plugin.url("/v1/health"), method: "GET", headers: plugin.headers(), throw: false },
+    const res = await ops.req(
+      plugin,
+      { url: ops.url(plugin, "/v1/health"), method: "GET", headers: ops.headers(plugin), throw: false },
       12e3
     );
     if (res.status === 200) {
@@ -2898,14 +2968,26 @@ async function testConnection(plugin) {
   }
 }
 function refreshConnectionSettings(plugin) {
-  plugin.failedPaths.clear();
-  plugin.clearRetry();
-  plugin.stopWatch();
-  plugin.startWatch();
-  if (!plugin.syncing) plugin.setStatus(plugin.settings.paused ? "\u4E91\u540C\u6B65 \xB7 \u5DF2\u6682\u505C" : "\u4E91\u540C\u6B65 \xB7 \u5F85\u547D");
+  plugin.failures.failedPaths.clear();
+  ops.clearRetry(plugin);
+  ops.stopWatch(plugin);
+  ops.startWatch(plugin);
+  if (!plugin.run.syncing) ops.setStatus(plugin, plugin.settings.paused ? "\u4E91\u540C\u6B65 \xB7 \u5DF2\u6682\u505C" : "\u4E91\u540C\u6B65 \xB7 \u5F85\u547D");
 }
 
 // src/plugin/update.ts
+var update_exports = {};
+__export(update_exports, {
+  changelogEntries: () => changelogEntries,
+  checkUpdate: () => checkUpdate,
+  currentVersion: () => currentVersion,
+  githubRelease: () => githubRelease,
+  installedVersion: () => installedVersion,
+  pluginDir: () => pluginDir,
+  readDiskVersion: () => readDiskVersion,
+  runningVersion: () => runningVersion,
+  updateMode: () => updateMode
+});
 var import_obsidian18 = require("obsidian");
 
 // src/changelog.ts
@@ -3534,10 +3616,10 @@ function runningVersion(plugin) {
   return plugin.manifest.version;
 }
 function installedVersion(plugin) {
-  return plugin.diskVersion && isNewerVersion(plugin.diskVersion, plugin.manifest.version) ? plugin.diskVersion : plugin.manifest.version;
+  return plugin.updates.diskVersion && isNewerVersion(plugin.updates.diskVersion, plugin.manifest.version) ? plugin.updates.diskVersion : plugin.manifest.version;
 }
 function currentVersion(plugin) {
-  return plugin.installedVersion();
+  return ops.installedVersion(plugin);
 }
 function pluginDir(plugin) {
   const cfg = plugin.app.vault.configDir || ".obsidian";
@@ -3549,12 +3631,12 @@ function pluginDir(plugin) {
 async function readDiskVersion(plugin) {
   var _a;
   try {
-    const raw = await plugin.app.vault.adapter.read(`${plugin.pluginDir()}/manifest.json`);
+    const raw = await plugin.app.vault.adapter.read(`${ops.pluginDir(plugin)}/manifest.json`);
     const v = (_a = JSON.parse(raw)) == null ? void 0 : _a.version;
-    if (typeof v === "string" && v) plugin.diskVersion = v;
+    if (typeof v === "string" && v) plugin.updates.diskVersion = v;
   } catch (e) {
   }
-  return plugin.currentVersion();
+  return ops.currentVersion(plugin);
 }
 function updateMode(plugin) {
   if (plugin.settings.updateMode === "auto" || plugin.settings.updateMode === "notify" || plugin.settings.updateMode === "off") {
@@ -3566,7 +3648,7 @@ async function githubRelease(plugin) {
   var _a;
   const manifestUrl = `${GITHUB_DL_LATEST}/manifest.json`;
   try {
-    const man = await plugin.getJsonOnce(manifestUrl, 6e3);
+    const man = await ops.getJsonOnce(plugin, manifestUrl, 6e3);
     const ver = String((_a = man == null ? void 0 : man.version) != null ? _a : "");
     if (!ver) return null;
     return {
@@ -3584,24 +3666,24 @@ async function githubRelease(plugin) {
 }
 async function checkUpdate(plugin, silent, manual = false) {
   var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j, _k, _l;
-  if (plugin.updateBusy) {
-    if (manual) plugin.updateUserClicked = true;
+  if (plugin.updates.busy) {
+    if (manual) plugin.updates.userClicked = true;
     return;
   }
-  if (!manual && plugin.updateMode() === "off") return;
-  if (silent && Date.now() - plugin.lastCheckAt < 6e4) return;
-  plugin.lastCheckAt = Date.now();
-  if (plugin.syncing && !manual) {
-    globalThis.setTimeout(() => void plugin.checkUpdate(silent, manual), 6e4);
+  if (!manual && ops.updateMode(plugin) === "off") return;
+  if (silent && Date.now() - plugin.updates.lastCheckAt < 6e4) return;
+  plugin.updates.lastCheckAt = Date.now();
+  if (plugin.run.syncing && !manual) {
+    globalThis.setTimeout(() => void ops.checkUpdate(plugin, silent, manual), 6e4);
     return;
   }
-  plugin.updateBusy = true;
-  if (manual) plugin.updateUserClicked = true;
+  plugin.updates.busy = true;
+  if (manual) plugin.updates.userClicked = true;
   let updNotice = null;
   try {
     const [info, gh] = await Promise.all([
-      plugin.getJsonOnce("/v1/plugin/latest", 6e3),
-      plugin.githubRelease()
+      ops.getJsonOnce(plugin, "/v1/plugin/latest", 6e3),
+      ops.githubRelease(plugin)
     ]);
     const srvVer = String((_a = info == null ? void 0 : info.version) != null ? _a : "");
     const ghVer = String((_b = gh == null ? void 0 : gh.version) != null ? _b : "");
@@ -3624,21 +3706,21 @@ async function checkUpdate(plugin, silent, manual = false) {
       pack = gh;
     }
     if (remote) {
-      plugin.latestRemote = { version: remote, checkedAt: Date.now() };
-      plugin.remoteNotes = (pack == null ? void 0 : pack.source) === "server" && Array.isArray(info == null ? void 0 : info.notes) ? info.notes.map((x) => String(x)) : [];
+      plugin.updates.latestRemote = { version: remote, checkedAt: Date.now() };
+      plugin.updates.remoteNotes = (pack == null ? void 0 : pack.source) === "server" && Array.isArray(info == null ? void 0 : info.notes) ? info.notes.map((x) => String(x)) : [];
     }
     if (!remote) {
-      if (!silent || plugin.updateUserClicked) new import_obsidian18.Notice("\u68C0\u67E5\u66F4\u65B0\u5931\u8D25\uFF1A\u670D\u52A1\u5668\u548C GitHub \u90FD\u8FDE\u4E0D\u4E0A", 6e3);
+      if (!silent || plugin.updates.userClicked) new import_obsidian18.Notice("\u68C0\u67E5\u66F4\u65B0\u5931\u8D25\uFF1A\u670D\u52A1\u5668\u548C GitHub \u90FD\u8FDE\u4E0D\u4E0A", 6e3);
       return;
     }
-    const cur = await plugin.readDiskVersion();
+    const cur = await ops.readDiskVersion(plugin);
     const done = (_f = plugin.settings.installedVersion) != null ? _f : "";
     const baseline = isNewerVersion(done, cur) ? done : cur;
     if (!remote || !isNewerVersion(remote, baseline)) {
-      if (!silent || plugin.updateUserClicked) new import_obsidian18.Notice(`\u5DF2\u662F\u6700\u65B0\u7248\u672C ${cur}`);
+      if (!silent || plugin.updates.userClicked) new import_obsidian18.Notice(`\u5DF2\u662F\u6700\u65B0\u7248\u672C ${cur}`);
       return;
     }
-    if (plugin.updateMode() === "notify" && !manual && !plugin.updateUserClicked) {
+    if (ops.updateMode(plugin) === "notify" && !manual && !plugin.updates.userClicked) {
       new import_obsidian18.Notice(`\u53D1\u73B0\u65B0\u7248\u672C ${remote}\uFF0C\u53EF\u5728\u8BBE\u7F6E\u91CC\u624B\u52A8\u66F4\u65B0`, 8e3);
       return;
     }
@@ -3651,7 +3733,7 @@ async function checkUpdate(plugin, silent, manual = false) {
     updNotice = new import_obsidian18.Notice(`\u6B63\u5728\u66F4\u65B0\u5230 ${remote}\u2026`, 0);
     const expected = String((_j = pack == null ? void 0 : pack.sha256) != null ? _j : "");
     const expectSize = Number((_k = pack == null ? void 0 : pack.size) != null ? _k : 0);
-    const buf = await plugin.getBin(pack.mainUrl, 18e4);
+    const buf = await ops.getBin(plugin, pack.mainUrl, 18e4);
     if (expectSize > 0 && buf.byteLength !== expectSize) {
       throw new Error(`\u4E0B\u8F7D\u4E0D\u5B8C\u6574\uFF1A${buf.byteLength}/${expectSize} \u5B57\u8282`);
     }
@@ -3663,7 +3745,7 @@ async function checkUpdate(plugin, silent, manual = false) {
         throw new Error(`\u63D2\u4EF6\u5305\u6821\u9A8C\u5931\u8D25\uFF1Asha256 ${got.slice(0, 12)}\u2026 != ${expected.slice(0, 12)}\u2026`);
       }
     }
-    const dir = plugin.pluginDir();
+    const dir = ops.pluginDir(plugin);
     const adapter = plugin.app.vault.adapter;
     await adapter.writeBinary(`${dir}/main.js.new`, buf);
     try {
@@ -3681,15 +3763,15 @@ async function checkUpdate(plugin, silent, manual = false) {
       JSON.stringify(manOk != null ? manOk : { ...plugin.manifest, version: remote }, null, "	")
     );
     try {
-      const css = await plugin.getText(pack.stylesUrl);
+      const css = await ops.getText(plugin, pack.stylesUrl);
       if (css.trim()) await adapter.write(`${dir}/styles.css`, css);
     } catch (e) {
     }
     plugin.settings.installedVersion = remote;
-    plugin.diskVersion = remote;
-    await plugin.persist();
+    plugin.updates.diskVersion = remote;
+    await ops.persist(plugin);
     updNotice.hide();
-    if (!silent || plugin.updateUserClicked) {
+    if (!silent || plugin.updates.userClicked) {
       try {
         new UpdateReadyModal(this, remote).open();
       } catch (e) {
@@ -3699,7 +3781,7 @@ async function checkUpdate(plugin, silent, manual = false) {
       new import_obsidian18.Notice(`\u63D2\u4EF6\u5DF2\u66F4\u65B0\u5230 ${remote}\uFF0C\u91CD\u542F Obsidian \u540E\u751F\u6548`, 1e4);
     }
   } catch (e) {
-    if (!silent || plugin.updateUserClicked) {
+    if (!silent || plugin.updates.userClicked) {
       new import_obsidian18.Notice(`\u66F4\u65B0\u5931\u8D25\uFF1A${(_l = e == null ? void 0 : e.message) != null ? _l : e}\uFF1B\u53EF\u4EE5\u5728 BRAT \u91CC\u70B9 Check for updates \u66F4\u65B0`, 12e3);
     }
   } finally {
@@ -3707,62 +3789,86 @@ async function checkUpdate(plugin, silent, manual = false) {
       updNotice == null ? void 0 : updNotice.hide();
     } catch (e) {
     }
-    plugin.updateBusy = false;
-    plugin.updateUserClicked = false;
+    plugin.updates.busy = false;
+    plugin.updates.userClicked = false;
   }
 }
 function changelogEntries(plugin) {
   const list = CHANGELOG.map((e) => ({ ...e, items: [...e.items] }));
-  const remoteVer = plugin.latestRemote.version;
-  if (remoteVer && plugin.remoteNotes.length) {
+  const remoteVer = plugin.updates.latestRemote.version;
+  if (remoteVer && plugin.updates.remoteNotes.length) {
     const hit = list.find((e) => e.version === remoteVer);
-    if (hit) hit.items = [...plugin.remoteNotes];
-    else list.unshift({ version: remoteVer, date: "", items: [...plugin.remoteNotes] });
+    if (hit) hit.items = [...plugin.updates.remoteNotes];
+    else list.unshift({ version: remoteVer, date: "", items: [...plugin.updates.remoteNotes] });
   }
   return list;
 }
 
 // src/plugin/schedule.ts
+var schedule_exports = {};
+__export(schedule_exports, {
+  cancelSync: () => cancelSync,
+  clearRetry: () => clearRetry,
+  confirmRebuildBaseline: () => confirmRebuildBaseline,
+  connectionKey: () => connectionKey,
+  enqueueSync: () => enqueueSync,
+  ensureConnectionState: () => ensureConnectionState,
+  gateReason: () => gateReason,
+  nextRetryDelay: () => nextRetryDelay,
+  noteFullFailure: () => noteFullFailure,
+  queuedSyncSnapshot: () => queuedSyncSnapshot,
+  resetQueuedSync: () => resetQueuedSync,
+  restartTimer: () => restartTimer,
+  resumeFromBackground: () => resumeFromBackground,
+  scheduleQueuedRerun: () => scheduleQueuedRerun,
+  setReadOnlyGate: () => setReadOnlyGate,
+  startWatch: () => startWatch,
+  stopTimer: () => stopTimer,
+  stopWatch: () => stopWatch,
+  sync: () => sync,
+  watchBackoff: () => watchBackoff,
+  watchLoop: () => watchLoop
+});
 var import_obsidian19 = require("obsidian");
 function restartTimer(plugin) {
-  plugin.stopTimer();
+  ops.stopTimer(plugin);
   if (plugin.settings.paused) return;
-  const mins = plugin.watchDegraded ? 5 : Number(plugin.settings.autoSyncMinutes);
+  const mins = plugin.sched.watchDegraded ? 5 : Number(plugin.settings.autoSyncMinutes);
   if (!mins || mins <= 0) return;
-  plugin.timer = globalThis.setInterval(() => {
-    if (!plugin.syncing) void plugin.sync(false, plugin.settings.schedulerMode !== "legacy", true, "timer");
+  plugin.sched.timer = globalThis.setInterval(() => {
+    if (!plugin.run.syncing) void ops.sync(plugin, false, plugin.settings.schedulerMode !== "legacy", true, "timer");
   }, mins * 60 * 1e3);
-  plugin.registerInterval(plugin.timer);
+  plugin.registerInterval(plugin.sched.timer);
 }
 function stopTimer(plugin) {
-  if (plugin.timer !== null) {
-    globalThis.clearInterval(plugin.timer);
-    plugin.timer = null;
+  if (plugin.sched.timer !== null) {
+    globalThis.clearInterval(plugin.sched.timer);
+    plugin.sched.timer = null;
   }
 }
 function startWatch(plugin) {
-  plugin.stopWatch();
+  ops.stopWatch(plugin);
   if (!plugin.settings.realtime || !plugin.settings.serverUrl || plugin.settings.paused) return;
-  if (plugin.readOnlyGate) return;
-  plugin.watchStopped = false;
-  const gen = ++plugin.watchGen;
-  void plugin.watchLoop(gen);
+  if (plugin.sched.readOnlyGate) return;
+  plugin.sched.watchStopped = false;
+  const gen = ++plugin.sched.watchGen;
+  void ops.watchLoop(plugin, gen);
 }
 function stopWatch(plugin) {
-  plugin.watchStopped = true;
-  plugin.watchGen++;
-  if (plugin.watchTimer !== null) {
-    globalThis.clearTimeout(plugin.watchTimer);
-    plugin.watchTimer = null;
+  plugin.sched.watchStopped = true;
+  plugin.sched.watchGen++;
+  if (plugin.sched.watchTimer !== null) {
+    globalThis.clearTimeout(plugin.sched.watchTimer);
+    plugin.sched.watchTimer = null;
   }
 }
 function watchBackoff(plugin) {
-  plugin.watchFailures++;
-  if (plugin.watchFailures >= 3) {
-    plugin.watchDegraded = true;
-    plugin.stopWatch();
-    plugin.restartTimer();
-    plugin.setStatus("\u4E91\u540C\u6B65 \xB7 \u5B9E\u65F6\u964D\u7EA7\uFF0C\u6BCF 5 \u5206\u949F\u68C0\u67E5");
+  plugin.sched.watchFailures++;
+  if (plugin.sched.watchFailures >= 3) {
+    plugin.sched.watchDegraded = true;
+    ops.stopWatch(plugin);
+    ops.restartTimer(plugin);
+    ops.setStatus(plugin, "\u4E91\u540C\u6B65 \xB7 \u5B9E\u65F6\u964D\u7EA7\uFF0C\u6BCF 5 \u5206\u949F\u68C0\u67E5");
     new import_obsidian19.Notice("\u5B9E\u65F6\u540C\u6B65\u8FDE\u7EED\u5931\u8D25\uFF0C\u5DF2\u964D\u7EA7\u4E3A\u6BCF 5 \u5206\u949F\u68C0\u67E5\uFF1B\u6062\u590D\u540E\u81EA\u52A8\u56DE\u5230\u5B9E\u65F6", 8e3);
     return false;
   }
@@ -3770,41 +3876,43 @@ function watchBackoff(plugin) {
 }
 async function watchLoop(plugin, gen) {
   var _a, _b, _c;
-  const alive = () => !plugin.watchStopped && gen === plugin.watchGen;
+  const alive = () => !plugin.sched.watchStopped && gen === plugin.sched.watchGen;
   while (alive()) {
     let changed = false;
     try {
-      const res = await plugin.req(
+      const res = await ops.req(
+        plugin,
         {
-          url: plugin.url(
+          url: ops.url(
+            plugin,
             `/v1/watch?vault=${encodeURIComponent(plugin.settings.vaultId)}&since=${plugin.settings.lastRev}&timeout=25`
           ),
           method: "GET",
-          headers: plugin.headers(),
+          headers: ops.headers(plugin),
           throw: false
         },
         35e3
       );
       if (!alive()) return;
       if (res.status === 200) {
-        plugin.watchFailures = 0;
+        plugin.sched.watchFailures = 0;
         const rev = Number((_a = res.json) == null ? void 0 : _a.rev);
-        if (rev > 0) plugin.lastKnownServerRev = rev;
+        if (rev > 0) plugin.sched.lastKnownServerRev = rev;
       }
       if (res.status === 200 && ((_b = res.json) == null ? void 0 : _b.changed)) {
         changed = true;
-        if (plugin.syncing) plugin.enqueueSync(false, true, "watch");
-        else await plugin.sync(false, true, true, "watch");
+        if (plugin.run.syncing) ops.enqueueSync(plugin, false, true, "watch");
+        else await ops.sync(plugin, false, true, true, "watch");
       } else if (res.status === 401 || res.status === 403) {
-        plugin.stopWatch();
-        plugin.setStatus("\u4E91\u540C\u6B65 \xB7 \u4EE4\u724C\u5931\u6548");
+        ops.stopWatch(plugin);
+        ops.setStatus(plugin, "\u4E91\u540C\u6B65 \xB7 \u4EE4\u724C\u5931\u6548");
         new import_obsidian19.Notice("\u540C\u6B65\u4EE4\u724C\u5DF2\u5931\u6548\uFF08401/403\uFF09\uFF0C\u5B9E\u65F6\u540C\u6B65\u5DF2\u505C\u6B62\uFF1B\u8BF7\u5230\u63D2\u4EF6\u8BBE\u7F6E\u66F4\u65B0\u4EE4\u724C", 12e3);
         return;
       } else if (isSoftWatchHttpStatus(res.status)) {
         await sleep(1200);
         continue;
       } else if (res.status >= 400) {
-        if (!plugin.watchBackoff()) return;
+        if (!ops.watchBackoff(plugin)) return;
         await sleep(1e4);
         continue;
       }
@@ -3814,81 +3922,81 @@ async function watchLoop(plugin, gen) {
         await sleep(1200);
         continue;
       }
-      if (!plugin.watchBackoff()) return;
+      if (!ops.watchBackoff(plugin)) return;
       await sleep(1e4);
       continue;
     }
     if (!alive()) return;
-    await sleep(changed ? plugin.failCount > 0 ? 15e3 : 3e3 : 1200);
+    await sleep(changed ? plugin.sched.failCount > 0 ? 15e3 : 3e3 : 1200);
   }
 }
 function cancelSync(plugin) {
-  if (!plugin.syncing) return;
-  plugin.cancelRequested = true;
-  plugin.cancelToken = plugin.currentToken;
-  plugin.runToken++;
-  plugin.resetQueuedSync();
-  plugin.progressNotice = null;
-  plugin.progressTextEl = null;
-  plugin.setStatus("\u4E91\u540C\u6B65 \xB7 \u6B63\u5728\u53D6\u6D88\u2026");
+  if (!plugin.run.syncing) return;
+  plugin.run.cancelRequested = true;
+  plugin.run.cancelToken = plugin.run.currentToken;
+  plugin.run.token++;
+  ops.resetQueuedSync(plugin);
+  plugin.status.progressNotice = null;
+  plugin.status.progressTextEl = null;
+  ops.setStatus(plugin, "\u4E91\u540C\u6B65 \xB7 \u6B63\u5728\u53D6\u6D88\u2026");
 }
 function connectionKey(plugin) {
   return `${String(plugin.settings.serverUrl || "").replace(/\/+$/, "")}
 ${plugin.settings.vaultId}`;
 }
 async function ensureConnectionState(plugin) {
-  const key = plugin.connectionKey();
+  const key = ops.connectionKey(plugin);
   if (!plugin.settings.connKey) {
     plugin.settings.connKey = key;
     if (plugin.settings.lastRev > 0) {
       plugin.settings.lastRev = 0;
       plugin.settings.lastFullRescan = 0;
-      plugin.fullRescan = true;
-      plugin.pendingFullReconcile = true;
-      await plugin.persist();
+      plugin.sched.fullRescan = true;
+      plugin.sched.pendingFullReconcile = true;
+      await ops.persist(plugin);
       new import_obsidian19.Notice("\u9996\u6B21\u542F\u7528\u8FDE\u63A5\u6821\u9A8C\uFF0C\u5DF2\u91CD\u7F6E\u540C\u6B65\u6E38\u6807\u5E76\u5168\u91CF\u5BF9\u8D26\u4E00\u6B21", 8e3);
     }
     return;
   }
   if (plugin.settings.connKey === key) return;
   plugin.settings.connKey = key;
-  plugin.files = {};
-  plugin.folders = {};
-  plugin.conflicts = [];
-  plugin.dirty.clear();
-  plugin.dirtyDeleted.clear();
-  plugin.renames = [];
-  plugin.deferred.clear();
-  plugin.skippedEntries = [];
-  plugin.pullFailed.clear();
-  plugin.remoteDeletedDirs.clear();
-  plugin.failedPaths.clear();
-  plugin.folderDirty.clear();
-  plugin.pendingInferredDeletes.clear();
-  plugin.heldLocal.clear();
-  plugin.baselineOrphansPending = false;
-  plugin.lastFullManifestLive.clear();
-  plugin.readOnlyGate = "";
-  plugin.vaultEpoch = "";
-  plugin.pendingEpoch = "";
+  plugin.index.files = {};
+  plugin.index.folders = {};
+  plugin.conflict.records = [];
+  plugin.queue.dirty.clear();
+  plugin.queue.dirtyDeleted.clear();
+  plugin.queue.renames = [];
+  plugin.run.deferred.clear();
+  plugin.run.skippedEntries = [];
+  plugin.run.pullFailed.clear();
+  plugin.queue.remoteDeletedDirs.clear();
+  plugin.failures.failedPaths.clear();
+  plugin.queue.folderDirty.clear();
+  plugin.queue.pendingInferredDeletes.clear();
+  plugin.queue.heldLocal.clear();
+  plugin.sched.baselineOrphansPending = false;
+  plugin.sched.lastFullManifestLive.clear();
+  plugin.sched.readOnlyGate = "";
+  plugin.sched.vaultEpoch = "";
+  plugin.sched.pendingEpoch = "";
   plugin.settings.lastRev = 0;
   plugin.settings.lastFullRescan = 0;
-  plugin.fullRescan = true;
-  plugin.pendingFullReconcile = true;
-  await plugin.persist();
-  await plugin.persistQueue();
-  plugin.refreshConflictBadge();
+  plugin.sched.fullRescan = true;
+  plugin.sched.pendingFullReconcile = true;
+  await ops.persist(plugin);
+  await ops.persistQueue(plugin);
+  ops.refreshConflictBadge(plugin);
   new import_obsidian19.Notice("\u670D\u52A1\u5668\u6216\u4ED3\u5E93\u5DF2\u53D8\u66F4\uFF0C\u5DF2\u91CD\u7F6E\u540C\u6B65\u7D22\u5F15\uFF1B\u672C\u8F6E\u4F1A\u5168\u91CF\u62C9\u53D6", 8e3);
 }
 async function setReadOnlyGate(plugin, reason, serverEpoch = "") {
-  if (plugin.readOnlyGate === reason) return;
-  plugin.readOnlyGate = reason;
-  plugin.pendingEpoch = serverEpoch;
-  plugin.pendingFullReconcile = true;
-  plugin.stopWatch();
-  await plugin.persist();
-  await plugin.persistQueue();
-  plugin.setStatus("\u4E91\u540C\u6B65 \xB7 \u9700\u786E\u8BA4");
+  if (plugin.sched.readOnlyGate === reason) return;
+  plugin.sched.readOnlyGate = reason;
+  plugin.sched.pendingEpoch = serverEpoch;
+  plugin.sched.pendingFullReconcile = true;
+  ops.stopWatch(plugin);
+  await ops.persist(plugin);
+  await ops.persistQueue(plugin);
+  ops.setStatus(plugin, "\u4E91\u540C\u6B65 \xB7 \u9700\u786E\u8BA4");
   const why = reason === "epoch" ? "\u670D\u52A1\u5668\u4ED3\u5E93\u88AB\u91CD\u5EFA\uFF08\u6362\u5E93\uFF09" : reason === "rollback" ? "\u670D\u52A1\u5668\u7248\u672C\u56DE\u9000" : "\u79BB\u7EBF\u8FC7\u4E45\uFF0C\u90E8\u5206\u5220\u9664\u8BB0\u5F55\u5DF2\u8FC7\u671F";
   new import_obsidian19.Notice(
     `\u540C\u6B65\u4FDD\u62A4\uFF1A${why}\u3002\u786E\u8BA4\u524D\u4E0D\u4F1A\u63A8\u9001\u6216\u5220\u9664\u3002\u8BF7\u8FD0\u884C\u547D\u4EE4\u300C\u786E\u8BA4\u5E76\u91CD\u5EFA\u540C\u6B65\u57FA\u7EBF\u300D\u6216\u5728\u8BBE\u7F6E\u91CC\u70B9\u6309\u94AE\u6062\u590D\u3002`,
@@ -3896,67 +4004,67 @@ async function setReadOnlyGate(plugin, reason, serverEpoch = "") {
   );
 }
 async function confirmRebuildBaseline(plugin) {
-  if (!plugin.readOnlyGate) {
+  if (!plugin.sched.readOnlyGate) {
     new import_obsidian19.Notice("\u5F53\u524D\u6CA1\u6709\u5F85\u786E\u8BA4\u7684\u540C\u6B65\u4FDD\u62A4");
     return;
   }
-  if (plugin.pendingEpoch) plugin.vaultEpoch = plugin.pendingEpoch;
-  plugin.readOnlyGate = "";
-  plugin.pendingEpoch = "";
+  if (plugin.sched.pendingEpoch) plugin.sched.vaultEpoch = plugin.sched.pendingEpoch;
+  plugin.sched.readOnlyGate = "";
+  plugin.sched.pendingEpoch = "";
   plugin.settings.lastRev = 0;
-  plugin.pendingFullReconcile = true;
-  plugin.baselineOrphansPending = true;
-  plugin.lastFullManifestLive.clear();
-  plugin.deferred.clear();
-  plugin.pullFailed.clear();
-  await plugin.persist();
-  await plugin.persistQueue();
-  plugin.startWatch();
-  void plugin.sync(true, false, false, "manual");
+  plugin.sched.pendingFullReconcile = true;
+  plugin.sched.baselineOrphansPending = true;
+  plugin.sched.lastFullManifestLive.clear();
+  plugin.run.deferred.clear();
+  plugin.run.pullFailed.clear();
+  await ops.persist(plugin);
+  await ops.persistQueue(plugin);
+  ops.startWatch(plugin);
+  void ops.sync(plugin, true, false, false, "manual");
 }
 function enqueueSync(plugin, manual, quiet, trigger) {
-  const next = queueSyncRequest(plugin.queuedSyncSnapshot(), { manual, quiet, trigger });
-  plugin.pendingSync = next.pending;
-  plugin.pendingManual = next.manual;
-  plugin.pendingQuiet = next.quiet;
-  plugin.pendingTrigger = next.trigger;
+  const next = queueSyncRequest(ops.queuedSyncSnapshot(plugin), { manual, quiet, trigger });
+  plugin.run.pendingSync = next.pending;
+  plugin.run.pendingManual = next.manual;
+  plugin.run.pendingQuiet = next.quiet;
+  plugin.run.pendingTrigger = next.trigger;
 }
 function queuedSyncSnapshot(plugin) {
   return {
-    pending: plugin.pendingSync,
-    manual: plugin.pendingManual,
-    quiet: plugin.pendingQuiet,
-    trigger: plugin.pendingTrigger
+    pending: plugin.run.pendingSync,
+    manual: plugin.run.pendingManual,
+    quiet: plugin.run.pendingQuiet,
+    trigger: plugin.run.pendingTrigger
   };
 }
 function resetQueuedSync(plugin) {
-  plugin.pendingSync = EMPTY_QUEUED_SYNC.pending;
-  plugin.pendingManual = EMPTY_QUEUED_SYNC.manual;
-  plugin.pendingQuiet = EMPTY_QUEUED_SYNC.quiet;
-  plugin.pendingTrigger = EMPTY_QUEUED_SYNC.trigger;
+  plugin.run.pendingSync = EMPTY_QUEUED_SYNC.pending;
+  plugin.run.pendingManual = EMPTY_QUEUED_SYNC.manual;
+  plugin.run.pendingQuiet = EMPTY_QUEUED_SYNC.quiet;
+  plugin.run.pendingTrigger = EMPTY_QUEUED_SYNC.trigger;
 }
 function scheduleQueuedRerun(plugin) {
-  const args = queuedRerunArgs(plugin.queuedSyncSnapshot());
-  plugin.resetQueuedSync();
-  if (plugin.pendingSyncTimer !== null) globalThis.clearTimeout(plugin.pendingSyncTimer);
-  plugin.pendingSyncTimer = globalThis.setTimeout(() => {
-    plugin.pendingSyncTimer = null;
-    void plugin.sync(args.manual, args.incremental, args.quiet, args.trigger);
+  const args = queuedRerunArgs(ops.queuedSyncSnapshot(plugin));
+  ops.resetQueuedSync(plugin);
+  if (plugin.run.pendingTimer !== null) globalThis.clearTimeout(plugin.run.pendingTimer);
+  plugin.run.pendingTimer = globalThis.setTimeout(() => {
+    plugin.run.pendingTimer = null;
+    void ops.sync(plugin, args.manual, args.incremental, args.quiet, args.trigger);
   }, 1500);
 }
 function gateReason(plugin) {
-  return plugin.readOnlyGate;
+  return plugin.sched.readOnlyGate;
 }
 async function sync(plugin, manual, incremental = false, quiet = false, trigger = "") {
   var _a, _b, _c, _d;
-  if (plugin.readOnlyGate) {
-    plugin.setStatus("\u4E91\u540C\u6B65 \xB7 \u9700\u786E\u8BA4");
+  if (plugin.sched.readOnlyGate) {
+    ops.setStatus(plugin, "\u4E91\u540C\u6B65 \xB7 \u9700\u786E\u8BA4");
     if (manual) new import_obsidian19.Notice("\u540C\u6B65\u4FDD\u62A4\u4E2D\uFF1A\u8BF7\u5148\u8FD0\u884C\u300C\u786E\u8BA4\u5E76\u91CD\u5EFA\u540C\u6B65\u57FA\u7EBF\u300D", 8e3);
     return;
   }
   if (plugin.settings.paused && !manual) return;
-  if (plugin.syncing) {
-    plugin.enqueueSync(manual, quiet, trigger || (manual ? "manual" : ""));
+  if (plugin.run.syncing) {
+    ops.enqueueSync(plugin, manual, quiet, trigger || (manual ? "manual" : ""));
     if (manual) new import_obsidian19.Notice("\u6B63\u5728\u540C\u6B65\u4E2D\uFF0C\u5B8C\u6210\u540E\u518D\u8DD1\u4E00\u8F6E");
     return;
   }
@@ -3964,182 +4072,182 @@ async function sync(plugin, manual, incremental = false, quiet = false, trigger 
     if (manual) new import_obsidian19.Notice("\u5148\u5230\u63D2\u4EF6\u8BBE\u7F6E\u91CC\u586B\u670D\u52A1\u5668\u5730\u5740");
     return;
   }
-  plugin.cancelRequested = false;
-  await plugin.ensureConnectionState();
-  if (plugin.syncing) {
-    plugin.enqueueSync(manual, quiet, trigger || (manual ? "manual" : ""));
+  plugin.run.cancelRequested = false;
+  await ops.ensureConnectionState(plugin);
+  if (plugin.run.syncing) {
+    ops.enqueueSync(plugin, manual, quiet, trigger || (manual ? "manual" : ""));
     if (manual) new import_obsidian19.Notice("\u6B63\u5728\u540C\u6B65\u4E2D\uFF0C\u5B8C\u6210\u540E\u518D\u8DD1\u4E00\u8F6E");
     return;
   }
-  if (plugin.cancelRequested) {
-    plugin.cancelRequested = false;
+  if (plugin.run.cancelRequested) {
+    plugin.run.cancelRequested = false;
     if (manual) new import_obsidian19.Notice("\u5DF2\u53D6\u6D88\u672C\u8F6E\u540C\u6B65", 4e3);
     return;
   }
   const legacy = plugin.settings.schedulerMode === "legacy";
-  if (!legacy && !plugin.fullRescan && !plugin.pendingFullReconcile && plugin.settings.lastRev > 0 && !isLightSyncTrigger(trigger)) {
+  if (!legacy && !plugin.sched.fullRescan && !plugin.sched.pendingFullReconcile && plugin.settings.lastRev > 0 && !isLightSyncTrigger(trigger)) {
     const hours = Number((_a = plugin.settings.fullReconcileHours) != null ? _a : 24) || 24;
-    const last = plugin.lastFullReconcile || Number((_b = plugin.settings.lastFullRescan) != null ? _b : 0);
+    const last = plugin.sched.lastFullReconcile || Number((_b = plugin.settings.lastFullRescan) != null ? _b : 0);
     if (Date.now() - last > hours * 3600 * 1e3 || Date.now() < last) {
-      plugin.pendingFullReconcile = true;
-      void plugin.persistQueue();
+      plugin.sched.pendingFullReconcile = true;
+      void ops.persistQueue(plugin);
     }
   }
-  if (legacy && !plugin.fullRescan && plugin.settings.lastRev > 0 && Date.now() - Number((_c = plugin.settings.lastFullRescan) != null ? _c : 0) > 7 * 24 * 3600 * 1e3) {
-    plugin.fullRescan = true;
+  if (legacy && !plugin.sched.fullRescan && plugin.settings.lastRev > 0 && Date.now() - Number((_c = plugin.settings.lastFullRescan) != null ? _c : 0) > 7 * 24 * 3600 * 1e3) {
+    plugin.sched.fullRescan = true;
   }
   const fullDecision = shouldRunFull({
     manual,
     trigger,
     lastRev: plugin.settings.lastRev,
-    fullRescan: plugin.fullRescan,
-    pendingFullReconcile: plugin.pendingFullReconcile,
+    fullRescan: plugin.sched.fullRescan,
+    pendingFullReconcile: plugin.sched.pendingFullReconcile,
     legacy,
     incremental,
-    knownServerRev: plugin.lastKnownServerRev,
-    lastFullFailAt: plugin.lastFullFailAt,
-    fullBackoffMs: plugin.fullBackoffMs
+    knownServerRev: plugin.sched.lastKnownServerRev,
+    lastFullFailAt: plugin.sched.lastFullFailAt,
+    fullBackoffMs: plugin.sched.fullBackoffMs
   });
   const runFull = fullDecision.runFull;
-  if (!runFull && (plugin.fullRescan || plugin.pendingFullReconcile) && (fullDecision.reason === "full-backoff" || fullDecision.reason === "small-gap")) {
+  if (!runFull && (plugin.sched.fullRescan || plugin.sched.pendingFullReconcile) && (fullDecision.reason === "full-backoff" || fullDecision.reason === "small-gap")) {
     console.warn("[cloud-merge-sync] \u63A8\u8FDF\u5168\u91CF\u5BF9\u8D26\uFF0C\u672C\u8F6E\u6539\u589E\u91CF\uFF1A", fullDecision.reason);
   }
-  plugin.syncing = true;
-  plugin.lastTick = Date.now();
-  plugin.clearRetry();
-  const token = ++plugin.runToken;
-  plugin.currentToken = token;
-  plugin.stats = { push: 0, pull: 0, del: 0, conflict: 0, moved: 0, dirs: 0, failed: 0, skipped: 0, kept: 0, hashCalls: 0, hashedBytes: 0, sweepMs: 0, manifestEntries: 0, trigger: "", mode: "" };
-  plugin.stats.trigger = trigger || (manual ? "manual" : incremental ? "incremental" : "auto");
-  plugin.stats.mode = runFull ? "full" : "incremental";
-  plugin.failedPaths.clear();
-  plugin.runIssues = { conflict: 0, backup: 0, deleteRefused: 0, oversize: 0, sample: [] };
-  plugin.progress = { phase: "", done: 0, total: 0, bytesDone: 0, bytesTotal: 0 };
-  plugin.speedSamples = [];
-  plugin.lastSpeedBps = null;
-  plugin.transferBytes = 0;
-  plugin.backgroundPaused = false;
-  plugin.setStatus("\u4E91\u540C\u6B65 \xB7 \u540C\u6B65\u4E2D\u2026");
-  plugin.progressNotice = null;
-  plugin.progressTextEl = null;
+  plugin.run.syncing = true;
+  plugin.sched.lastTick = Date.now();
+  ops.clearRetry(plugin);
+  const token = ++plugin.run.token;
+  plugin.run.currentToken = token;
+  plugin.run.stats = { push: 0, pull: 0, del: 0, conflict: 0, moved: 0, dirs: 0, failed: 0, skipped: 0, kept: 0, hashCalls: 0, hashedBytes: 0, sweepMs: 0, manifestEntries: 0, trigger: "", mode: "" };
+  plugin.run.stats.trigger = trigger || (manual ? "manual" : incremental ? "incremental" : "auto");
+  plugin.run.stats.mode = runFull ? "full" : "incremental";
+  plugin.failures.failedPaths.clear();
+  plugin.run.issues = { conflict: 0, backup: 0, deleteRefused: 0, oversize: 0, sample: [] };
+  plugin.run.progress = { phase: "", done: 0, total: 0, bytesDone: 0, bytesTotal: 0 };
+  plugin.status.speedSamples = [];
+  plugin.status.lastSpeedBps = null;
+  plugin.run.transferBytes = 0;
+  plugin.run.backgroundPaused = false;
+  ops.setStatus(plugin, "\u4E91\u540C\u6B65 \xB7 \u540C\u6B65\u4E2D\u2026");
+  plugin.status.progressNotice = null;
+  plugin.status.progressTextEl = null;
   let ok = false;
   try {
     if (runFull) {
-      plugin.lastFullAttempt = Date.now();
-      void plugin.persistQueue();
+      plugin.sched.lastFullAttempt = Date.now();
+      void ops.persistQueue(plugin);
       const first = plugin.settings.lastRev === 0;
-      const pulled = await plugin.pullChanges(plugin.fullRescan);
+      const pulled = await ops.pullChanges(plugin, plugin.sched.fullRescan);
       if (!pulled) {
-        if (plugin.readOnlyGate) throw new Error(SUPERSEDED);
+        if (plugin.sched.readOnlyGate) throw new Error(SUPERSEDED);
         throw new Error(
           `${first ? "\u9996\u6B21\u540C\u6B65" : "\u5168\u91CF\u91CD\u626B"}\u62C9\u53D6\u672A\u5B8C\u6210\uFF0C\u5DF2\u4E2D\u6B62\u4E0A\u4F20\uFF0C\u907F\u514D\u628A\u4E91\u7AEF\u6587\u4EF6\u8BEF\u5224\u4E3A\u672C\u5730\u5220\u9664\uFF1B\u7A0D\u540E\u4F1A\u81EA\u52A8\u91CD\u8BD5`
         );
       }
-      await plugin.persist();
-      await plugin.pushChanges(false);
-      await plugin.pullChanges();
-      await plugin.persist();
-      plugin.fullRescan = false;
+      await ops.persist(plugin);
+      await ops.pushChanges(plugin, false);
+      await ops.pullChanges(plugin);
+      await ops.persist(plugin);
+      plugin.sched.fullRescan = false;
       plugin.settings.lastFullRescan = Date.now();
-      plugin.lastFullReconcile = Date.now();
-      plugin.pendingFullReconcile = false;
-      plugin.pendingInferredDeletes.clear();
-      plugin.fullFailStreak = 0;
-      plugin.lastFullFailAt = 0;
-      plugin.fullBackoffMs = 0;
-      await plugin.persistQueue();
+      plugin.sched.lastFullReconcile = Date.now();
+      plugin.sched.pendingFullReconcile = false;
+      plugin.queue.pendingInferredDeletes.clear();
+      plugin.sched.fullFailStreak = 0;
+      plugin.sched.lastFullFailAt = 0;
+      plugin.sched.fullBackoffMs = 0;
+      await ops.persistQueue(plugin);
     } else {
-      plugin.statSweep();
-      const pulled = await plugin.pullChanges();
+      ops.statSweep(plugin);
+      const pulled = await ops.pullChanges(plugin);
       if (!pulled) {
-        if (plugin.readOnlyGate) throw new Error(SUPERSEDED);
+        if (plugin.sched.readOnlyGate) throw new Error(SUPERSEDED);
         throw new Error("\u62C9\u53D6\u672A\u5B8C\u6210\uFF0C\u5DF2\u4E2D\u6B62\u4E0A\u4F20\uFF0C\u907F\u514D\u5728\u65E7 base \u4E0A\u76F2\u76EE\u5408\u5E76\uFF1B\u7A0D\u540E\u4F1A\u81EA\u52A8\u91CD\u8BD5");
       }
-      await plugin.persist();
-      await plugin.pushDirty();
-      await plugin.pullChanges();
-      await plugin.persist();
+      await ops.persist(plugin);
+      await ops.pushDirty(plugin);
+      await ops.pullChanges(plugin);
+      await ops.persist(plugin);
     }
     plugin.settings.lastSync = Date.now();
-    await plugin.persist();
-    plugin.failCount = 0;
+    await ops.persist(plugin);
+    plugin.sched.failCount = 0;
     ok = true;
-    const s = plugin.stats;
-    const issues = plugin.issueSummary();
+    const s = plugin.run.stats;
+    const issues = ops.issueSummary(plugin);
     let msg = `\u4E0A\u4F20 ${s.push}\uFF5C\u4E0B\u8F7D ${s.pull}\uFF5C\u5220\u9664 ${s.del}` + (s.dirs ? `\uFF5C\u76EE\u5F55 ${s.dirs}` : "") + (s.conflict ? `\uFF5C\u51B2\u7A81 ${s.conflict}` : "") + (s.moved ? `\uFF5C\u91CD\u547D\u540D ${s.moved}` : "") + (s.skipped ? `\uFF5C\u8DF3\u8FC7 ${s.skipped}` : "") + (s.kept ? `\uFF5C\u4FDD\u7559\u672C\u5730 ${s.kept}` : "") + (s.failed ? `\uFF5C\u5931\u8D25 ${s.failed}` : "");
-    if (s.failed && plugin.failedPaths.size) {
-      const sample = Array.from(plugin.failedPaths).slice(0, 3);
-      msg += `\uFF1B\u5931\u8D25\u793A\u4F8B\uFF1A${sample.join("\u3001")}${plugin.failedPaths.size > 3 ? "\u2026" : ""}`;
+    if (s.failed && plugin.failures.failedPaths.size) {
+      const sample = Array.from(plugin.failures.failedPaths).slice(0, 3);
+      msg += `\uFF1B\u5931\u8D25\u793A\u4F8B\uFF1A${sample.join("\u3001")}${plugin.failures.failedPaths.size > 3 ? "\u2026" : ""}`;
     }
     if (issues) msg += `\uFF5C${issues}`;
-    plugin.recordLog(s.failed === 0, msg);
-    plugin.progress = { phase: "", done: 0, total: 0, bytesDone: 0, bytesTotal: 0 };
-    plugin.speedSamples = [];
-    plugin.lastSpeedBps = null;
-    plugin.refreshConflictBadge();
-    plugin.setStatus(plugin.syncResultStatus(s, issues));
-    if (manual && plugin.settings.conflictPolicy === "manual" && plugin.conflicts.length > 0) {
-      plugin.showConflicts();
-    } else if (!manual && plugin.settings.conflictPolicy === "manual" && plugin.conflicts.length > plugin.conflictNoticeCount) {
+    ops.recordLog(plugin, s.failed === 0, msg);
+    plugin.run.progress = { phase: "", done: 0, total: 0, bytesDone: 0, bytesTotal: 0 };
+    plugin.status.speedSamples = [];
+    plugin.status.lastSpeedBps = null;
+    ops.refreshConflictBadge(plugin);
+    ops.setStatus(plugin, ops.syncResultStatus(plugin, s, issues));
+    if (manual && plugin.settings.conflictPolicy === "manual" && plugin.conflict.records.length > 0) {
+      ops.showConflicts(plugin);
+    } else if (!manual && plugin.settings.conflictPolicy === "manual" && plugin.conflict.records.length > plugin.conflict.noticeCount) {
       new import_obsidian19.Notice(
-        `\u6709 ${plugin.conflicts.length} \u4E2A\u672A\u5904\u7406\u51B2\u7A81\uFF0C\u6253\u5F00\u547D\u4EE4\u9762\u677F\u300C\u67E5\u770B\u672A\u5904\u7406\u7684\u51B2\u7A81\u300D\u5904\u7406`,
+        `\u6709 ${plugin.conflict.records.length} \u4E2A\u672A\u5904\u7406\u51B2\u7A81\uFF0C\u6253\u5F00\u547D\u4EE4\u9762\u677F\u300C\u67E5\u770B\u672A\u5904\u7406\u7684\u51B2\u7A81\u300D\u5904\u7406`,
         8e3
       );
     }
-    plugin.conflictNoticeCount = plugin.conflicts.length;
+    plugin.conflict.noticeCount = plugin.conflict.records.length;
   } catch (e) {
     const msg = String((_d = e == null ? void 0 : e.message) != null ? _d : e);
     if (msg === SUPERSEDED) return;
     console.error("[cloud-merge-sync]", e);
     try {
-      await plugin.persist();
+      await ops.persist(plugin);
     } catch (e2) {
     }
-    plugin.recordLog(false, msg);
-    plugin.progress = { phase: "", done: 0, total: 0, bytesDone: 0, bytesTotal: 0 };
-    plugin.speedSamples = [];
-    plugin.lastSpeedBps = null;
+    ops.recordLog(plugin, false, msg);
+    plugin.run.progress = { phase: "", done: 0, total: 0, bytesDone: 0, bytesTotal: 0 };
+    plugin.status.speedSamples = [];
+    plugin.status.lastSpeedBps = null;
     const brief = shortFailReason(msg);
-    const wait = plugin.nextRetryDelay(msg);
+    const wait = ops.nextRetryDelay(plugin, msg);
     if (wait > 0) {
-      plugin.setStatus(`\u4E91\u540C\u6B65 \xB7 \u4E2D\u65AD\uFF1A${brief}\uFF0C${Math.round(wait / 1e3)}s \u540E\u7EED\u4F20`);
+      ops.setStatus(plugin, `\u4E91\u540C\u6B65 \xB7 \u4E2D\u65AD\uFF1A${brief}\uFF0C${Math.round(wait / 1e3)}s \u540E\u7EED\u4F20`);
     } else {
-      plugin.setStatus(`\u4E91\u540C\u6B65 \xB7 \u5931\u8D25\uFF1A${brief}`);
+      ops.setStatus(plugin, `\u4E91\u540C\u6B65 \xB7 \u5931\u8D25\uFF1A${brief}`);
     }
   } finally {
-    if (!ok && runFull) plugin.noteFullFailure();
-    if (token === plugin.runToken) {
-      plugin.progressNotice = null;
-      plugin.progressTextEl = null;
-      plugin.syncing = false;
-      if (ok && plugin.watchDegraded) {
-        plugin.watchDegraded = false;
-        plugin.watchFailures = 0;
-        plugin.restartTimer();
-        plugin.startWatch();
+    if (!ok && runFull) ops.noteFullFailure(plugin);
+    if (token === plugin.run.token) {
+      plugin.status.progressNotice = null;
+      plugin.status.progressTextEl = null;
+      plugin.run.syncing = false;
+      if (ok && plugin.sched.watchDegraded) {
+        plugin.sched.watchDegraded = false;
+        plugin.sched.watchFailures = 0;
+        ops.restartTimer(plugin);
+        ops.startWatch(plugin);
       }
-      const pushableDirty = Array.from(plugin.dirty).some((p) => !plugin.isUnpushablePath(p));
-      if (plugin.pendingSync || ok && plugin.stats.failed === 0 && (pushableDirty || plugin.dirtyDeleted.size || plugin.renames.length || plugin.folderDirty.size)) {
-        if (!plugin.pendingSync) {
+      const pushableDirty = Array.from(plugin.queue.dirty).some((p) => !ops.isUnpushablePath(plugin, p));
+      if (plugin.run.pendingSync || ok && plugin.run.stats.failed === 0 && (pushableDirty || plugin.queue.dirtyDeleted.size || plugin.queue.renames.length || plugin.queue.folderDirty.size)) {
+        if (!plugin.run.pendingSync) {
           const t = trigger === "watch" || trigger === "edit" ? trigger : "edit";
-          plugin.enqueueSync(false, quiet, t);
+          ops.enqueueSync(plugin, false, quiet, t);
         }
-        plugin.scheduleQueuedRerun();
+        ops.scheduleQueuedRerun(plugin);
       }
-    } else if (plugin.cancelRequested && token === plugin.cancelToken) {
-      plugin.cancelRequested = false;
-      plugin.syncing = false;
-      plugin.setStatus("\u4E91\u540C\u6B65 \xB7 \u5DF2\u53D6\u6D88");
-      if (plugin.pendingSync) {
-        plugin.scheduleQueuedRerun();
+    } else if (plugin.run.cancelRequested && token === plugin.run.cancelToken) {
+      plugin.run.cancelRequested = false;
+      plugin.run.syncing = false;
+      ops.setStatus(plugin, "\u4E91\u540C\u6B65 \xB7 \u5DF2\u53D6\u6D88");
+      if (plugin.run.pendingSync) {
+        ops.scheduleQueuedRerun(plugin);
       }
     }
   }
 }
 function clearRetry(plugin) {
-  if (plugin.retryTimer !== null) {
-    globalThis.clearTimeout(plugin.retryTimer);
-    plugin.retryTimer = null;
+  if (plugin.sched.retryTimer !== null) {
+    globalThis.clearTimeout(plugin.sched.retryTimer);
+    plugin.sched.retryTimer = null;
   }
 }
 function nextRetryDelay(plugin, msg) {
@@ -4148,107 +4256,123 @@ function nextRetryDelay(plugin, msg) {
   const m = /HTTP (\d{3})/.exec(msg);
   const code = m ? Number(m[1]) : 0;
   if (code && code < 500 && code !== 429) return 0;
-  if (plugin.failCount >= 8) return 0;
+  if (plugin.sched.failCount >= 8) return 0;
   const table = [1e3, 2e3, 5e3, 1e4, 3e4];
-  let delay = table[Math.min(plugin.failCount, table.length - 1)];
+  let delay = table[Math.min(plugin.sched.failCount, table.length - 1)];
   if (code === 429) {
     const ra = /retry-after[:\s]+(\d+)/i.exec(msg);
     delay = ra ? Math.max(1e3, Number(ra[1]) * 1e3) : Math.max(1e4, delay);
   }
   delay = Math.round(delay * (0.8 + Math.random() * 0.4));
-  plugin.failCount++;
-  plugin.clearRetry();
-  plugin.setStatus(
+  plugin.sched.failCount++;
+  ops.clearRetry(plugin);
+  ops.setStatus(
+    plugin,
     code === 429 ? `\u4E91\u540C\u6B65 \xB7 \u88AB\u9650\u6D41\uFF0C${Math.round(delay / 1e3)} \u79D2\u540E\u91CD\u8BD5` : `\u4E91\u540C\u6B65 \xB7 ${Math.round(delay / 1e3)} \u79D2\u540E\u91CD\u8BD5`
   );
-  plugin.retryTimer = globalThis.setTimeout(() => {
-    plugin.retryTimer = null;
-    void plugin.sync(false, plugin.settings.schedulerMode !== "legacy", true, "retry");
+  plugin.sched.retryTimer = globalThis.setTimeout(() => {
+    plugin.sched.retryTimer = null;
+    void ops.sync(plugin, false, plugin.settings.schedulerMode !== "legacy", true, "retry");
   }, delay);
   return delay;
 }
 function noteFullFailure(plugin) {
   const now = Date.now();
-  if (plugin.lastFullFailAt && now - plugin.lastFullFailAt < 2e3) return;
-  plugin.fullFailStreak++;
-  plugin.lastFullFailAt = now;
-  plugin.fullBackoffMs = nextFullBackoffMs(plugin.fullFailStreak);
-  void plugin.persistQueue();
+  if (plugin.sched.lastFullFailAt && now - plugin.sched.lastFullFailAt < 2e3) return;
+  plugin.sched.fullFailStreak++;
+  plugin.sched.lastFullFailAt = now;
+  plugin.sched.fullBackoffMs = nextFullBackoffMs(plugin.sched.fullFailStreak);
+  void ops.persistQueue(plugin);
 }
 function resumeFromBackground(plugin) {
-  const wasBackgroundPaused = plugin.backgroundPaused;
-  plugin.backgroundPaused = false;
-  if (plugin.syncing && Date.now() - plugin.lastTick > 9e4) {
-    const wasFull = plugin.stats.mode === "full";
-    plugin.runToken++;
-    plugin.syncing = false;
-    if (wasFull) plugin.noteFullFailure();
-    plugin.setStatus("\u4E91\u540C\u6B65 \xB7 \u8FDE\u63A5\u5DF2\u65AD\u5F00\uFF0C\u51C6\u5907\u7EED\u4F20");
-  } else if (wasBackgroundPaused && plugin.syncing) {
-    plugin.setStatus("\u4E91\u540C\u6B65 \xB7 \u540C\u6B65\u4E2D\u2026");
+  const wasBackgroundPaused = plugin.run.backgroundPaused;
+  plugin.run.backgroundPaused = false;
+  if (plugin.run.syncing && Date.now() - plugin.sched.lastTick > 9e4) {
+    const wasFull = plugin.run.stats.mode === "full";
+    plugin.run.token++;
+    plugin.run.syncing = false;
+    if (wasFull) ops.noteFullFailure(plugin);
+    ops.setStatus(plugin, "\u4E91\u540C\u6B65 \xB7 \u8FDE\u63A5\u5DF2\u65AD\u5F00\uFF0C\u51C6\u5907\u7EED\u4F20");
+  } else if (wasBackgroundPaused && plugin.run.syncing) {
+    ops.setStatus(plugin, "\u4E91\u540C\u6B65 \xB7 \u540C\u6B65\u4E2D\u2026");
   }
   void (async () => {
-    await plugin.localReconcile("resume");
+    await ops.localReconcile(plugin, "resume");
     const inc = plugin.settings.schedulerMode !== "legacy";
-    if (plugin.retryTimer !== null) {
-      plugin.clearRetry();
-      if (!plugin.syncing) void plugin.sync(false, inc, true, "foreground");
+    if (plugin.sched.retryTimer !== null) {
+      ops.clearRetry(plugin);
+      if (!plugin.run.syncing) void ops.sync(plugin, false, inc, true, "foreground");
       return;
     }
-    if (plugin.settings.syncOnFocus && !plugin.syncing) void plugin.sync(false, inc, true, "foreground");
+    if (plugin.settings.syncOnFocus && !plugin.run.syncing) void ops.sync(plugin, false, inc, true, "foreground");
   })();
 }
 
 // src/plugin/pull.ts
+var pull_exports = {};
+__export(pull_exports, {
+  cleanupDeletedDirs: () => cleanupDeletedDirs,
+  ensureFolder: () => ensureFolder,
+  ensureFolderPath: () => ensureFolderPath,
+  fetchBlob: () => fetchBlob,
+  listDirCounts: () => listDirCounts,
+  localMatchesRecord: () => localMatchesRecord,
+  localMatchesRemote: () => localMatchesRemote,
+  pullBatch: () => pullBatch,
+  pullChanges: () => pullChanges,
+  pullOne: () => pullOne,
+  skipEntry: () => skipEntry,
+  writeBinary: () => writeBinary
+});
 var import_obsidian20 = require("obsidian");
 async function pullChanges(plugin, forceFull = false) {
   var _a, _b, _c;
-  const token = plugin.runToken;
-  plugin.pullFailed.clear();
+  const token = plugin.run.token;
+  plugin.run.pullFailed.clear();
   const since = forceFull ? 0 : plugin.settings.lastRev;
   const q = `/v1/manifest?vault=${encodeURIComponent(plugin.settings.vaultId)}&since=${since}`;
-  const man = await plugin.getJson(q);
-  plugin.stats.manifestEntries = (_b = (_a = man.entries) == null ? void 0 : _a.length) != null ? _b : 0;
+  const man = await ops.getJson(plugin, q);
+  plugin.run.stats.manifestEntries = (_b = (_a = man.entries) == null ? void 0 : _a.length) != null ? _b : 0;
   const manRev = Number(man.rev);
-  if (manRev > 0) plugin.lastKnownServerRev = Math.max(plugin.lastKnownServerRev, manRev);
+  if (manRev > 0) plugin.sched.lastKnownServerRev = Math.max(plugin.sched.lastKnownServerRev, manRev);
   if (since === 0 || forceFull) {
-    plugin.lastFullManifestLive = /* @__PURE__ */ new Set();
+    plugin.sched.lastFullManifestLive = /* @__PURE__ */ new Set();
     for (const e of man.entries) {
-      if (!(e == null ? void 0 : e.deleted) && !(e == null ? void 0 : e.dir) && (e == null ? void 0 : e.path)) plugin.lastFullManifestLive.add(String(e.path));
+      if (!(e == null ? void 0 : e.deleted) && !(e == null ? void 0 : e.dir) && (e == null ? void 0 : e.path)) plugin.sched.lastFullManifestLive.add(String(e.path));
     }
   }
   const serverEpoch = String((_c = man.vault_epoch) != null ? _c : "");
   if (serverEpoch) {
-    if (!plugin.vaultEpoch) {
-      plugin.vaultEpoch = serverEpoch;
-      plugin.scheduleQueuePersist();
-    } else if (serverEpoch !== plugin.vaultEpoch) {
-      await plugin.setReadOnlyGate("epoch", serverEpoch);
+    if (!plugin.sched.vaultEpoch) {
+      plugin.sched.vaultEpoch = serverEpoch;
+      ops.scheduleQueuePersist(plugin);
+    } else if (serverEpoch !== plugin.sched.vaultEpoch) {
+      await ops.setReadOnlyGate(plugin, "epoch", serverEpoch);
       return false;
     }
   }
   if (plugin.settings.lastRev > 0 && man.rev < plugin.settings.lastRev) {
-    await plugin.setReadOnlyGate("rollback", serverEpoch);
+    await ops.setReadOnlyGate(plugin, "rollback", serverEpoch);
     return false;
   }
   if (man.full_required) {
-    await plugin.setReadOnlyGate("tombstone-gap", serverEpoch);
+    await ops.setReadOnlyGate(plugin, "tombstone-gap", serverEpoch);
     return false;
   }
   const fresh = /* @__PURE__ */ new Map();
   for (const e of man.entries) {
-    if (!plugin.isExcluded(e.path)) fresh.set(e.path, e);
+    if (!ops.isExcluded(plugin, e.path)) fresh.set(e.path, e);
   }
-  for (const [p, e] of plugin.deferred) {
-    if (plugin.isExcluded(p)) continue;
+  for (const [p, e] of plugin.run.deferred) {
+    if (ops.isExcluded(plugin, p)) continue;
     if (!fresh.has(p)) fresh.set(p, e);
   }
   const entries = Array.from(fresh.values());
   const live = entries.filter((e) => !e.deleted && !e.dir);
-  const failedBefore = plugin.stats.failed;
-  plugin.pullSkipped = 0;
-  plugin.skippedEntries = [];
-  plugin.progress = {
+  const failedBefore = plugin.run.stats.failed;
+  plugin.run.pullSkipped = 0;
+  plugin.run.skippedEntries = [];
+  plugin.run.progress = {
     phase: "pull",
     done: 0,
     total: live.length,
@@ -4258,7 +4382,7 @@ async function pullChanges(plugin, forceFull = false) {
       return a + ((_a2 = e.size) != null ? _a2 : 0);
     }, 0)
   };
-  plugin.paint(true);
+  ops.paint(plugin, true);
   if (plugin.settings.lastRev === 0) {
     const small = entries.filter((e) => {
       var _a2;
@@ -4268,47 +4392,47 @@ async function pullChanges(plugin, forceFull = false) {
       var _a2;
       return e.deleted || e.dir || ((_a2 = e.size) != null ? _a2 : 0) > SMALL_FILE;
     });
-    await plugin.pullBatch(small, 4);
-    await plugin.pullBatch(rest, 1);
+    await ops.pullBatch(plugin, small, 4);
+    await ops.pullBatch(plugin, rest, 1);
   } else {
-    await plugin.pullBatch(entries, 1);
+    await ops.pullBatch(plugin, entries, 1);
   }
-  await plugin.cleanupDeletedDirs();
-  plugin.deferred = new Map(plugin.skippedEntries.map((e) => [e.path, e]));
-  const failedNow = plugin.stats.failed - failedBefore;
+  await ops.cleanupDeletedDirs(plugin);
+  plugin.run.deferred = new Map(plugin.run.skippedEntries.map((e) => [e.path, e]));
+  const failedNow = plugin.run.stats.failed - failedBefore;
   if (plugin.settings.lastRev === 0 && failedNow > 0) return false;
   plugin.settings.lastRev = Math.max(plugin.settings.lastRev, man.rev);
   return true;
 }
 async function pullBatch(plugin, list, concurrency) {
-  const token = plugin.runToken;
+  const token = plugin.run.token;
   let idx = 0;
   let sincePersist = 0;
   let fatal = null;
   const worker = async () => {
     for (; ; ) {
       if (fatal) return;
-      if (token !== plugin.runToken) throw new Error(SUPERSEDED);
+      if (token !== plugin.run.token) throw new Error(SUPERSEDED);
       const i = idx++;
       if (i >= list.length) return;
       const e = list[i];
       try {
-        const r = await plugin.pullOne(e);
-        if (r === "skipped") plugin.pullSkipped++;
+        const r = await ops.pullOne(plugin, e);
+        if (r === "skipped") plugin.run.pullSkipped++;
       } catch (err) {
-        if (plugin.isFatal(err)) {
+        if (ops.isFatal(plugin, err)) {
           fatal = err;
           return;
         }
-        plugin.noteFailure(e.path, err);
-        plugin.skippedEntries.push(e);
-        plugin.pullFailed.add(e.path);
+        ops.noteFailure(plugin, e.path, err);
+        plugin.run.skippedEntries.push(e);
+        plugin.run.pullFailed.add(e.path);
       }
-      if (!e.dir && !e.deleted) plugin.progress.done++;
-      plugin.paint();
+      if (!e.dir && !e.deleted) plugin.run.progress.done++;
+      ops.paint(plugin);
       if (++sincePersist % 50 === 0) {
         try {
-          await plugin.persist();
+          await ops.persist(plugin);
         } catch (pe) {
           console.warn("[cloud-merge-sync] \u62C9\u53D6\u4E2D\u9014 checkpoint \u843D\u76D8\u5931\u8D25\uFF0C\u672C\u8F6E\u7EE7\u7EED:", pe);
         }
@@ -4339,21 +4463,21 @@ async function listDirCounts(plugin, p) {
   return { files, folders };
 }
 async function cleanupDeletedDirs(plugin) {
-  const token = plugin.runToken;
-  const list = Array.from(plugin.remoteDeletedDirs).sort((a, b) => pathDepth(b) - pathDepth(a));
+  const token = plugin.run.token;
+  const list = Array.from(plugin.queue.remoteDeletedDirs).sort((a, b) => pathDepth(b) - pathDepth(a));
   let changed = false;
   for (const p of list) {
-    if (token !== plugin.runToken) throw new Error(SUPERSEDED);
-    if (!plugin.remoteDeletedDirs.has(p)) continue;
+    if (token !== plugin.run.token) throw new Error(SUPERSEDED);
+    if (!plugin.queue.remoteDeletedDirs.has(p)) continue;
     const af = plugin.app.vault.getAbstractFileByPath(p);
     if (!af || !(af instanceof import_obsidian20.TFolder) && !Array.isArray(af.children)) {
-      plugin.remoteDeletedDirs.delete(p);
+      plugin.queue.remoteDeletedDirs.delete(p);
       changed = true;
       continue;
     }
     let counts;
     try {
-      counts = await plugin.listDirCounts(p);
+      counts = await ops.listDirCounts(plugin, p);
     } catch (e) {
       console.warn("\u4E91\u540C\u6B65\uFF1A\u8BFB\u53D6\u5F85\u5220\u76EE\u5F55\u5185\u5BB9\u5931\u8D25\uFF0C\u4FDD\u7559\u8BB0\u5F55\u4E0B\u8F6E\u91CD\u8BD5", p, e);
       continue;
@@ -4362,17 +4486,17 @@ async function cleanupDeletedDirs(plugin) {
       continue;
     }
     try {
-      plugin.beginRemoteWrite(p);
-      plugin.beginRemoteDelete(p);
+      ops.beginRemoteWrite(plugin, p);
+      ops.beginRemoteDelete(plugin, p);
       await plugin.app.vault.adapter.rmdir(p, false);
-      plugin.remoteDeletedDirs.delete(p);
+      plugin.queue.remoteDeletedDirs.delete(p);
       changed = true;
-      plugin.stats.del++;
+      plugin.run.stats.del++;
     } catch (e) {
       console.warn("\u4E91\u540C\u6B65\uFF1A\u5220\u9664\u7A7A\u76EE\u5F55\u5931\u8D25\uFF0C\u4FDD\u7559\u8BB0\u5F55\u4E0B\u8F6E\u91CD\u8BD5", p, e);
     }
   }
-  if (changed) plugin.scheduleQueuePersist();
+  if (changed) ops.scheduleQueuePersist(plugin);
 }
 async function localMatchesRecord(plugin, af, path, rec) {
   var _a, _b;
@@ -4386,7 +4510,7 @@ async function localMatchesRecord(plugin, af, path, rec) {
     } catch (e) {
     }
   }
-  const cur = await plugin.mtimeOf(path);
+  const cur = await ops.mtimeOf(plugin, path);
   const drift = Math.abs(cur - rec.mtime);
   if (size > BIG_THRESHOLD) {
     if (drift <= 1) return true;
@@ -4412,116 +4536,118 @@ async function localMatchesRemote(plugin, af, path, buf) {
   }
 }
 function skipEntry(plugin, e) {
-  plugin.skippedEntries.push(e);
+  plugin.run.skippedEntries.push(e);
   return "skipped";
 }
 async function pullOne(plugin, e) {
   var _a, _b, _c;
-  if (plugin.dirtyDeleted.has(e.path) || plugin.hasPendingDeleteAncestor(e.path)) {
-    return plugin.skipEntry(e);
+  if (plugin.queue.dirtyDeleted.has(e.path) || ops.hasPendingDeleteAncestor(plugin, e.path)) {
+    return ops.skipEntry(plugin, e);
   }
   if (e.dir) {
     if (e.deleted) {
-      for (const k of Array.from(plugin.deferred.keys())) {
-        if (k === e.path || k.startsWith(e.path + "/")) plugin.deferred.delete(k);
+      for (const k of Array.from(plugin.run.deferred.keys())) {
+        if (k === e.path || k.startsWith(e.path + "/")) plugin.run.deferred.delete(k);
       }
       const prefix = e.path + "/";
-      plugin.conflicts = plugin.conflicts.filter(
+      plugin.conflict.records = plugin.conflict.records.filter(
         (c) => {
           var _a2;
           return c.path !== e.path && !c.path.startsWith(prefix) && c.conflictPath !== e.path && !((_a2 = c.conflictPath) != null ? _a2 : "").startsWith(prefix);
         }
       );
-      plugin.remoteDeletedDirs.add(e.path);
-      plugin.scheduleQueuePersist();
-      delete plugin.folders[e.path];
+      plugin.queue.remoteDeletedDirs.add(e.path);
+      ops.scheduleQueuePersist(plugin);
+      delete plugin.index.folders[e.path];
       return "applied";
     }
-    await plugin.ensureFolderPath(e.path);
-    plugin.remoteDeletedDirs.delete(e.path);
-    plugin.folders[e.path] = true;
-    plugin.stats.dirs++;
+    await ops.ensureFolderPath(plugin, e.path);
+    plugin.queue.remoteDeletedDirs.delete(e.path);
+    plugin.index.folders[e.path] = true;
+    plugin.run.stats.dirs++;
     return "applied";
   }
   if (e.deleted) {
-    plugin.deferred.delete(e.path);
-    plugin.conflicts = plugin.conflicts.filter(
+    plugin.run.deferred.delete(e.path);
+    plugin.conflict.records = plugin.conflict.records.filter(
       (c) => c.path !== e.path && c.conflictPath !== e.path
     );
     const af2 = plugin.app.vault.getAbstractFileByPath(e.path);
-    const rec2 = plugin.files[e.path];
-    if (af2 && !(af2 instanceof import_obsidian20.TFile)) return plugin.skipEntry(e);
+    const rec2 = plugin.index.files[e.path];
+    if (af2 && !(af2 instanceof import_obsidian20.TFile)) return ops.skipEntry(plugin, e);
     let localChanged = false;
     if (af2 && rec2) {
-      localChanged = !await plugin.localMatchesRecord(af2, e.path, rec2);
+      localChanged = !await ops.localMatchesRecord(plugin, af2, e.path, rec2);
     }
     if (af2 && rec2 && localChanged) {
-      const backup = await plugin.preserveLocalCopy(e.path, af2);
-      if (!backup) return plugin.skipEntry(e);
-      plugin.stats.kept++;
-      plugin.noteIssue("backup", e.path);
-      delete plugin.files[e.path];
-      plugin.dirty.delete(e.path);
+      const backup = await ops.preserveLocalCopy(plugin, e.path, af2);
+      if (!backup) return ops.skipEntry(plugin, e);
+      plugin.run.stats.kept++;
+      ops.noteIssue(plugin, "backup", e.path);
+      delete plugin.index.files[e.path];
+      plugin.queue.dirty.delete(e.path);
       return "applied";
     }
     if (af2 && !rec2) {
-      if (!(af2 instanceof import_obsidian20.TFile)) return plugin.skipEntry(e);
+      if (!(af2 instanceof import_obsidian20.TFile)) return ops.skipEntry(plugin, e);
       let rebuilt = false;
       if (af2 instanceof import_obsidian20.TFile) {
         try {
-          const cur = await plugin.mtimeOf(e.path);
+          const cur = await ops.mtimeOf(plugin, e.path);
           rebuilt = cur > Number((_a = e.mtime) != null ? _a : 0) + 5e3;
         } catch (e2) {
           rebuilt = false;
         }
       }
       if (rebuilt) {
-        plugin.dirty.add(e.path);
+        plugin.queue.dirty.add(e.path);
         return "applied";
       }
-      const backup = await plugin.preserveLocalCopy(e.path, af2);
-      if (!backup) return plugin.skipEntry(e);
-      plugin.stats.kept++;
-      plugin.noteIssue("backup", e.path);
-      delete plugin.files[e.path];
-      plugin.dirty.delete(e.path);
+      const backup = await ops.preserveLocalCopy(plugin, e.path, af2);
+      if (!backup) return ops.skipEntry(plugin, e);
+      plugin.run.stats.kept++;
+      ops.noteIssue(plugin, "backup", e.path);
+      delete plugin.index.files[e.path];
+      plugin.queue.dirty.delete(e.path);
       return "applied";
     }
     if (af2 instanceof import_obsidian20.TFile) {
-      plugin.beginRemoteWrite(e.path);
-      plugin.beginRemoteDelete(e.path);
+      ops.beginRemoteWrite(plugin, e.path);
+      ops.beginRemoteDelete(plugin, e.path);
       try {
         await plugin.app.vault.trash(af2, true);
-        plugin.stats.del++;
+        plugin.run.stats.del++;
       } catch (err) {
         console.warn("[cloud-merge-sync] \u62C9\u53D6\u5220\u9664\u5931\u8D25\uFF0C\u4FDD\u7559\u5893\u7891\u91CD\u8BD5", e.path, err);
-        plugin.noteIssue("deleteRefused", e.path);
-        return plugin.skipEntry(e);
+        ops.noteIssue(plugin, "deleteRefused", e.path);
+        return ops.skipEntry(plugin, e);
       }
     }
-    delete plugin.files[e.path];
-    plugin.dirty.delete(e.path);
+    delete plugin.index.files[e.path];
+    plugin.queue.dirty.delete(e.path);
     return "applied";
   }
-  const rec = plugin.files[e.path];
+  const rec = plugin.index.files[e.path];
   const af = plugin.app.vault.getAbstractFileByPath(e.path);
   if (rec && rec.hash === e.hash && af instanceof import_obsidian20.TFile) return "noop";
-  if (af && rec && !await plugin.localMatchesRecord(af, e.path, rec)) {
-    plugin.dirty.add(e.path);
-    return plugin.skipEntry(e);
+  if (af && rec && !await ops.localMatchesRecord(plugin, af, e.path, rec)) {
+    plugin.queue.dirty.add(e.path);
+    return ops.skipEntry(plugin, e);
   }
-  let buf = await plugin.getBin(
+  let buf = await ops.getBin(
+    plugin,
     `/v1/blob?vault=${encodeURIComponent(plugin.settings.vaultId)}&hash=${e.hash}`
   );
-  plugin.noteTransferBytes(buf.byteLength);
+  ops.noteTransferBytes(plugin, buf.byteLength);
   const wantHash = /^[0-9a-f]{64}$/i.test(e.hash) ? e.hash.toLowerCase() : "";
   if (wantHash) {
     let got = await sha256Hex(buf);
     if (got && got !== wantHash) {
-      buf = await plugin.getBin(
+      buf = await ops.getBin(
+        plugin,
         `/v1/blob?vault=${encodeURIComponent(plugin.settings.vaultId)}&hash=${e.hash}`
       );
-      plugin.noteTransferBytes(buf.byteLength);
+      ops.noteTransferBytes(plugin, buf.byteLength);
       got = await sha256Hex(buf);
       if (got && got !== wantHash) {
         throw new Error(`\u6587\u4EF6\u6821\u9A8C\u5931\u8D25\uFF1A${e.path}\uFF08\u54C8\u5E0C\u4E0D\u4E00\u81F4\uFF0C\u5DF2\u91CD\u8BD5\u4E00\u6B21\uFF09`);
@@ -4529,43 +4655,43 @@ async function pullOne(plugin, e) {
     }
   }
   const localAf = plugin.app.vault.getAbstractFileByPath(e.path);
-  if (localAf && rec && !await plugin.localMatchesRecord(localAf, e.path, rec)) {
-    plugin.dirty.add(e.path);
-    return plugin.skipEntry(e);
+  if (localAf && rec && !await ops.localMatchesRecord(plugin, localAf, e.path, rec)) {
+    plugin.queue.dirty.add(e.path);
+    return ops.skipEntry(plugin, e);
   }
   if (localAf && !rec) {
-    if (await plugin.localMatchesRemote(localAf, e.path, buf)) {
-      const st2 = await plugin.currentStat(e.path);
-      plugin.files[e.path] = {
+    if (await ops.localMatchesRemote(plugin, localAf, e.path, buf)) {
+      const st2 = await ops.currentStat(plugin, e.path);
+      plugin.index.files[e.path] = {
         hash: e.hash,
         mtime: st2 ? st2.mtime : Date.now(),
         size: st2 ? st2.size : buf.byteLength
       };
-      plugin.stats.pull++;
-      plugin.notePulledConflict(e.path, e.hash);
-      plugin.refreshConflictOursHash(e.path, e.hash);
+      plugin.run.stats.pull++;
+      ops.notePulledConflict(plugin, e.path, e.hash);
+      ops.refreshConflictOursHash(plugin, e.path, e.hash);
       return "applied";
     }
     let backup = "";
     try {
-      plugin.beginRemoteWrite(e.path);
-      backup = await plugin.backupLocalFile(e.path, localAf);
+      ops.beginRemoteWrite(plugin, e.path);
+      backup = await ops.backupLocalFile(plugin, e.path, localAf);
     } catch (err) {
       throw new Error(`\u672C\u5730\u540C\u540D\u6587\u4EF6\u5907\u4EFD\u5931\u8D25\uFF0C\u5DF2\u8DF3\u8FC7\u8986\u76D6\uFF1A${(_b = err == null ? void 0 : err.message) != null ? _b : err}`);
     }
-    plugin.noteIssue("backup", e.path);
+    ops.noteIssue(plugin, "backup", e.path);
   }
-  plugin.beginRemoteWrite(e.path);
-  await plugin.writeBinary(e.path, buf);
-  const st = await plugin.currentStat(e.path);
-  plugin.files[e.path] = {
+  ops.beginRemoteWrite(plugin, e.path);
+  await ops.writeBinary(plugin, e.path, buf);
+  const st = await ops.currentStat(plugin, e.path);
+  plugin.index.files[e.path] = {
     hash: e.hash,
-    mtime: st ? st.mtime : await plugin.mtimeOf(e.path),
+    mtime: st ? st.mtime : await ops.mtimeOf(plugin, e.path),
     size: st ? st.size : Number((_c = e.size) != null ? _c : buf.byteLength)
   };
-  plugin.stats.pull++;
-  plugin.notePulledConflict(e.path, e.hash);
-  plugin.refreshConflictOursHash(e.path, e.hash);
+  plugin.run.stats.pull++;
+  ops.notePulledConflict(plugin, e.path, e.hash);
+  ops.refreshConflictOursHash(plugin, e.path, e.hash);
   return "applied";
 }
 async function ensureFolderPath(plugin, path) {
@@ -4585,11 +4711,11 @@ async function ensureFolderPath(plugin, path) {
 async function ensureFolder(plugin, path) {
   const parts = path.split("/").slice(0, -1);
   if (!parts.length) return;
-  await plugin.ensureFolderPath(parts.join("/"));
+  await ops.ensureFolderPath(plugin, parts.join("/"));
 }
 async function writeBinary(plugin, path, buf) {
-  await plugin.ensureFolder(path);
-  plugin.beginRemoteWrite(path);
+  await ops.ensureFolder(plugin, path);
+  ops.beginRemoteWrite(plugin, path);
   const af = plugin.app.vault.getAbstractFileByPath(path);
   if (af instanceof import_obsidian20.TFile) {
     await plugin.app.vault.modifyBinary(af, buf);
@@ -4603,19 +4729,44 @@ async function writeBinary(plugin, path, buf) {
   }
 }
 async function fetchBlob(plugin, hash) {
-  return await plugin.getBin(
+  return await ops.getBin(
+    plugin,
     `/v1/blob?vault=${encodeURIComponent(plugin.settings.vaultId)}&hash=${encodeURIComponent(hash)}`
   );
 }
 
 // src/plugin/push.ts
+var push_exports = {};
+__export(push_exports, {
+  applyBaselineDecisions: () => applyBaselineDecisions,
+  applyPushResult: () => applyPushResult,
+  currentStat: () => currentStat,
+  desktopReader: () => desktopReader,
+  detectExternalMoves: () => detectExternalMoves,
+  ensureBaselineOrphanDecisions: () => ensureBaselineOrphanDecisions,
+  hashForMove: () => hashForMove,
+  hashOf: () => hashOf,
+  hashReader: () => hashReader,
+  isUnpushablePath: () => isUnpushablePath,
+  localReconcile: () => localReconcile,
+  pushChanges: () => pushChanges,
+  pushDirty: () => pushDirty,
+  pushExplicitDeletes: () => pushExplicitDeletes,
+  pushFolderCreates: () => pushFolderCreates,
+  pushFolderDeletes: () => pushFolderDeletes,
+  pushFolders: () => pushFolders,
+  pushRenames: () => pushRenames,
+  statSweep: () => statSweep,
+  uploadChunked: () => uploadChunked,
+  uploadFiles: () => uploadFiles
+});
 var import_obsidian21 = require("obsidian");
 function isUnpushablePath(plugin, p) {
-  return plugin.isExcluded(p) || plugin.isConflictCopyPath(p) || plugin.isLocalBackupPath(p) || plugin.heldLocal.has(p);
+  return ops.isExcluded(plugin, p) || ops.isConflictCopyPath(plugin, p) || ops.isLocalBackupPath(plugin, p) || plugin.queue.heldLocal.has(p);
 }
 async function hashOf(plugin, buf, path) {
-  plugin.stats.hashCalls++;
-  plugin.stats.hashedBytes += buf.byteLength;
+  plugin.run.stats.hashCalls++;
+  plugin.run.stats.hashedBytes += buf.byteLength;
   return hashForCompare(path, buf);
 }
 function statSweep(plugin) {
@@ -4623,11 +4774,11 @@ function statSweep(plugin) {
   const t0 = Date.now();
   let added = 0;
   for (const f of plugin.app.vault.getFiles()) {
-    if (plugin.isUnpushablePath(f.path)) continue;
-    const rec = plugin.files[f.path];
+    if (ops.isUnpushablePath(plugin, f.path)) continue;
+    const rec = plugin.index.files[f.path];
     if (!rec) {
-      if (!plugin.dirty.has(f.path)) {
-        plugin.dirty.add(f.path);
+      if (!plugin.queue.dirty.has(f.path)) {
+        plugin.queue.dirty.add(f.path);
         added++;
       }
       continue;
@@ -4635,21 +4786,21 @@ function statSweep(plugin) {
     const size = (_b = (_a = f.stat) == null ? void 0 : _a.size) != null ? _b : 0;
     const sizeChanged = typeof rec.size === "number" && size !== rec.size;
     if (sizeChanged || Math.abs(((_d = (_c = f.stat) == null ? void 0 : _c.mtime) != null ? _d : 0) - rec.mtime) > 2e3) {
-      if (!plugin.dirty.has(f.path)) {
-        plugin.dirty.add(f.path);
+      if (!plugin.queue.dirty.has(f.path)) {
+        plugin.queue.dirty.add(f.path);
         added++;
       }
     }
   }
-  plugin.stats.sweepMs = Date.now() - t0;
-  if (added) plugin.scheduleQueuePersist();
+  plugin.run.stats.sweepMs = Date.now() - t0;
+  if (added) ops.scheduleQueuePersist(plugin);
   return added;
 }
 async function localReconcile(plugin, mode) {
   var _a, _b, _c, _d;
   if (plugin.settings.schedulerMode === "legacy") return;
-  if (mode === "resume" && Date.now() - plugin.lastLocalScanAt < 6e4) {
-    plugin.statSweep();
+  if (mode === "resume" && Date.now() - plugin.sched.lastLocalScanAt < 6e4) {
+    ops.statSweep(plugin);
     return;
   }
   const t0 = Date.now();
@@ -4661,11 +4812,11 @@ async function localReconcile(plugin, mode) {
     if (f instanceof import_obsidian21.TFolder) localFolders2.add(f.path);
   }
   for (const f of localFiles) {
-    if (plugin.isUnpushablePath(f.path)) continue;
-    const rec = plugin.files[f.path];
+    if (ops.isUnpushablePath(plugin, f.path)) continue;
+    const rec = plugin.index.files[f.path];
     const size = (_b = (_a = f.stat) == null ? void 0 : _a.size) != null ? _b : 0;
     if (!rec) {
-      plugin.dirty.add(f.path);
+      plugin.queue.dirty.add(f.path);
       continue;
     }
     const sizeChanged = typeof rec.size === "number" && size !== rec.size;
@@ -4674,7 +4825,7 @@ async function localReconcile(plugin, mode) {
     if (!sizeChanged && size <= BIG_THRESHOLD && hashBudget > 0 && Date.now() < hashDeadline) {
       hashBudget--;
       try {
-        const h = await plugin.hashOf(await plugin.app.vault.readBinary(f), f.path);
+        const h = await ops.hashOf(plugin, await plugin.app.vault.readBinary(f), f.path);
         if (h && h === rec.hash) {
           rec.mtime = f.stat.mtime;
           rec.size = size;
@@ -4683,23 +4834,23 @@ async function localReconcile(plugin, mode) {
       } catch (e) {
       }
     }
-    plugin.dirty.add(f.path);
+    plugin.queue.dirty.add(f.path);
   }
-  for (const p of Array.from(plugin.dirty)) {
-    if (plugin.isUnpushablePath(p)) {
-      plugin.dirty.delete(p);
+  for (const p of Array.from(plugin.queue.dirty)) {
+    if (ops.isUnpushablePath(plugin, p)) {
+      plugin.queue.dirty.delete(p);
       continue;
     }
     if (!plugin.app.vault.getAbstractFileByPath(p)) {
-      plugin.dirty.delete(p);
-      if (plugin.files[p]) plugin.pendingInferredDeletes.add(p);
+      plugin.queue.dirty.delete(p);
+      if (plugin.index.files[p]) plugin.queue.pendingInferredDeletes.add(p);
     }
   }
-  for (const p of Array.from(plugin.dirtyDeleted)) {
-    await plugin.settleDeleteIntent(p);
+  for (const p of Array.from(plugin.queue.dirtyDeleted)) {
+    await ops.settleDeleteIntent(plugin, p);
   }
   const keptRenames = [];
-  for (const r of plugin.renames) {
+  for (const r of plugin.queue.renames) {
     const fromExists = !!plugin.app.vault.getAbstractFileByPath(r.from);
     const toExists = !!plugin.app.vault.getAbstractFileByPath(r.to);
     if (!fromExists && toExists) {
@@ -4708,7 +4859,7 @@ async function localReconcile(plugin, mode) {
     }
     if (fromExists && !toExists) continue;
     if (!fromExists && !toExists) {
-      if (plugin.files[r.from]) plugin.pendingInferredDeletes.add(r.from);
+      if (plugin.index.files[r.from]) plugin.queue.pendingInferredDeletes.add(r.from);
       continue;
     }
     let same = false;
@@ -4716,41 +4867,41 @@ async function localReconcile(plugin, mode) {
       const a = plugin.app.vault.getAbstractFileByPath(r.from);
       const b = plugin.app.vault.getAbstractFileByPath(r.to);
       if (a instanceof import_obsidian21.TFile && b instanceof import_obsidian21.TFile && a.stat.size === b.stat.size) {
-        const ha = await plugin.hashOf(await plugin.app.vault.readBinary(a), a.path);
-        const hb = await plugin.hashOf(await plugin.app.vault.readBinary(b), b.path);
+        const ha = await ops.hashOf(plugin, await plugin.app.vault.readBinary(a), a.path);
+        const hb = await ops.hashOf(plugin, await plugin.app.vault.readBinary(b), b.path);
         same = !!ha && ha === hb;
       }
     } catch (e) {
     }
     if (!same) {
       keptRenames.push(r);
-      plugin.dirty.add(r.to);
+      plugin.queue.dirty.add(r.to);
     }
   }
-  plugin.renames = keptRenames;
-  for (const p of Array.from(plugin.folderDirty)) {
-    if (!localFolders2.has(p) || plugin.folders[p]) plugin.folderDirty.delete(p);
+  plugin.queue.renames = keptRenames;
+  for (const p of Array.from(plugin.queue.folderDirty)) {
+    if (!localFolders2.has(p) || plugin.index.folders[p]) plugin.queue.folderDirty.delete(p);
   }
   const localPathSet = new Set(localFiles.map((f) => String(f.path)));
   const inferred = candidateInferredDeletes(
-    Object.keys(plugin.files),
+    Object.keys(plugin.index.files),
     localPathSet,
-    (p) => plugin.isUnpushablePath(p) || plugin.dirtyDeleted.has(p),
-    plugin.pendingInferredDeletes,
+    (p) => ops.isUnpushablePath(plugin, p) || plugin.queue.dirtyDeleted.has(p),
+    plugin.queue.pendingInferredDeletes,
     20
   );
   if (!inferred.overCap) {
     for (const p of inferred.candidates) {
-      if (!await plugin.pathExists(p)) plugin.pendingInferredDeletes.add(p);
+      if (!await ops.pathExists(plugin, p)) plugin.queue.pendingInferredDeletes.add(p);
     }
   }
-  plugin.lastLocalScanAt = Date.now();
-  await plugin.persist();
-  await plugin.persistQueue();
+  plugin.sched.lastLocalScanAt = Date.now();
+  await ops.persist(plugin);
+  await ops.persistQueue(plugin);
 }
 async function uploadChunked(plugin, f, rec, size, readChunk, sha256 = "") {
   var _a;
-  const init = await plugin.post("/v1/upload/init", {
+  const init = await ops.post(plugin, "/v1/upload/init", {
     vault: plugin.settings.vaultId,
     path: f.path,
     device: plugin.settings.deviceName,
@@ -4763,7 +4914,7 @@ async function uploadChunked(plugin, f, rec, size, readChunk, sha256 = "") {
   const id = init.upload_id;
   let offset = init.offset || 0;
   if (init.resumed && offset > 0) {
-    plugin.showChunkStatus(`\u4E91\u540C\u6B65 \xB7 \u7EED\u4F20 ${f.name} ${Math.floor(offset / size * 100)}%`);
+    ops.showChunkStatus(plugin, `\u4E91\u540C\u6B65 \xB7 \u7EED\u4F20 ${f.name} ${Math.floor(offset / size * 100)}%`);
   }
   while (offset < size) {
     const end = Math.min(offset + CHUNK_SIZE, size);
@@ -4772,13 +4923,15 @@ async function uploadChunked(plugin, f, rec, size, readChunk, sha256 = "") {
     for (; ; ) {
       let res;
       try {
-        res = await plugin.req(
+        res = await ops.req(
+          plugin,
           {
-            url: plugin.url(
+            url: ops.url(
+              plugin,
               `/v1/upload/chunk?vault=${encodeURIComponent(plugin.settings.vaultId)}&id=${id}&offset=${offset}`
             ),
             method: "POST",
-            headers: plugin.headers(),
+            headers: ops.headers(plugin),
             contentType: "application/octet-stream",
             body: slice,
             throw: false
@@ -4803,8 +4956,8 @@ async function uploadChunked(plugin, f, rec, size, readChunk, sha256 = "") {
       }
       if (res.status < 400) {
         const next = Number(res.json.offset);
-        if (Number.isFinite(next) && next > offset) plugin.noteTransferBytes(next - offset);
-        else if (!Number.isFinite(next)) plugin.noteTransferBytes(slice.byteLength);
+        if (Number.isFinite(next) && next > offset) ops.noteTransferBytes(plugin, next - offset);
+        else if (!Number.isFinite(next)) ops.noteTransferBytes(plugin, slice.byteLength);
         offset = next;
         break;
       }
@@ -4813,9 +4966,9 @@ async function uploadChunked(plugin, f, rec, size, readChunk, sha256 = "") {
       }
       await sleep(1e3 * attempt);
     }
-    plugin.showChunkStatus(`\u4E91\u540C\u6B65 \xB7 ${f.name} ${Math.floor(offset / size * 100)}%`);
+    ops.showChunkStatus(plugin, `\u4E91\u540C\u6B65 \xB7 ${f.name} ${Math.floor(offset / size * 100)}%`);
   }
-  return await plugin.post("/v1/upload/finish", { vault: plugin.settings.vaultId, id });
+  return await ops.post(plugin, "/v1/upload/finish", { vault: plugin.settings.vaultId, id });
 }
 function desktopReader(plugin, path) {
   var _a, _b, _c, _d, _e, _f, _g, _h;
@@ -4884,23 +5037,23 @@ async function currentStat(plugin, path) {
 }
 async function applyPushResult(plugin, f, res, beforeMtime, beforeSize) {
   var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j, _k, _l, _m, _n;
-  plugin.stats.push++;
+  plugin.run.stats.push++;
   if (res.status === "moved" && res.moved_from) {
-    plugin.stats.moved++;
+    plugin.run.stats.moved++;
   }
-  const start = await plugin.currentStat(f.path);
+  const start = await ops.currentStat(plugin, f.path);
   const racedTol = Number(beforeSize != null ? beforeSize : 0) > BIG_THRESHOLD ? 2e3 : 2;
   const raced = beforeMtime !== void 0 && (!start || Math.abs(start.mtime - beforeMtime) > racedTol || start.size !== beforeSize);
   if (res.status === "deleted-remotely") {
     if (raced) {
-      plugin.dirty.add(f.path);
+      plugin.queue.dirty.add(f.path);
       return false;
     }
-    await plugin.handleDeletedRemotely(f, res);
+    await ops.handleDeletedRemotely(plugin, f, res);
     return true;
   }
   if (res.conflict_path) {
-    plugin.stats.conflict++;
+    plugin.run.stats.conflict++;
     const policy = (_a = plugin.settings.conflictPolicy) != null ? _a : "manual";
     let decision = "manual";
     if (policy === "local") decision = "local";
@@ -4917,9 +5070,9 @@ async function applyPushResult(plugin, f, res, beforeMtime, beforeSize) {
         try {
           let remoteBuf = null;
           if (decision === "remote" && !raced) {
-            remoteBuf = await plugin.fetchBlob(chosen);
+            remoteBuf = await ops.fetchBlob(plugin, chosen);
           }
-          await plugin.post("/v1/resolve", {
+          await ops.post(plugin, "/v1/resolve", {
             vault: plugin.settings.vaultId,
             path: f.path,
             device: plugin.settings.deviceName,
@@ -4927,12 +5080,12 @@ async function applyPushResult(plugin, f, res, beforeMtime, beforeSize) {
             conflict_path: res.conflict_path
           });
           if (remoteBuf) {
-            plugin.beginRemoteWrite(f.path);
+            ops.beginRemoteWrite(plugin, f.path);
             await plugin.app.vault.modifyBinary(f, remoteBuf);
           }
           if (res.conflict_path) {
             try {
-              await plugin.deleteConflictCopy({
+              await ops.deleteConflictCopy(plugin, {
                 path: f.path,
                 conflictPath: String(res.conflict_path),
                 oursHash: chosen,
@@ -4943,37 +5096,37 @@ async function applyPushResult(plugin, f, res, beforeMtime, beforeSize) {
               console.warn("\u4E91\u540C\u6B65\uFF1A\u81EA\u52A8\u89E3\u51B3\u540E\u6E05\u7406\u51B2\u7A81\u526F\u672C\u5931\u8D25", e);
             }
           }
-          const now2 = raced ? start : await plugin.currentStat(f.path);
-          plugin.files[f.path] = {
+          const now2 = raced ? start : await ops.currentStat(plugin, f.path);
+          plugin.index.files[f.path] = {
             hash: chosen,
             mtime: now2 ? now2.mtime : Date.now(),
             size: now2 ? now2.size : Number((_f = (_e = f.stat) == null ? void 0 : _e.size) != null ? _f : 0)
           };
-          plugin.noteIssue("conflict", f.path);
+          ops.noteIssue(plugin, "conflict", f.path);
           return !raced;
         } catch (e) {
           console.warn("\u4E91\u540C\u6B65\uFF1A\u81EA\u52A8\u89E3\u51B3\u51B2\u7A81\u5931\u8D25", e);
         }
       }
     }
-    plugin.noteIssue("conflict", f.path);
+    ops.noteIssue(plugin, "conflict", f.path);
     if (res.ours_hash) {
       const cp = String((_g = res.conflict_path) != null ? _g : "");
-      const same = cp ? plugin.conflicts.find((c) => c.conflictPath === cp) : void 0;
+      const same = cp ? plugin.conflict.records.find((c) => c.conflictPath === cp) : void 0;
       if (same) {
         same.path = f.path;
         same.oursHash = res.ours_hash;
         same.theirsHash = (_h = res.theirs_hash) != null ? _h : "";
         same.ts = Date.now();
       } else {
-        const legacy = plugin.conflicts.find((c) => c.path === f.path && !c.conflictPath);
+        const legacy = plugin.conflict.records.find((c) => c.path === f.path && !c.conflictPath);
         if (legacy) {
           legacy.conflictPath = cp;
           legacy.oursHash = res.ours_hash;
           legacy.theirsHash = (_i = res.theirs_hash) != null ? _i : "";
           legacy.ts = Date.now();
         } else {
-          plugin.conflicts.push({
+          plugin.conflict.records.push({
             path: f.path,
             oursHash: res.ours_hash,
             theirsHash: (_j = res.theirs_hash) != null ? _j : "",
@@ -4982,15 +5135,15 @@ async function applyPushResult(plugin, f, res, beforeMtime, beforeSize) {
           });
         }
       }
-      if (plugin.conflicts.length > 200) plugin.conflicts.splice(0, plugin.conflicts.length - 200);
+      if (plugin.conflict.records.length > 200) plugin.conflict.records.splice(0, plugin.conflict.records.length - 200);
     }
   }
   if (res.content_b64 && !raced) {
-    plugin.beginRemoteWrite(f.path);
+    ops.beginRemoteWrite(plugin, f.path);
     await plugin.app.vault.modifyBinary(f, b64ToAb(res.content_b64));
   }
-  const now = raced ? start : await plugin.currentStat(f.path);
-  plugin.files[f.path] = {
+  const now = raced ? start : await ops.currentStat(plugin, f.path);
+  plugin.index.files[f.path] = {
     hash: res.hash,
     mtime: now ? now.mtime : (_l = (_k = f.stat) == null ? void 0 : _k.mtime) != null ? _l : Date.now(),
     size: now ? now.size : Number((_n = (_m = f.stat) == null ? void 0 : _m.size) != null ? _n : 0)
@@ -4999,31 +5152,31 @@ async function applyPushResult(plugin, f, res, beforeMtime, beforeSize) {
 }
 async function pushFolders(plugin, incremental, dirs) {
   if (incremental) return;
-  const token = plugin.runToken;
-  const candidates = Array.from(dirs).filter((p) => !plugin.folders[p] && !plugin.isExcluded(p));
+  const token = plugin.run.token;
+  const candidates = Array.from(dirs).filter((p) => !plugin.index.folders[p] && !ops.isExcluded(plugin, p));
   if (!candidates.length) return;
   let byPath = /* @__PURE__ */ new Map();
   try {
-    const infos = await plugin.queryRemotePaths(candidates);
+    const infos = await ops.queryRemotePaths(plugin, candidates);
     byPath = new Map(infos.map((i) => [i.path, i]));
   } catch (e) {
     console.warn("[cloud-merge-sync] \u76EE\u5F55\u4E0A\u4F20\u524D\u67E5\u8BE2\u8DEF\u5F84\u72B6\u6001\u5931\u8D25\uFF0C\u8DF3\u8FC7\u672C\u8F6E\u76EE\u5F55\u521B\u5EFA:", e);
     return;
   }
   for (const p of candidates) {
-    if (token !== plugin.runToken) throw new Error(SUPERSEDED);
-    if (plugin.folders[p]) continue;
+    if (token !== plugin.run.token) throw new Error(SUPERSEDED);
+    if (plugin.index.folders[p]) continue;
     const info = byPath.get(p);
-    const explicit = plugin.folderDirty.has(p);
+    const explicit = plugin.queue.folderDirty.has(p);
     if ((info == null ? void 0 : info.kind) === "live" && info.dir) {
-      plugin.folders[p] = true;
-      plugin.folderDirty.delete(p);
-      plugin.remoteDeletedDirs.delete(p);
+      plugin.index.folders[p] = true;
+      plugin.queue.folderDirty.delete(p);
+      plugin.queue.remoteDeletedDirs.delete(p);
       continue;
     }
     if ((info == null ? void 0 : info.kind) === "deleted" && info.dir && !explicit && !info.hasLiveChildren) {
-      plugin.remoteDeletedDirs.add(p);
-      plugin.scheduleQueuePersist();
+      plugin.queue.remoteDeletedDirs.add(p);
+      ops.scheduleQueuePersist(plugin);
       console.warn("[cloud-merge-sync] \u670D\u52A1\u7AEF\u5DF2\u5220\u9664\u8BE5\u76EE\u5F55\uFF0C\u8DF3\u8FC7\u672C\u5730\u7A7A\u58F3\u4E0A\u4F20:", p);
       continue;
     }
@@ -5036,35 +5189,35 @@ async function pushFolders(plugin, incremental, dirs) {
       continue;
     }
     try {
-      const res = await plugin.post("/v1/folder", {
+      const res = await ops.post(plugin, "/v1/folder", {
         vault: plugin.settings.vaultId,
         path: p,
         device: plugin.settings.deviceName,
         explicit
       });
       if ((res == null ? void 0 : res.status) === "deleted-remotely") {
-        plugin.remoteDeletedDirs.add(p);
-        plugin.folderDirty.delete(p);
-        plugin.scheduleQueuePersist();
+        plugin.queue.remoteDeletedDirs.add(p);
+        plugin.queue.folderDirty.delete(p);
+        ops.scheduleQueuePersist(plugin);
         continue;
       }
-      plugin.folders[p] = true;
-      plugin.folderDirty.delete(p);
-      plugin.remoteDeletedDirs.delete(p);
-      plugin.stats.dirs++;
+      plugin.index.folders[p] = true;
+      plugin.queue.folderDirty.delete(p);
+      plugin.queue.remoteDeletedDirs.delete(p);
+      plugin.run.stats.dirs++;
     } catch (e) {
-      if (plugin.isFatal(e)) throw e;
-      plugin.noteFailure(p, e);
+      if (ops.isFatal(plugin, e)) throw e;
+      ops.noteFailure(plugin, p, e);
     }
   }
 }
 async function pushFolderDeletes(plugin, folderDeletes) {
   var _a, _b, _c, _d;
   if (!folderDeletes.length) return;
-  const token = plugin.runToken;
+  const token = plugin.run.token;
   let childByPath = null;
   try {
-    const infos = await plugin.queryRemotePaths(folderDeletes);
+    const infos = await ops.queryRemotePaths(plugin, folderDeletes);
     childByPath = new Map(infos.map((i) => [i.path, i]));
   } catch (e) {
     console.warn("[cloud-merge-sync] \u76EE\u5F55\u5220\u9664\u524D\u67E5\u8BE2\u8DEF\u5F84\u72B6\u6001\u5931\u8D25\uFF0C\u9000\u56DE\u9010\u4E2A\u5220\u9664:", e);
@@ -5072,11 +5225,11 @@ async function pushFolderDeletes(plugin, folderDeletes) {
   let aborted = false;
   for (const p of folderDeletes) {
     if (aborted) break;
-    if (token !== plugin.runToken) throw new Error(SUPERSEDED);
-    if (!plugin.folders[p]) continue;
+    if (token !== plugin.run.token) throw new Error(SUPERSEDED);
+    if (!plugin.index.folders[p]) continue;
     if (plugin.app.vault.getAbstractFileByPath(p)) continue;
     const prefix = p + "/";
-    if (Object.keys(plugin.files).some((f) => f === p || f.startsWith(prefix))) continue;
+    if (Object.keys(plugin.index.files).some((f) => f === p || f.startsWith(prefix))) continue;
     if (childByPath) {
       const skip = folderShouldSkipDelete(childByPath.get(p));
       if (skip === true) {
@@ -5085,7 +5238,8 @@ async function pushFolderDeletes(plugin, folderDeletes) {
       }
     }
     try {
-      await plugin.post(
+      await ops.post(
+        plugin,
         "/v1/delete",
         {
           vault: plugin.settings.vaultId,
@@ -5094,20 +5248,20 @@ async function pushFolderDeletes(plugin, folderDeletes) {
           base: ""
         },
         12e4,
-        plugin.bulkDeleteHeaders()
+        ops.bulkDeleteHeaders(plugin)
       );
-      delete plugin.folders[p];
-      plugin.dirtyDeleted.delete(p);
-      plugin.remoteDeletedDirs.delete(p);
-      for (const k of Array.from(plugin.deferred.keys())) {
-        if (k === p || k.startsWith(p + "/")) plugin.deferred.delete(k);
+      delete plugin.index.folders[p];
+      plugin.queue.dirtyDeleted.delete(p);
+      plugin.queue.remoteDeletedDirs.delete(p);
+      for (const k of Array.from(plugin.run.deferred.keys())) {
+        if (k === p || k.startsWith(p + "/")) plugin.run.deferred.delete(k);
       }
-      plugin.folderNeedChildrenNotified.delete(p);
-      plugin.stats.dirs++;
+      plugin.failures.folderNeedChildrenNotified.delete(p);
+      plugin.run.stats.dirs++;
     } catch (e) {
-      if (plugin.isBulkDeleteBlocked(e)) {
-        plugin.stats.failed++;
-        new import_obsidian21.Notice(`\u670D\u52A1\u7AEF\u62D2\u7EDD\u6279\u91CF\u5220\u9664\uFF1A${plugin.serverErrorText(e)}`, 1e4);
+      if (ops.isBulkDeleteBlocked(plugin, e)) {
+        plugin.run.stats.failed++;
+        new import_obsidian21.Notice(`\u670D\u52A1\u7AEF\u62D2\u7EDD\u6279\u91CF\u5220\u9664\uFF1A${ops.serverErrorText(plugin, e)}`, 1e4);
         aborted = true;
         break;
       }
@@ -5119,8 +5273,8 @@ async function pushFolderDeletes(plugin, folderDeletes) {
           child_count: childCount,
           children
         });
-        if (!plugin.folderNeedChildrenNotified.has(p)) {
-          plugin.folderNeedChildrenNotified.add(p);
+        if (!plugin.failures.folderNeedChildrenNotified.has(p)) {
+          plugin.failures.folderNeedChildrenNotified.add(p);
           const err = String(
             (_d = info.error) != null ? _d : "\u76EE\u5F55\u91CC\u8FD8\u6709\u672A\u540C\u6B65\u6216\u5DF2\u88AB\u6539\u52A8\u7684\u6587\u4EF6\uFF0C\u5DF2\u4FDD\u7559\uFF1B\u8BF7\u5148\u5904\u7406\u8FD9\u4E9B\u6587\u4EF6"
           );
@@ -5128,21 +5282,21 @@ async function pushFolderDeletes(plugin, folderDeletes) {
         }
         continue;
       }
-      if (plugin.isFatal(e)) throw e;
-      plugin.noteFailure(p, e);
+      if (ops.isFatal(plugin, e)) throw e;
+      ops.noteFailure(plugin, p, e);
     }
   }
 }
 async function pushRenames(plugin) {
-  if (!plugin.renames.length) return;
-  const token = plugin.runToken;
-  const list = plugin.renames;
-  plugin.renames = [];
+  if (!plugin.queue.renames.length) return;
+  const token = plugin.run.token;
+  const list = plugin.queue.renames;
+  plugin.queue.renames = [];
   for (const r of list) {
-    if (token !== plugin.runToken) throw new Error(SUPERSEDED);
-    if (plugin.isExcluded(r.from) || plugin.isExcluded(r.to)) continue;
+    if (token !== plugin.run.token) throw new Error(SUPERSEDED);
+    if (ops.isExcluded(plugin, r.from) || ops.isExcluded(plugin, r.to)) continue;
     try {
-      const res = await plugin.post("/v1/rename", {
+      const res = await ops.post(plugin, "/v1/rename", {
         vault: plugin.settings.vaultId,
         from: r.from,
         to: r.to,
@@ -5150,36 +5304,36 @@ async function pushRenames(plugin) {
       });
       if ((res == null ? void 0 : res.status) === "moved" || (res == null ? void 0 : res.status) === "kept") {
         const fromPrefix = r.from + "/";
-        for (const p of Object.keys(plugin.files)) {
+        for (const p of Object.keys(plugin.index.files)) {
           if (p === r.from || p.startsWith(fromPrefix)) {
             const np = p === r.from ? r.to : r.to + p.slice(r.from.length);
-            plugin.files[np] = plugin.files[p];
-            delete plugin.files[p];
-            if (plugin.dirty.has(p)) {
-              plugin.dirty.delete(p);
-              plugin.dirty.add(np);
+            plugin.index.files[np] = plugin.index.files[p];
+            delete plugin.index.files[p];
+            if (plugin.queue.dirty.has(p)) {
+              plugin.queue.dirty.delete(p);
+              plugin.queue.dirty.add(np);
             }
-            plugin.dirtyDeleted.delete(p);
+            plugin.queue.dirtyDeleted.delete(p);
           }
         }
-        for (const p of Object.keys(plugin.folders)) {
+        for (const p of Object.keys(plugin.index.folders)) {
           if (p === r.from || p.startsWith(fromPrefix)) {
             const np = p === r.from ? r.to : r.to + p.slice(r.from.length);
-            plugin.folders[np] = true;
-            delete plugin.folders[p];
+            plugin.index.folders[np] = true;
+            delete plugin.index.folders[p];
           }
         }
-        if (plugin.folders[r.from]) {
-          delete plugin.folders[r.from];
-          plugin.folders[r.to] = true;
+        if (plugin.index.folders[r.from]) {
+          delete plugin.index.folders[r.from];
+          plugin.index.folders[r.to] = true;
         }
-        plugin.dirtyDeleted.delete(r.from);
-        plugin.stats.moved++;
+        plugin.queue.dirtyDeleted.delete(r.from);
+        plugin.run.stats.moved++;
       } else {
         console.warn("[cloud-merge-sync] \u670D\u52A1\u7AEF\u6CA1\u6709\u65E7\u8DEF\u5F84\uFF0C\u6539\u540D\u6309\u65B0\u5EFA+\u5220\u9664\u5904\u7406:", r.from, "\u2192", r.to);
       }
     } catch (e) {
-      if (plugin.isFatal(e)) throw e;
+      if (ops.isFatal(plugin, e)) throw e;
       console.warn("[cloud-merge-sync] \u6539\u540D\u5931\u8D25\uFF0C\u6309\u65B0\u5EFA+\u5220\u9664\u5904\u7406:", r.from, "\u2192", r.to, e);
     }
   }
@@ -5187,43 +5341,43 @@ async function pushRenames(plugin) {
 async function detectExternalMoves(plugin, all, deletes) {
   var _a, _b;
   const out = { deletes: /* @__PURE__ */ new Set(), news: /* @__PURE__ */ new Set() };
-  const token = plugin.runToken;
+  const token = plugin.run.token;
   const candidates = Array.from(new Set(deletes));
   for (const f of all) {
-    if (token !== plugin.runToken) throw new Error(SUPERSEDED);
-    if (plugin.files[f.path] || plugin.isExcluded(f.path)) continue;
+    if (token !== plugin.run.token) throw new Error(SUPERSEDED);
+    if (plugin.index.files[f.path] || ops.isExcluded(plugin, f.path)) continue;
     const size = Number((_b = (_a = f.stat) == null ? void 0 : _a.size) != null ? _b : 0);
     if (!size) continue;
     const sameSize = candidates.filter((p) => {
-      const rec = plugin.files[p];
+      const rec = plugin.index.files[p];
       return rec && (!rec.size || rec.size === size);
     });
     if (!sameSize.length) continue;
-    const h = await plugin.hashForMove(f.path, size);
+    const h = await ops.hashForMove(plugin, f.path, size);
     if (!h) continue;
     const old = sameSize.find((p) => {
       var _a2;
-      return ((_a2 = plugin.files[p]) == null ? void 0 : _a2.hash) === h;
+      return ((_a2 = plugin.index.files[p]) == null ? void 0 : _a2.hash) === h;
     });
     if (!old) continue;
     try {
-      const res = await plugin.post("/v1/rename", {
+      const res = await ops.post(plugin, "/v1/rename", {
         vault: plugin.settings.vaultId,
         from: old,
         to: f.path,
         device: plugin.settings.deviceName
       });
       if ((res == null ? void 0 : res.status) === "moved" || (res == null ? void 0 : res.status) === "kept") {
-        plugin.files[f.path] = { ...plugin.files[old], size };
-        delete plugin.files[old];
-        plugin.dirty.delete(f.path);
-        plugin.dirtyDeleted.delete(old);
+        plugin.index.files[f.path] = { ...plugin.index.files[old], size };
+        delete plugin.index.files[old];
+        plugin.queue.dirty.delete(f.path);
+        plugin.queue.dirtyDeleted.delete(old);
         out.deletes.add(old);
         out.news.add(f.path);
-        plugin.stats.moved++;
+        plugin.run.stats.moved++;
       }
     } catch (e) {
-      if (plugin.isFatal(e)) throw e;
+      if (ops.isFatal(plugin, e)) throw e;
     }
   }
   return out;
@@ -5231,7 +5385,7 @@ async function detectExternalMoves(plugin, all, deletes) {
 async function hashForMove(plugin, path, size) {
   var _a, _b;
   try {
-    const reader = plugin.desktopReader(path);
+    const reader = ops.desktopReader(plugin, path);
     if (reader) {
       try {
         const g = globalThis;
@@ -5258,23 +5412,23 @@ async function hashForMove(plugin, path, size) {
 }
 async function uploadFiles(plugin, todo, maxBytes) {
   var _a, _b, _c, _d, _e, _f;
-  const token = plugin.runToken;
+  const token = plugin.run.token;
   for (const f of todo) {
-    if (token !== plugin.runToken) throw new Error(SUPERSEDED);
-    const rec = plugin.files[f.path];
+    if (token !== plugin.run.token) throw new Error(SUPERSEDED);
+    const rec = plugin.index.files[f.path];
     const size = (_b = (_a = f.stat) == null ? void 0 : _a.size) != null ? _b : 0;
     if (!plugin.app.vault.getAbstractFileByPath(f.path)) {
-      plugin.dirty.delete(f.path);
-      plugin.progress.done++;
-      plugin.paint();
+      plugin.queue.dirty.delete(f.path);
+      plugin.run.progress.done++;
+      ops.paint(plugin);
       continue;
     }
     if (maxBytes > 0 && size > maxBytes) {
-      plugin.stats.skipped++;
-      plugin.noteIssue("oversize", f.path);
-      plugin.dirty.delete(f.path);
-      plugin.progress.done++;
-      plugin.paint();
+      plugin.run.stats.skipped++;
+      ops.noteIssue(plugin, "oversize", f.path);
+      plugin.queue.dirty.delete(f.path);
+      plugin.run.progress.done++;
+      ops.paint(plugin);
       continue;
     }
     try {
@@ -5282,21 +5436,21 @@ async function uploadFiles(plugin, todo, maxBytes) {
       const beforeMtime = Number((_d = (_c = f.stat) == null ? void 0 : _c.mtime) != null ? _d : 0);
       const beforeSize = Number((_f = (_e = f.stat) == null ? void 0 : _e.size) != null ? _f : 0);
       if (size >= BIG_THRESHOLD) {
-        const reader = plugin.desktopReader(f.path);
+        const reader = ops.desktopReader(plugin, f.path);
         if (reader) {
           try {
-            const sha = await plugin.hashReader(reader, size);
-            res = await plugin.uploadChunked(f, rec, size, reader.read, sha);
+            const sha = await ops.hashReader(plugin, reader, size);
+            res = await ops.uploadChunked(plugin, f, rec, size, reader.read, sha);
           } finally {
             reader.close();
           }
         } else {
           const buf = await plugin.app.vault.readBinary(f);
-          res = await plugin.uploadChunked(f, rec, size, async (s, e) => buf.slice(s, e), await sha256Hex(buf));
+          res = await ops.uploadChunked(plugin, f, rec, size, async (s, e) => buf.slice(s, e), await sha256Hex(buf));
         }
       } else {
         const buf = await plugin.app.vault.readBinary(f);
-        res = await plugin.post("/v1/file", {
+        res = await ops.post(plugin, "/v1/file", {
           vault: plugin.settings.vaultId,
           path: f.path,
           device: plugin.settings.deviceName,
@@ -5304,44 +5458,44 @@ async function uploadFiles(plugin, todo, maxBytes) {
           content_b64: abToB64(buf),
           mtime: Math.round(f.stat.mtime)
         });
-        plugin.noteTransferBytes(buf.byteLength);
+        ops.noteTransferBytes(plugin, buf.byteLength);
       }
-      const applied = await plugin.applyPushResult(f, res, beforeMtime, beforeSize);
+      const applied = await ops.applyPushResult(plugin, f, res, beforeMtime, beforeSize);
       if (applied) {
-        plugin.dirty.delete(f.path);
+        plugin.queue.dirty.delete(f.path);
       } else {
-        plugin.dirty.add(f.path);
+        plugin.queue.dirty.add(f.path);
         console.warn("[cloud-merge-sync] \u4E0A\u4F20\u671F\u95F4\u6587\u4EF6\u53C8\u88AB\u4FEE\u6539\uFF0C\u5DF2\u4FDD\u7559\u672C\u5730\u65B0\u5185\u5BB9:", f.path);
       }
     } catch (e) {
-      if (plugin.isMissingFileError(e)) {
-        plugin.dirty.delete(f.path);
-      } else if (plugin.isFatal(e)) {
+      if (ops.isMissingFileError(plugin, e)) {
+        plugin.queue.dirty.delete(f.path);
+      } else if (ops.isFatal(plugin, e)) {
         throw e;
       } else {
-        plugin.noteFailure(f.path, e);
+        ops.noteFailure(plugin, f.path, e);
       }
     }
-    plugin.progress.done++;
-    plugin.paint();
-    if (plugin.progress.done % 50 === 0) await plugin.persist();
+    plugin.run.progress.done++;
+    ops.paint(plugin);
+    if (plugin.run.progress.done % 50 === 0) await ops.persist(plugin);
   }
 }
 async function pushFolderCreates(plugin) {
-  const token = plugin.runToken;
-  for (const p of Array.from(plugin.folderDirty)) {
-    if (token !== plugin.runToken) throw new Error(SUPERSEDED);
-    if (plugin.isExcluded(p) || plugin.folders[p]) {
-      plugin.folderDirty.delete(p);
+  const token = plugin.run.token;
+  for (const p of Array.from(plugin.queue.folderDirty)) {
+    if (token !== plugin.run.token) throw new Error(SUPERSEDED);
+    if (ops.isExcluded(plugin, p) || plugin.index.folders[p]) {
+      plugin.queue.folderDirty.delete(p);
       continue;
     }
     const af = plugin.app.vault.getAbstractFileByPath(p);
     if (!(af instanceof import_obsidian21.TFolder) && !Array.isArray(af == null ? void 0 : af.children)) {
-      plugin.folderDirty.delete(p);
+      plugin.queue.folderDirty.delete(p);
       continue;
     }
     try {
-      const res = await plugin.post("/v1/folder", {
+      const res = await ops.post(plugin, "/v1/folder", {
         vault: plugin.settings.vaultId,
         path: p,
         device: plugin.settings.deviceName,
@@ -5351,36 +5505,37 @@ async function pushFolderCreates(plugin) {
         console.warn("[cloud-merge-sync] \u670D\u52A1\u7AEF\u4ECD\u5224\u76EE\u5F55\u4E3A\u5DF2\u5220\u9664\uFF0C\u4FDD\u7559\u65B0\u5EFA\u610F\u56FE:", p);
         continue;
       }
-      plugin.folders[p] = true;
-      plugin.folderDirty.delete(p);
-      plugin.remoteDeletedDirs.delete(p);
-      plugin.stats.dirs++;
+      plugin.index.folders[p] = true;
+      plugin.queue.folderDirty.delete(p);
+      plugin.queue.remoteDeletedDirs.delete(p);
+      plugin.run.stats.dirs++;
     } catch (e) {
-      if (plugin.isFatal(e)) throw e;
-      plugin.noteFailure(p, e);
+      if (ops.isFatal(plugin, e)) throw e;
+      ops.noteFailure(plugin, p, e);
     }
   }
 }
 async function pushExplicitDeletes(plugin) {
-  const token = plugin.runToken;
-  const list = Array.from(plugin.dirtyDeleted).filter(
-    (p) => !plugin.folders[p] && !plugin.isExcluded(p) && !plugin.pullFailed.has(p)
+  const token = plugin.run.token;
+  const list = Array.from(plugin.queue.dirtyDeleted).filter(
+    (p) => !plugin.index.folders[p] && !ops.isExcluded(plugin, p) && !plugin.run.pullFailed.has(p)
   );
   if (!list.length) return true;
-  let confirmed = !!plugin.settings.allowBulkDelete || plugin.bulkDeleteConfirmed;
+  let confirmed = !!plugin.settings.allowBulkDelete || plugin.queue.bulkDeleteConfirmed;
   let aborted = false;
   const waited = /* @__PURE__ */ new Set();
   for (const p of list) {
-    if (token !== plugin.runToken) throw new Error(SUPERSEDED);
-    if (!plugin.dirtyDeleted.has(p)) continue;
-    const rec = plugin.files[p];
+    if (token !== plugin.run.token) throw new Error(SUPERSEDED);
+    if (!plugin.queue.dirtyDeleted.has(p)) continue;
+    const rec = plugin.index.files[p];
     const base = rec ? rec.hash : "";
     try {
       let res;
       let waitedForWindow = false;
       for (; ; ) {
         try {
-          res = await plugin.post(
+          res = await ops.post(
+            plugin,
             "/v1/delete",
             {
               vault: plugin.settings.vaultId,
@@ -5389,20 +5544,20 @@ async function pushExplicitDeletes(plugin) {
               base
             },
             12e4,
-            confirmed ? { "X-Bulk-Delete-Confirm": "1" } : plugin.bulkDeleteHeaders()
+            confirmed ? { "X-Bulk-Delete-Confirm": "1" } : ops.bulkDeleteHeaders(plugin)
           );
           break;
         } catch (e) {
-          if (!plugin.isBulkDeleteBlocked(e)) throw e;
+          if (!ops.isBulkDeleteBlocked(plugin, e)) throw e;
           if (confirmed) throw e;
-          if (list.length > 100 && !plugin.bulkDeleteConfirmed) {
+          if (list.length > 100 && !plugin.queue.bulkDeleteConfirmed) {
             const ok = await new BulkDeleteConfirmModal(plugin.app, list.length).openAndWait();
-            if (token !== plugin.runToken) throw new Error(SUPERSEDED);
+            if (token !== plugin.run.token) throw new Error(SUPERSEDED);
             if (!ok) {
               aborted = true;
               break;
             }
-            plugin.bulkDeleteConfirmed = true;
+            plugin.queue.bulkDeleteConfirmed = true;
             confirmed = true;
             continue;
           }
@@ -5411,7 +5566,7 @@ async function pushExplicitDeletes(plugin) {
             waited.add(p);
             new import_obsidian21.Notice("\u670D\u52A1\u7AEF\u6279\u91CF\u5220\u9664\u4FDD\u62A4\uFF1A\u7B49\u5F85 10 \u79D2\u7A97\u53E3\u540E\u7EE7\u7EED\u5220\u9664\u5269\u4F59\u6761\u76EE\u2026", 8e3);
             await sleep(10500);
-            if (token !== plugin.runToken) throw new Error(SUPERSEDED);
+            if (token !== plugin.run.token) throw new Error(SUPERSEDED);
             continue;
           }
           throw e;
@@ -5419,114 +5574,114 @@ async function pushExplicitDeletes(plugin) {
       }
       if (aborted) break;
       if (res.status === "conflict") {
-        plugin.noteIssue("deleteRefused", p);
-        plugin.dirtyDeleted.delete(p);
-        plugin.deferred.delete(p);
+        ops.noteIssue(plugin, "deleteRefused", p);
+        plugin.queue.dirtyDeleted.delete(p);
+        plugin.run.deferred.delete(p);
         try {
-          await plugin.pullOne({ path: p, hash: res.hash, mtime: res.mtime, deleted: false });
+          await ops.pullOne(plugin, { path: p, hash: res.hash, mtime: res.mtime, deleted: false });
         } catch (e) {
-          plugin.noteFailure(p, e);
+          ops.noteFailure(plugin, p, e);
         }
       } else {
-        delete plugin.files[p];
-        plugin.dirtyDeleted.delete(p);
-        plugin.deferred.delete(p);
-        plugin.stats.del++;
+        delete plugin.index.files[p];
+        plugin.queue.dirtyDeleted.delete(p);
+        plugin.run.deferred.delete(p);
+        plugin.run.stats.del++;
       }
     } catch (e) {
-      if (plugin.isBulkDeleteBlocked(e)) {
-        plugin.stats.failed++;
-        new import_obsidian21.Notice(`\u670D\u52A1\u7AEF\u62D2\u7EDD\u6279\u91CF\u5220\u9664\uFF1A${plugin.serverErrorText(e)}`, 1e4);
+      if (ops.isBulkDeleteBlocked(plugin, e)) {
+        plugin.run.stats.failed++;
+        new import_obsidian21.Notice(`\u670D\u52A1\u7AEF\u62D2\u7EDD\u6279\u91CF\u5220\u9664\uFF1A${ops.serverErrorText(plugin, e)}`, 1e4);
         aborted = true;
         break;
       }
-      if (plugin.isFatal(e)) throw e;
-      plugin.noteFailure(p, e);
+      if (ops.isFatal(plugin, e)) throw e;
+      ops.noteFailure(plugin, p, e);
     }
-    plugin.progress.done++;
-    plugin.paint();
-    if (plugin.progress.done % 50 === 0) {
-      await plugin.persist();
-      await plugin.persistQueue();
+    plugin.run.progress.done++;
+    ops.paint(plugin);
+    if (plugin.run.progress.done % 50 === 0) {
+      await ops.persist(plugin);
+      await ops.persistQueue(plugin);
     }
   }
   return !aborted;
 }
 async function ensureBaselineOrphanDecisions(plugin) {
-  if (!plugin.baselineOrphansPending) return;
-  let remote = plugin.lastFullManifestLive;
+  if (!plugin.sched.baselineOrphansPending) return;
+  let remote = plugin.sched.lastFullManifestLive;
   if (!remote.size) {
     try {
       const localFiles = plugin.app.vault.getFiles().map((f) => String(f.path)).filter(Boolean);
-      const infos = await plugin.queryRemotePaths(localFiles);
-      remote = plugin.lastFullManifestLive.size ? plugin.lastFullManifestLive : remoteLiveFromPathStatus(infos);
+      const infos = await ops.queryRemotePaths(plugin, localFiles);
+      remote = plugin.sched.lastFullManifestLive.size ? plugin.sched.lastFullManifestLive : remoteLiveFromPathStatus(infos);
     } catch (e) {
-      if (plugin.isFatal(e)) throw e;
+      if (ops.isFatal(plugin, e)) throw e;
       return;
     }
   }
   const localPaths = plugin.app.vault.getFiles().map((f) => f.path);
-  const orphans = collectBaselineOrphans(localPaths, remote, (p) => plugin.isUnpushablePath(p));
+  const orphans = collectBaselineOrphans(localPaths, remote, (p) => ops.isUnpushablePath(plugin, p));
   if (orphans.length) {
     const decisions = await new BaselineOrphanModal(plugin.app, orphans).openAndWait();
-    await plugin.applyBaselineDecisions(orphans, decisions);
+    await ops.applyBaselineDecisions(plugin, orphans, decisions);
   }
-  plugin.baselineOrphansPending = false;
-  await plugin.persistQueue();
+  plugin.sched.baselineOrphansPending = false;
+  await ops.persistQueue(plugin);
 }
 async function applyBaselineDecisions(plugin, paths, decisions) {
   const state = {
-    heldLocal: plugin.heldLocal,
-    dirty: plugin.dirty,
-    exclude: plugin.getExcludeList()
+    heldLocal: plugin.queue.heldLocal,
+    dirty: plugin.queue.dirty,
+    exclude: ops.getExcludeList(plugin)
   };
   for (const p of paths) {
     const d = decisions[p] || "keep";
     applyBaselineDecisionState(p, d, state);
-    if (d === "upload") delete plugin.files[p];
+    if (d === "upload") delete plugin.index.files[p];
   }
-  plugin.heldLocal = state.heldLocal;
-  plugin.dirty = state.dirty;
-  if (state.exclude.join(", ") !== plugin.getExcludeList().join(", ")) {
-    await plugin.setExcludeList(state.exclude);
+  plugin.queue.heldLocal = state.heldLocal;
+  plugin.queue.dirty = state.dirty;
+  if (state.exclude.join(", ") !== ops.getExcludeList(plugin).join(", ")) {
+    await ops.setExcludeList(plugin, state.exclude);
   }
-  await plugin.persistQueue();
+  await ops.persistQueue(plugin);
 }
 async function pushDirty(plugin) {
   var _a, _b, _c, _d, _e;
-  const token = plugin.runToken;
-  await plugin.ensureBaselineOrphanDecisions();
-  await plugin.pushRenames();
-  await plugin.pushFolderCreates();
+  const token = plugin.run.token;
+  await ops.ensureBaselineOrphanDecisions(plugin);
+  await ops.pushRenames(plugin);
+  await ops.pushFolderCreates(plugin);
   const maxBytes = Math.max(0, Number((_a = plugin.settings.maxFileMB) != null ? _a : 0)) * 1024 * 1024;
   const todo = [];
-  for (const p of Array.from(plugin.dirty)) {
-    if (token !== plugin.runToken) throw new Error(SUPERSEDED);
-    if (plugin.isUnpushablePath(p)) {
-      plugin.dirty.delete(p);
+  for (const p of Array.from(plugin.queue.dirty)) {
+    if (token !== plugin.run.token) throw new Error(SUPERSEDED);
+    if (ops.isUnpushablePath(plugin, p)) {
+      plugin.queue.dirty.delete(p);
       continue;
     }
-    if (plugin.pullFailed.has(p)) continue;
+    if (plugin.run.pullFailed.has(p)) continue;
     const af = plugin.app.vault.getAbstractFileByPath(p);
     if (!(af instanceof import_obsidian21.TFile)) {
-      plugin.dirty.delete(p);
-      if (plugin.files[p]) plugin.pendingInferredDeletes.add(p);
+      plugin.queue.dirty.delete(p);
+      if (plugin.index.files[p]) plugin.queue.pendingInferredDeletes.add(p);
       continue;
     }
-    const rec = plugin.files[p];
+    const rec = plugin.index.files[p];
     const size = (_c = (_b = af.stat) == null ? void 0 : _b.size) != null ? _c : 0;
     const sizeMatches = rec && typeof rec.size === "number" && size === rec.size;
     const mtimeClose = rec && Math.abs(((_e = (_d = af.stat) == null ? void 0 : _d.mtime) != null ? _e : 0) - rec.mtime) <= 2e3;
     if (sizeMatches && (mtimeClose || size <= BIG_THRESHOLD)) {
       if (size > BIG_THRESHOLD) {
-        plugin.dirty.delete(p);
+        plugin.queue.dirty.delete(p);
         continue;
       }
       try {
-        const h = await plugin.hashOf(await plugin.app.vault.readBinary(af), p);
+        const h = await ops.hashOf(plugin, await plugin.app.vault.readBinary(af), p);
         if (h && h === rec.hash) {
           rec.mtime = af.stat.mtime;
-          plugin.dirty.delete(p);
+          plugin.queue.dirty.delete(p);
           continue;
         }
       } catch (e) {
@@ -5534,8 +5689,8 @@ async function pushDirty(plugin) {
     }
     todo.push(af);
   }
-  const pendingFileDeletes = Array.from(plugin.dirtyDeleted).filter((p) => !plugin.folders[p]).length;
-  plugin.progress = {
+  const pendingFileDeletes = Array.from(plugin.queue.dirtyDeleted).filter((p) => !plugin.index.folders[p]).length;
+  plugin.run.progress = {
     phase: "push",
     done: 0,
     total: todo.length + pendingFileDeletes,
@@ -5545,58 +5700,58 @@ async function pushDirty(plugin) {
       return a + ((_b2 = (_a2 = f.stat) == null ? void 0 : _a2.size) != null ? _b2 : 0);
     }, 0)
   };
-  plugin.paint(true);
-  await plugin.uploadFiles(todo, maxBytes);
-  await plugin.persist();
-  const deleteOk = await plugin.pushExplicitDeletes();
-  const folderDeletes = Array.from(plugin.dirtyDeleted).filter((p) => plugin.folders[p] && !plugin.pullFailed.has(p)).sort((a, b) => pathDepth(b) - pathDepth(a));
+  ops.paint(plugin, true);
+  await ops.uploadFiles(plugin, todo, maxBytes);
+  await ops.persist(plugin);
+  const deleteOk = await ops.pushExplicitDeletes(plugin);
+  const folderDeletes = Array.from(plugin.queue.dirtyDeleted).filter((p) => plugin.index.folders[p] && !plugin.run.pullFailed.has(p)).sort((a, b) => pathDepth(b) - pathDepth(a));
   if (deleteOk && folderDeletes.length) {
-    await plugin.pushFolderDeletes(folderDeletes);
-    plugin.paint();
+    await ops.pushFolderDeletes(plugin, folderDeletes);
+    ops.paint(plugin);
   }
-  for (const p of Array.from(plugin.dirtyDeleted)) {
-    if (plugin.isExcluded(p)) plugin.dirtyDeleted.delete(p);
+  for (const p of Array.from(plugin.queue.dirtyDeleted)) {
+    if (ops.isExcluded(plugin, p)) plugin.queue.dirtyDeleted.delete(p);
   }
-  if (plugin.pendingInferredDeletes.size) {
+  if (plugin.queue.pendingInferredDeletes.size) {
     const files = plugin.app.vault.getFiles();
     let loaded = files.length;
     for (const f of plugin.app.vault.getAllLoadedFiles()) {
       if (f instanceof import_obsidian21.TFolder || Array.isArray(f == null ? void 0 : f.children)) loaded++;
     }
-    await plugin.processInferredFileDeletes(Array.from(plugin.pendingInferredDeletes), files.length, loaded);
+    await ops.processInferredFileDeletes(plugin, Array.from(plugin.queue.pendingInferredDeletes), files.length, loaded);
   }
-  await plugin.persist();
-  await plugin.persistQueue();
+  await ops.persist(plugin);
+  await ops.persistQueue(plugin);
 }
 async function pushChanges(plugin, incremental) {
   var _a, _b, _c;
-  const token = plugin.runToken;
-  await plugin.ensureBaselineOrphanDecisions();
-  await plugin.pushRenames();
-  const tree = plugin.localFolders();
-  await plugin.pushFolders(incremental, tree.dirs);
+  const token = plugin.run.token;
+  await ops.ensureBaselineOrphanDecisions(plugin);
+  await ops.pushRenames(plugin);
+  const tree = ops.localFolders(plugin);
+  await ops.pushFolders(plugin, incremental, tree.dirs);
   const all = plugin.app.vault.getFiles();
-  plugin.progress = { phase: "scan", done: 0, total: all.length, bytesDone: 0, bytesTotal: 0 };
-  plugin.paint(true);
+  plugin.run.progress = { phase: "scan", done: 0, total: all.length, bytesDone: 0, bytesTotal: 0 };
+  ops.paint(plugin, true);
   const seen = /* @__PURE__ */ new Set();
   const maxBytes = Math.max(0, Number((_a = plugin.settings.maxFileMB) != null ? _a : 0)) * 1024 * 1024;
   let todo = [];
   let scanned = 0;
   for (const f of all) {
-    if (plugin.isExcluded(f.path)) continue;
+    if (ops.isExcluded(plugin, f.path)) continue;
     seen.add(f.path);
-    if (plugin.isConflictCopyPath(f.path) || plugin.isLocalBackupPath(f.path) || plugin.heldLocal.has(f.path))
+    if (ops.isConflictCopyPath(plugin, f.path) || ops.isLocalBackupPath(plugin, f.path) || plugin.queue.heldLocal.has(f.path))
       continue;
     scanned++;
     if (scanned % 100 === 0) {
-      plugin.progress.done = scanned;
-      plugin.paint();
+      plugin.run.progress.done = scanned;
+      ops.paint(plugin);
       await sleep(0);
     }
-    if (incremental && !plugin.dirty.has(f.path)) continue;
-    const rec = plugin.files[f.path];
+    if (incremental && !plugin.queue.dirty.has(f.path)) continue;
+    const rec = plugin.index.files[f.path];
     const size = (_c = (_b = f.stat) == null ? void 0 : _b.size) != null ? _c : 0;
-    if (rec && !plugin.dirty.has(f.path)) {
+    if (rec && !plugin.queue.dirty.has(f.path)) {
       const driftLimit = size > BIG_THRESHOLD ? 2e3 : 2;
       if (typeof rec.size === "number" && Math.abs(f.stat.mtime - rec.mtime) < driftLimit && rec.size === f.stat.size) {
         continue;
@@ -5613,14 +5768,14 @@ async function pushChanges(plugin, incremental) {
         } catch (e) {
         }
       }
-    } else if (rec && plugin.dirty.has(f.path) && size <= BIG_THRESHOLD) {
+    } else if (rec && plugin.queue.dirty.has(f.path) && size <= BIG_THRESHOLD) {
       try {
         const buf = await plugin.app.vault.readBinary(f);
         const h = await hashForCompare(f.path, buf);
         if (h && h === rec.hash) {
           rec.mtime = f.stat.mtime;
           rec.size = f.stat.size;
-          plugin.dirty.delete(f.path);
+          plugin.queue.dirty.delete(f.path);
           continue;
         }
       } catch (e) {
@@ -5628,22 +5783,22 @@ async function pushChanges(plugin, incremental) {
     }
     todo.push(f);
   }
-  if (plugin.pullFailed.size) {
-    todo = todo.filter((f) => !plugin.pullFailed.has(f.path));
+  if (plugin.run.pullFailed.size) {
+    todo = todo.filter((f) => !plugin.run.pullFailed.has(f.path));
   }
-  plugin.progress.done = all.length;
-  plugin.paint(true);
-  const explicitDeletes = Array.from(plugin.dirtyDeleted).filter(
-    (p) => !plugin.isExcluded(p) && !plugin.folders[p]
+  plugin.run.progress.done = all.length;
+  ops.paint(plugin, true);
+  const explicitDeletes = Array.from(plugin.queue.dirtyDeleted).filter(
+    (p) => !ops.isExcluded(plugin, p) && !plugin.index.folders[p]
   );
   const inferredDeletes = incremental ? [] : mergeInferredDeletes(
-    Object.keys(plugin.files).filter((p) => !seen.has(p) && !plugin.isExcluded(p)),
-    plugin.pendingInferredDeletes,
-    (p) => plugin.isExcluded(p)
+    Object.keys(plugin.index.files).filter((p) => !seen.has(p) && !ops.isExcluded(plugin, p)),
+    plugin.queue.pendingInferredDeletes,
+    (p) => ops.isExcluded(plugin, p)
   );
   let deletes = Array.from(/* @__PURE__ */ new Set([...explicitDeletes, ...inferredDeletes]));
   if (!incremental && plugin.settings.lastRev > 0 && deletes.length && deletes.length <= 100) {
-    const moved = await plugin.detectExternalMoves(all, deletes);
+    const moved = await ops.detectExternalMoves(plugin, all, deletes);
     if (moved.deletes.size) {
       deletes = deletes.filter((p) => !moved.deletes.has(p));
       todo = todo.filter((f) => !moved.news.has(f.path));
@@ -5653,18 +5808,18 @@ async function pushChanges(plugin, incremental) {
   if (deletes.length) {
     const gone = [];
     for (const p of deletes) {
-      if (!await plugin.pathExists(p)) {
+      if (!await ops.pathExists(plugin, p)) {
         gone.push(p);
         continue;
       }
-      const rec = plugin.files[p];
-      const explicit = plugin.dirtyDeleted.has(p);
+      const rec = plugin.index.files[p];
+      const explicit = plugin.queue.dirtyDeleted.has(p);
       let same = false;
       if (explicit && rec) {
         const af = plugin.app.vault.getAbstractFileByPath(p);
         if (af instanceof import_obsidian21.TFile) {
           try {
-            same = await plugin.localMatchesRecord(af, p, rec);
+            same = await ops.localMatchesRecord(plugin, af, p, rec);
           } catch (e) {
             same = false;
           }
@@ -5675,13 +5830,13 @@ async function pushChanges(plugin, incremental) {
         continue;
       }
       if (explicit && rec && !same) {
-        plugin.dirtyDeleted.delete(p);
-        plugin.stats.kept++;
+        plugin.queue.dirtyDeleted.delete(p);
+        plugin.run.stats.kept++;
         continue;
       }
       if (explicit && !rec) {
-        plugin.dirtyDeleted.delete(p);
-        plugin.stats.kept++;
+        plugin.queue.dirtyDeleted.delete(p);
+        plugin.run.stats.kept++;
         continue;
       }
       seen.add(p);
@@ -5689,24 +5844,24 @@ async function pushChanges(plugin, incremental) {
     }
     deletes = gone;
   }
-  let folderDeletes = incremental ? [] : Object.keys(plugin.folders).filter((p) => !tree.dirs.has(p) && !plugin.isExcluded(p)).sort((a, b) => pathDepth(b) - pathDepth(a));
-  if (plugin.pullFailed.size) {
-    deletes = deletes.filter((p) => !plugin.pullFailed.has(p));
-    folderDeletes = folderDeletes.filter((p) => !plugin.pullFailed.has(p));
+  let folderDeletes = incremental ? [] : Object.keys(plugin.index.folders).filter((p) => !tree.dirs.has(p) && !ops.isExcluded(plugin, p)).sort((a, b) => pathDepth(b) - pathDepth(a));
+  if (plugin.run.pullFailed.size) {
+    deletes = deletes.filter((p) => !plugin.run.pullFailed.has(p));
+    folderDeletes = folderDeletes.filter((p) => !plugin.run.pullFailed.has(p));
   }
   if (folderDeletes.length) {
     const goneFolders = [];
     for (const p of folderDeletes) {
-      if (!await plugin.pathExists(p)) {
+      if (!await ops.pathExists(plugin, p)) {
         goneFolders.push(p);
         continue;
       }
       const af = plugin.app.vault.getAbstractFileByPath(p);
       const empty = af && Array.isArray(af.children) ? af.children.length === 0 : false;
-      if (plugin.dirtyDeleted.has(p) && empty) {
+      if (plugin.queue.dirtyDeleted.has(p) && empty) {
         try {
-          plugin.beginRemoteWrite(p);
-          plugin.beginRemoteDelete(p);
+          ops.beginRemoteWrite(plugin, p);
+          ops.beginRemoteDelete(plugin, p);
           await plugin.app.vault.adapter.rmdir(p, false);
         } catch (e) {
         }
@@ -5718,14 +5873,14 @@ async function pushChanges(plugin, incremental) {
     folderDeletes = goneFolders;
   }
   if (rescued.length) {
-    plugin.stats.kept += rescued.length;
+    plugin.run.stats.kept += rescued.length;
     console.warn(`[cloud-merge-sync] \u7D22\u5F15\u6CA1\u52A0\u8F7D\u5168\uFF0C\u5DF2\u8DF3\u8FC7 ${rescued.length} \u4E2A\u5220\u9664`, rescued.slice(0, 5));
   }
-  const inferredFileDeletes = deletes.filter((p) => !plugin.dirtyDeleted.has(p));
-  const inferredFolderDeletes = folderDeletes.filter((p) => !plugin.dirtyDeleted.has(p));
+  const inferredFileDeletes = deletes.filter((p) => !plugin.queue.dirtyDeleted.has(p));
+  const inferredFolderDeletes = folderDeletes.filter((p) => !plugin.queue.dirtyDeleted.has(p));
   const inferredTotal = inferredFileDeletes.length + inferredFolderDeletes.length;
   if (!plugin.settings.allowBulkDelete && inferredTotal > 0 && inferredTotal <= 200) {
-    const repaired = await plugin.repairInferredMissing(inferredFileDeletes, inferredFolderDeletes);
+    const repaired = await ops.repairInferredMissing(plugin, inferredFileDeletes, inferredFolderDeletes);
     if (repaired.size) {
       deletes = deletes.filter((p) => !repaired.has(p));
       folderDeletes = folderDeletes.filter((p) => !repaired.has(p));
@@ -5735,13 +5890,14 @@ async function pushChanges(plugin, incremental) {
       );
     }
   }
-  plugin.assertDeleteSafety(
+  ops.assertDeleteSafety(
+    plugin,
     all.length,
     tree.loaded,
-    deletes.filter((p) => !plugin.dirtyDeleted.has(p)),
-    folderDeletes.filter((p) => !plugin.dirtyDeleted.has(p))
+    deletes.filter((p) => !plugin.queue.dirtyDeleted.has(p)),
+    folderDeletes.filter((p) => !plugin.queue.dirtyDeleted.has(p))
   );
-  plugin.progress = {
+  plugin.run.progress = {
     phase: "push",
     done: 0,
     total: todo.length + deletes.length,
@@ -5751,24 +5907,25 @@ async function pushChanges(plugin, incremental) {
       return a + ((_b2 = (_a2 = f.stat) == null ? void 0 : _a2.size) != null ? _b2 : 0);
     }, 0)
   };
-  plugin.paint(true);
-  await plugin.uploadFiles(todo, maxBytes);
-  await plugin.persist();
-  const explicitBefore = new Set(Array.from(plugin.dirtyDeleted));
-  let deleteAborted = !await plugin.pushExplicitDeletes();
+  ops.paint(plugin, true);
+  await ops.uploadFiles(plugin, todo, maxBytes);
+  await ops.persist(plugin);
+  const explicitBefore = new Set(Array.from(plugin.queue.dirtyDeleted));
+  let deleteAborted = !await ops.pushExplicitDeletes(plugin);
   for (const p of deletes) {
     if (deleteAborted) break;
     if (explicitBefore.has(p)) continue;
-    if (token !== plugin.runToken) throw new Error(SUPERSEDED);
-    const rec = plugin.files[p];
+    if (token !== plugin.run.token) throw new Error(SUPERSEDED);
+    const rec = plugin.index.files[p];
     if (!rec) {
-      plugin.deferred.delete(p);
-      plugin.progress.done++;
-      plugin.paint();
+      plugin.run.deferred.delete(p);
+      plugin.run.progress.done++;
+      ops.paint(plugin);
       continue;
     }
     try {
-      const res = await plugin.post(
+      const res = await ops.post(
+        plugin,
         "/v1/delete",
         {
           vault: plugin.settings.vaultId,
@@ -5777,54 +5934,75 @@ async function pushChanges(plugin, incremental) {
           base: rec.hash
         },
         12e4,
-        plugin.bulkDeleteHeaders()
+        ops.bulkDeleteHeaders(plugin)
       );
       if (res.status === "conflict") {
-        plugin.noteIssue("deleteRefused", p);
-        plugin.deferred.delete(p);
+        ops.noteIssue(plugin, "deleteRefused", p);
+        plugin.run.deferred.delete(p);
         try {
-          await plugin.pullOne({
+          await ops.pullOne(plugin, {
             path: p,
             hash: res.hash,
             mtime: res.mtime,
             deleted: false
           });
         } catch (e) {
-          plugin.noteFailure(p, e);
+          ops.noteFailure(plugin, p, e);
         }
       } else {
-        delete plugin.files[p];
-        plugin.deferred.delete(p);
-        plugin.stats.del++;
+        delete plugin.index.files[p];
+        plugin.run.deferred.delete(p);
+        plugin.run.stats.del++;
       }
     } catch (e) {
-      if (plugin.isBulkDeleteBlocked(e)) {
-        plugin.stats.failed++;
-        new import_obsidian21.Notice(`\u670D\u52A1\u7AEF\u62D2\u7EDD\u6279\u91CF\u5220\u9664\uFF1A${plugin.serverErrorText(e)}`, 1e4);
+      if (ops.isBulkDeleteBlocked(plugin, e)) {
+        plugin.run.stats.failed++;
+        new import_obsidian21.Notice(`\u670D\u52A1\u7AEF\u62D2\u7EDD\u6279\u91CF\u5220\u9664\uFF1A${ops.serverErrorText(plugin, e)}`, 1e4);
         deleteAborted = true;
         break;
       }
-      if (plugin.isFatal(e)) throw e;
-      plugin.noteFailure(p, e);
+      if (ops.isFatal(plugin, e)) throw e;
+      ops.noteFailure(plugin, p, e);
     }
-    plugin.progress.done++;
-    plugin.paint();
-    if (plugin.progress.done % 50 === 0) await plugin.persist();
+    plugin.run.progress.done++;
+    ops.paint(plugin);
+    if (plugin.run.progress.done % 50 === 0) await ops.persist(plugin);
   }
   if (!deleteAborted) {
-    await plugin.pushFolderDeletes(folderDeletes);
-    plugin.paint();
+    await ops.pushFolderDeletes(plugin, folderDeletes);
+    ops.paint(plugin);
   }
-  for (const p of Array.from(plugin.dirtyDeleted)) {
-    if (plugin.isExcluded(p)) plugin.dirtyDeleted.delete(p);
+  for (const p of Array.from(plugin.queue.dirtyDeleted)) {
+    if (ops.isExcluded(plugin, p)) plugin.queue.dirtyDeleted.delete(p);
   }
-  await plugin.persist();
+  await ops.persist(plugin);
 }
 
 // src/plugin/conflict.ts
+var conflict_exports = {};
+__export(conflict_exports, {
+  archiveConflictCopies: () => archiveConflictCopies,
+  backupLocalFile: () => backupLocalFile,
+  backupPathFor: () => backupPathFor,
+  checkOpenFileConflict: () => checkOpenFileConflict,
+  clearConflictRecords: () => clearConflictRecords,
+  conflictMainPath: () => conflictMainPath,
+  deleteConflictCopy: () => deleteConflictCopy,
+  findExistingLocalBackup: () => findExistingLocalBackup,
+  isConflictCopyPath: () => isConflictCopyPath,
+  isLocalBackupPath: () => isLocalBackupPath,
+  loadDiff: () => loadDiff,
+  notePulledConflict: () => notePulledConflict,
+  openConflictResolver: () => openConflictResolver,
+  refreshConflictOursHash: () => refreshConflictOursHash,
+  restoreFolder: () => restoreFolder,
+  restoreVersion: () => restoreVersion,
+  showConflicts: () => showConflicts,
+  showHistory: () => showHistory
+});
 var import_obsidian22 = require("obsidian");
 function isConflictCopyPath(plugin, path) {
-  return !!plugin.conflictMainPath(path);
+  return !!ops.conflictMainPath(plugin, path);
 }
 function conflictMainPath(plugin, copyPath) {
   var _a;
@@ -5874,11 +6052,11 @@ async function findExistingLocalBackup(plugin, path, af) {
 }
 function notePulledConflict(plugin, copyPath, copyHash) {
   var _a, _b;
-  const mainPath = plugin.conflictMainPath(copyPath);
+  const mainPath = ops.conflictMainPath(plugin, copyPath);
   if (!mainPath) return;
-  if (plugin.conflicts.some((c) => c.conflictPath === copyPath)) return;
-  const mainRec = plugin.files[mainPath];
-  const legacy = plugin.conflicts.find((c) => c.path === mainPath && !c.conflictPath);
+  if (plugin.conflict.records.some((c) => c.conflictPath === copyPath)) return;
+  const mainRec = plugin.index.files[mainPath];
+  const legacy = plugin.conflict.records.find((c) => c.path === mainPath && !c.conflictPath);
   if (legacy) {
     legacy.conflictPath = copyPath;
     legacy.theirsHash = copyHash;
@@ -5886,18 +6064,18 @@ function notePulledConflict(plugin, copyPath, copyHash) {
     legacy.ts = Date.now();
     return;
   }
-  plugin.conflicts.push({
+  plugin.conflict.records.push({
     path: mainPath,
     oursHash: (_b = mainRec == null ? void 0 : mainRec.hash) != null ? _b : "",
     theirsHash: copyHash,
     ts: Date.now(),
     conflictPath: copyPath
   });
-  if (plugin.conflicts.length > 200) plugin.conflicts.splice(0, plugin.conflicts.length - 200);
+  if (plugin.conflict.records.length > 200) plugin.conflict.records.splice(0, plugin.conflict.records.length - 200);
 }
 function refreshConflictOursHash(plugin, path, hash) {
   if (!hash) return;
-  for (const c of plugin.conflicts) {
+  for (const c of plugin.conflict.records) {
     if (c.path === path) c.oursHash = hash;
   }
 }
@@ -5920,22 +6098,22 @@ function backupPathFor(plugin, path) {
   return target;
 }
 async function backupLocalFile(plugin, path, af) {
-  const target = plugin.backupPathFor(path);
+  const target = ops.backupPathFor(plugin, path);
   const vault = plugin.app.vault;
-  plugin.beginRemoteWrite(target);
+  ops.beginRemoteWrite(plugin, target);
   if (typeof vault.copy === "function") {
     await vault.copy(af, target);
     return target;
   }
   const buf = await vault.readBinary(af);
-  await plugin.writeBinary(target, buf);
+  await ops.writeBinary(plugin, target, buf);
   return target;
 }
 async function showHistory(plugin, file) {
   var _a;
   try {
     const q = `/v1/versions?vault=${encodeURIComponent(plugin.settings.vaultId)}&path=${encodeURIComponent(file.path)}`;
-    const data = await plugin.getJson(q);
+    const data = await ops.getJson(plugin, q);
     new HistoryModal(this, file.path, data).open();
   } catch (e) {
     new import_obsidian22.Notice("\u53D6\u5386\u53F2\u5931\u8D25\uFF1A" + ((_a = e == null ? void 0 : e.message) != null ? _a : e), 6e3);
@@ -5944,11 +6122,11 @@ async function showHistory(plugin, file) {
 async function loadDiff(plugin, fromHash, toHash) {
   var _a;
   const q = `/v1/diff?vault=${encodeURIComponent(plugin.settings.vaultId)}&from=${encodeURIComponent(fromHash)}&to=${encodeURIComponent(toHash)}`;
-  const d = await plugin.getJson(q);
+  const d = await ops.getJson(plugin, q);
   return (_a = d.diff) != null ? _a : "";
 }
 async function restoreVersion(plugin, path, hash, conflictPath = "") {
-  await plugin.post("/v1/restore", {
+  await ops.post(plugin, "/v1/restore", {
     vault: plugin.settings.vaultId,
     path,
     device: plugin.settings.deviceName,
@@ -5956,7 +6134,7 @@ async function restoreVersion(plugin, path, hash, conflictPath = "") {
   });
   let copyDeleted = true;
   if (conflictPath) {
-    copyDeleted = await plugin.deleteConflictCopy({
+    copyDeleted = await ops.deleteConflictCopy(plugin, {
       path,
       conflictPath,
       oursHash: hash,
@@ -5965,25 +6143,25 @@ async function restoreVersion(plugin, path, hash, conflictPath = "") {
     }, false);
   }
   if (copyDeleted && conflictPath) {
-    plugin.conflicts = plugin.conflicts.filter((c) => c.conflictPath !== conflictPath);
+    plugin.conflict.records = plugin.conflict.records.filter((c) => c.conflictPath !== conflictPath);
   }
-  await plugin.persist();
-  plugin.refreshConflictBadge();
+  await ops.persist(plugin);
+  ops.refreshConflictBadge(plugin);
   new import_obsidian22.Notice(copyDeleted ? "\u5DF2\u6062\u590D\uFF0C\u6B63\u5728\u62C9\u53D6\u5230\u672C\u5730\u2026" : "\u5DF2\u6062\u590D\u4E3B\u6587\u4EF6\uFF0C\u4F46\u51B2\u7A81\u526F\u672C\u5220\u9664\u5931\u8D25\uFF0C\u53EF\u5728\u51B2\u7A81\u5217\u8868\u91CC\u91CD\u8BD5", 8e3);
-  await plugin.sync(false, true, true, "restore");
+  await ops.sync(plugin, false, true, true, "restore");
 }
 async function restoreFolder(plugin, path) {
   var _a;
-  const res = await plugin.post("/v1/restore", {
+  const res = await ops.post(plugin, "/v1/restore", {
     vault: plugin.settings.vaultId,
     path,
     device: plugin.settings.deviceName,
     dir: true
   });
-  await plugin.persist();
+  await ops.persist(plugin);
   const n = Number((_a = res == null ? void 0 : res.count) != null ? _a : 0);
   new import_obsidian22.Notice(n > 1 ? `\u5DF2\u6062\u590D\u6574\u76EE\u5F55\uFF08\u542B ${n - 1} \u4E2A\u5B50\u9879\uFF09\uFF0C\u6B63\u5728\u62C9\u53D6\u5230\u672C\u5730\u2026` : "\u5DF2\u6062\u590D\u6574\u76EE\u5F55\uFF0C\u6B63\u5728\u62C9\u53D6\u5230\u672C\u5730\u2026");
-  await plugin.sync(false, true, true, "restore");
+  await ops.sync(plugin, false, true, true, "restore");
 }
 function showConflicts(plugin) {
   new ConflictListModal(this).open();
@@ -5997,7 +6175,7 @@ async function deleteConflictCopy(plugin, rec, removeRecord = true) {
     new import_obsidian22.Notice("\u672C\u5730\u540C\u8DEF\u5F84\u662F\u76EE\u5F55\uFF0C\u4E0D\u80FD\u6309\u51B2\u7A81\u526F\u672C\u5220\u9664\uFF1B\u8BF7\u5148\u786E\u8BA4\u8FD9\u4E2A\u76EE\u5F55\u662F\u4EC0\u4E48", 8e3);
     return false;
   }
-  let base = (_c = (_b = plugin.files[copyPath]) == null ? void 0 : _b.hash) != null ? _c : "";
+  let base = (_c = (_b = plugin.index.files[copyPath]) == null ? void 0 : _b.hash) != null ? _c : "";
   if (!base && af instanceof import_obsidian22.TFile) {
     try {
       base = await hashForCompare(copyPath, await plugin.app.vault.readBinary(af));
@@ -6006,14 +6184,16 @@ async function deleteConflictCopy(plugin, rec, removeRecord = true) {
     }
   }
   try {
-    let res = await plugin.post(
+    let res = await ops.post(
+      plugin,
       "/v1/delete",
       { vault: plugin.settings.vaultId, path: copyPath, device: plugin.settings.deviceName, base },
       12e4,
       { "X-Bulk-Delete-Confirm": "1" }
     );
     if ((res == null ? void 0 : res.status) === "conflict" && res.hash) {
-      res = await plugin.post(
+      res = await ops.post(
+        plugin,
         "/v1/delete",
         { vault: plugin.settings.vaultId, path: copyPath, device: plugin.settings.deviceName, base: String(res.hash) },
         12e4,
@@ -6035,55 +6215,55 @@ async function deleteConflictCopy(plugin, rec, removeRecord = true) {
   let localRemoved = !af;
   if (af instanceof import_obsidian22.TFile) {
     try {
-      plugin.beginRemoteWrite(copyPath);
-      plugin.beginRemoteDelete(copyPath);
+      ops.beginRemoteWrite(plugin, copyPath);
+      ops.beginRemoteDelete(plugin, copyPath);
       await plugin.app.vault.trash(af, true);
-      plugin.stats.del++;
+      plugin.run.stats.del++;
       localRemoved = true;
     } catch (e) {
       console.warn("[cloud-merge-sync] \u51B2\u7A81\u526F\u672C\u672C\u5730\u5220\u9664\u5931\u8D25\uFF0C\u7B49\u5893\u7891\u91CD\u8BD5", copyPath, e);
     }
   }
-  if (localRemoved) delete plugin.files[copyPath];
-  plugin.dirty.delete(copyPath);
-  plugin.dirtyDeleted.delete(copyPath);
-  plugin.deferred.delete(copyPath);
+  if (localRemoved) delete plugin.index.files[copyPath];
+  plugin.queue.dirty.delete(copyPath);
+  plugin.queue.dirtyDeleted.delete(copyPath);
+  plugin.run.deferred.delete(copyPath);
   if (removeRecord) {
     if (!localRemoved) {
-      await plugin.persist();
-      plugin.refreshConflictBadge();
+      await ops.persist(plugin);
+      ops.refreshConflictBadge(plugin);
       new import_obsidian22.Notice("\u526F\u672C\u5DF2\u4ECE\u4E91\u7AEF\u5220\u9664\uFF0C\u4F46\u672C\u5730\u6587\u4EF6\u5220\u4E0D\u6389\uFF1B\u8BB0\u5F55\u4FDD\u7559\uFF0C\u7A0D\u540E\u53EF\u518D\u8BD5", 8e3);
       return false;
     }
-    plugin.conflicts = plugin.conflicts.filter((c) => {
+    plugin.conflict.records = plugin.conflict.records.filter((c) => {
       if (c.conflictPath) return c.conflictPath !== copyPath;
       return c.path !== rec.path;
     });
-    await plugin.persist();
-    plugin.refreshConflictBadge();
+    await ops.persist(plugin);
+    ops.refreshConflictBadge(plugin);
   }
   return localRemoved;
 }
 async function clearConflictRecords(plugin) {
-  const archived = await plugin.archiveConflictCopies();
-  const before = plugin.conflicts.length;
-  plugin.conflicts = plugin.conflicts.filter((c) => {
+  const archived = await ops.archiveConflictCopies(plugin);
+  const before = plugin.conflict.records.length;
+  plugin.conflict.records = plugin.conflict.records.filter((c) => {
     if (!c.conflictPath) return false;
     return !!plugin.app.vault.getAbstractFileByPath(c.conflictPath);
   });
-  const dropped = before - plugin.conflicts.length;
-  await plugin.persist();
-  plugin.refreshConflictBadge();
-  const remaining = plugin.app.vault.getFiles().filter((f) => !!plugin.conflictMainPath(f.path)).length;
+  const dropped = before - plugin.conflict.records.length;
+  await ops.persist(plugin);
+  ops.refreshConflictBadge(plugin);
+  const remaining = plugin.app.vault.getFiles().filter((f) => !!ops.conflictMainPath(plugin, f.path)).length;
   return { removed: archived.removed + dropped, kept: remaining };
 }
 async function archiveConflictCopies(plugin) {
   var _a, _b, _c, _d, _e;
-  const copies = plugin.app.vault.getFiles().filter((f) => !!plugin.conflictMainPath(f.path));
+  const copies = plugin.app.vault.getFiles().filter((f) => !!ops.conflictMainPath(plugin, f.path));
   let removed = 0;
   let kept = 0;
   for (const f of copies) {
-    const mainPath = plugin.conflictMainPath(f.path);
+    const mainPath = ops.conflictMainPath(plugin, f.path);
     const main = plugin.app.vault.getAbstractFileByPath(mainPath);
     if (!(main instanceof import_obsidian22.TFile)) {
       kept++;
@@ -6105,9 +6285,10 @@ async function archiveConflictCopies(plugin) {
       kept++;
       continue;
     }
-    const rec = plugin.files[f.path];
+    const rec = plugin.index.files[f.path];
     try {
-      const res = await plugin.post(
+      const res = await ops.post(
+        plugin,
         "/v1/delete",
         {
           vault: plugin.settings.vaultId,
@@ -6116,14 +6297,14 @@ async function archiveConflictCopies(plugin) {
           base: (_e = rec == null ? void 0 : rec.hash) != null ? _e : copyHash
         },
         12e4,
-        plugin.bulkDeleteHeaders()
+        ops.bulkDeleteHeaders(plugin)
       );
       if (res.status === "conflict" || res.status === "need-children") {
         kept++;
         continue;
       }
     } catch (e) {
-      if (plugin.isBulkDeleteBlocked(e)) {
+      if (ops.isBulkDeleteBlocked(plugin, e)) {
         kept += copies.length - removed - kept;
         break;
       }
@@ -6131,21 +6312,21 @@ async function archiveConflictCopies(plugin) {
       continue;
     }
     try {
-      plugin.beginRemoteWrite(f.path);
-      plugin.beginRemoteDelete(f.path);
+      ops.beginRemoteWrite(plugin, f.path);
+      ops.beginRemoteDelete(plugin, f.path);
       await plugin.app.vault.trash(f, true);
     } catch (e) {
       kept++;
       continue;
     }
-    delete plugin.files[f.path];
-    plugin.dirty.delete(f.path);
-    plugin.dirtyDeleted.delete(f.path);
-    plugin.deferred.delete(f.path);
-    plugin.conflicts = plugin.conflicts.filter((c) => c.conflictPath !== f.path);
+    delete plugin.index.files[f.path];
+    plugin.queue.dirty.delete(f.path);
+    plugin.queue.dirtyDeleted.delete(f.path);
+    plugin.run.deferred.delete(f.path);
+    plugin.conflict.records = plugin.conflict.records.filter((c) => c.conflictPath !== f.path);
     removed++;
   }
-  if (removed) await plugin.persist();
+  if (removed) await ops.persist(plugin);
   return { removed, kept };
 }
 async function openConflictResolver(plugin, file, conflictPath = "") {
@@ -6158,12 +6339,12 @@ async function openConflictResolver(plugin, file, conflictPath = "") {
     return;
   }
   const hunks = parseConflictHunks(text);
-  const rec = plugin.conflicts.find(
+  const rec = plugin.conflict.records.find(
     (c) => conflictPath ? c.conflictPath === conflictPath : c.path === file.path
   );
   if (!hunks.length) {
     if (rec == null ? void 0 : rec.conflictPath) {
-      if (!rec.oursHash) rec.oursHash = (_c = (_b = plugin.files[rec.path]) == null ? void 0 : _b.hash) != null ? _c : "";
+      if (!rec.oursHash) rec.oursHash = (_c = (_b = plugin.index.files[rec.path]) == null ? void 0 : _b.hash) != null ? _c : "";
       new ConflictCompareModal(this, rec).open();
       return;
     }
@@ -6175,13 +6356,13 @@ async function openConflictResolver(plugin, file, conflictPath = "") {
 async function checkOpenFileConflict(plugin, file) {
   var _a;
   const now = Date.now();
-  if (now - ((_a = plugin.conflictNoticeAt[file.path]) != null ? _a : 0) < 10 * 60 * 1e3) return;
+  if (now - ((_a = plugin.conflict.noticeAt[file.path]) != null ? _a : 0) < 10 * 60 * 1e3) return;
   try {
     const text = await plugin.app.vault.cachedRead ? await plugin.app.vault.cachedRead(file) : await plugin.app.vault.read(file);
     const hasMarkers = text.includes("<<<<<<<") && text.includes(">>>>>>>");
-    const rec = plugin.conflicts.find((c) => c.path === file.path && !!c.conflictPath);
+    const rec = plugin.conflict.records.find((c) => c.path === file.path && !!c.conflictPath);
     if (!hasMarkers && !rec) return;
-    plugin.conflictNoticeAt[file.path] = now;
+    plugin.conflict.noticeAt[file.path] = now;
     new import_obsidian22.Notice(
       hasMarkers ? `\u300C${file.path}\u300D\u6709\u672A\u89E3\u51B3\u7684\u51B2\u7A81\uFF0C\u8FD0\u884C\u547D\u4EE4\u9762\u677F\u91CC\u7684\u300C\u89E3\u51B3\u5F53\u524D\u6587\u4EF6\u7684\u51B2\u7A81\u300D` : `\u300C${file.path}\u300D\u6709\u672A\u5904\u7406\u7684\u51B2\u7A81\uFF0C\u672C\u5730\u7A3F\u5728\u526F\u672C\u91CC\uFF1B\u8FD0\u884C\u300C\u89E3\u51B3\u5F53\u524D\u6587\u4EF6\u7684\u51B2\u7A81\u300D\u53EF\u5E76\u6392\u5BF9\u6BD4`,
       1e4
@@ -6190,50 +6371,485 @@ async function checkOpenFileConflict(plugin, file) {
   }
 }
 
+// src/plugin/status.ts
+var status_exports = {};
+__export(status_exports, {
+  applyExplorerStatusClasses: () => applyExplorerStatusClasses,
+  attachExplorerStatus: () => attachExplorerStatus,
+  detachExplorerStatus: () => detachExplorerStatus,
+  displaySpeedBps: () => displaySpeedBps,
+  ensureExplorerStatusObserver: () => ensureExplorerStatusObserver,
+  fmtBytes: () => fmtBytes,
+  noteTransferBytes: () => noteTransferBytes,
+  paint: () => paint,
+  paintExplorerStatus: () => paintExplorerStatus,
+  progressText: () => progressText,
+  refreshConflictBadge: () => refreshConflictBadge,
+  setStatus: () => setStatus,
+  showChunkStatus: () => showChunkStatus,
+  syncResultStatus: () => syncResultStatus,
+  writeExplorerStatus: () => writeExplorerStatus
+});
+function showChunkStatus(plugin, text) {
+  var _a, _b;
+  if (plugin.run.progress.phase && plugin.run.progress.phase !== "scan") {
+    ops.paint(plugin, true);
+    (_b = (_a = plugin.status.statusEl) == null ? void 0 : _a.setText) == null ? void 0 : _b.call(_a, text);
+    return;
+  }
+  ops.setStatus(plugin, text);
+}
+function displaySpeedBps(plugin) {
+  const sp = computeSpeedBps(plugin.status.speedSamples);
+  if (sp != null && Number.isFinite(sp) && sp > 0) plugin.status.lastSpeedBps = sp;
+  return plugin.status.lastSpeedBps;
+}
+function fmtBytes(plugin, n) {
+  if (n >= 1048576) return (n / 1048576).toFixed(1) + "MB";
+  if (n >= 1024) return Math.round(n / 1024) + "KB";
+  return Math.max(0, Math.round(n)) + "B";
+}
+function progressText(plugin) {
+  const p = plugin.run.progress;
+  if (!p.phase) return "";
+  const speedBps = p.phase === "scan" ? null : ops.displaySpeedBps(plugin);
+  return formatProgressStatus({
+    phase: p.phase,
+    done: p.done,
+    total: p.total,
+    speedBps
+  });
+}
+function noteTransferBytes(plugin, n) {
+  if (!plugin.run.syncing) return;
+  if (!Number.isFinite(n) || n <= 0) return;
+  plugin.run.transferBytes += n;
+}
+function syncResultStatus(plugin, s, issues = "") {
+  const time = new Date(plugin.settings.lastSync || Date.now()).toLocaleTimeString().slice(0, 5);
+  const parts = [];
+  if (s.push) parts.push(`\u4E0A\u4F20 ${s.push}`);
+  if (s.pull) parts.push(`\u4E0B\u8F7D ${s.pull}`);
+  if (s.del) parts.push(`\u5220\u9664 ${s.del}`);
+  if (s.conflict) parts.push(`\u51B2\u7A81 ${s.conflict}`);
+  const tail = parts.length ? " \xB7 " + parts.join(" / ") : "";
+  if (s.failed) return `\u4E91\u540C\u6B65 \xB7 \u90E8\u5206\u5B8C\u6210\uFF0C${s.failed} \u4E2A\u5931\u8D25${tail}`;
+  if (issues) return `\u4E91\u540C\u6B65 \xB7 \u5DF2\u540C\u6B65 ${time}${tail} \xB7 ${issues}`;
+  return `\u4E91\u540C\u6B65 \xB7 \u5DF2\u540C\u6B65 ${time}${tail}`;
+}
+function paint(plugin, force = false) {
+  if (!plugin.run.progress.phase) return;
+  const now = Date.now();
+  if (!force && now - plugin.status.lastPaint < 200) return;
+  plugin.status.lastPaint = now;
+  if (plugin.run.progress.phase !== "scan") {
+    plugin.status.speedSamples = pushSpeedSample(plugin.status.speedSamples, plugin.run.transferBytes, now);
+  }
+  const text = ops.progressText(plugin);
+  const p = plugin.run.progress;
+  const parts = compactProgressParts({
+    phase: p.phase,
+    done: p.done,
+    total: p.total,
+    speedBps: p.phase === "scan" ? null : ops.displaySpeedBps(plugin)
+  });
+  ops.setStatus(plugin, "\u4E91\u540C\u6B65 \xB7 " + text, { explorerParts: parts.length ? parts : null });
+}
+function setStatus(plugin, text, opts) {
+  var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j;
+  plugin.status.lastStatusText = text;
+  plugin.status.explorerProgressParts = (_a = opts == null ? void 0 : opts.explorerParts) != null ? _a : null;
+  try {
+    (_b = plugin.status.statusEl) == null ? void 0 : _b.setText(text);
+  } catch (e) {
+  }
+  ops.paintExplorerStatus(plugin, text);
+  try {
+    (_d = (_c = plugin.status.ribbonEl) == null ? void 0 : _c.setAttribute) == null ? void 0 : _d.call(_c, "aria-label", text);
+    (_f = (_e = plugin.status.ribbonEl) == null ? void 0 : _e.setAttribute) == null ? void 0 : _f.call(_e, "title", text);
+    if (text.includes("\u540C\u6B65\u4E2D") || text.includes("\u540E\u53F0\u5DF2\u6682\u505C")) (_h = (_g = plugin.status.ribbonEl) == null ? void 0 : _g.addClass) == null ? void 0 : _h.call(_g, "cms-ribbon-busy");
+    else (_j = (_i = plugin.status.ribbonEl) == null ? void 0 : _i.removeClass) == null ? void 0 : _j.call(_i, "cms-ribbon-busy");
+  } catch (e) {
+  }
+}
+function paintExplorerStatus(plugin, text) {
+  try {
+    ops.attachExplorerStatus(plugin);
+    const el = plugin.status.explorerStatusEl;
+    if (!el) return;
+    const short = text.replace(/^云同步 · /, "");
+    ops.writeExplorerStatus(plugin, el, short);
+    ops.applyExplorerStatusClasses(plugin, el, short);
+  } catch (e) {
+  }
+}
+function applyExplorerStatusClasses(plugin, el, short) {
+  var _a, _b, _c, _d, _e, _f, _g, _h;
+  (_b = (_a = el.classList) == null ? void 0 : _a.remove) == null ? void 0 : _b.call(_a, "is-busy", "is-error", "is-ok");
+  if (short.includes("\u5931\u8D25") || short.includes("\u4E2D\u65AD") || short.includes("\u4EE4\u724C")) {
+    (_d = (_c = el.classList) == null ? void 0 : _c.add) == null ? void 0 : _d.call(_c, "is-error");
+  } else if (short.includes("\u540C\u6B65\u4E2D") || short.includes("\u540E\u53F0\u5DF2\u6682\u505C") || short.includes("\u91CD\u8BD5") || short.includes("\u53D6\u6D88")) {
+    (_f = (_e = el.classList) == null ? void 0 : _e.add) == null ? void 0 : _f.call(_e, "is-busy");
+  } else if (short.includes("\u5DF2\u540C\u6B65") || short.includes("\u5F85\u547D") || /\d{1,2}:\d{2}/.test(short)) {
+    (_h = (_g = el.classList) == null ? void 0 : _g.add) == null ? void 0 : _h.call(_g, "is-ok");
+  }
+}
+function writeExplorerStatus(plugin, el, short) {
+  renderExplorerStatusContent(el, {
+    text: short,
+    parts: plugin.status.explorerProgressParts,
+    ariaLabel: short
+  });
+}
+function attachExplorerStatus(plugin) {
+  if (typeof document === "undefined") return;
+  try {
+    const host = findExplorerCountHost(document);
+    if (!host) {
+      plugin.status.explorerStatusEl = null;
+      return;
+    }
+    const el = ensureExplorerSyncStatusEl(host);
+    plugin.status.explorerStatusEl = el;
+    if (el && plugin.status.lastStatusText) {
+      const short = plugin.status.lastStatusText.replace(/^云同步 · /, "");
+      ops.writeExplorerStatus(plugin, el, short);
+      ops.applyExplorerStatusClasses(plugin, el, short);
+    }
+    ops.ensureExplorerStatusObserver(plugin);
+  } catch (e) {
+    plugin.status.explorerStatusEl = null;
+  }
+}
+function ensureExplorerStatusObserver(plugin) {
+  if (typeof MutationObserver === "undefined" || typeof document === "undefined") return;
+  if (plugin.status.explorerStatusObserver) return;
+  try {
+    const obs = new MutationObserver(() => {
+      var _a;
+      const host = findExplorerCountHost(document);
+      const missing = !host || !plugin.status.explorerStatusEl || !((_a = host.contains) == null ? void 0 : _a.call(host, plugin.status.explorerStatusEl));
+      if (!missing) return;
+      globalThis.setTimeout(() => {
+        ops.attachExplorerStatus(plugin);
+        if (plugin.status.lastStatusText) ops.paintExplorerStatus(plugin, plugin.status.lastStatusText);
+      }, 0);
+    });
+    obs.observe(document.body, { childList: true, subtree: true });
+    plugin.status.explorerStatusObserver = obs;
+  } catch (e) {
+    plugin.status.explorerStatusObserver = null;
+  }
+}
+function detachExplorerStatus(plugin) {
+  var _a, _b, _c, _d;
+  try {
+    (_b = (_a = plugin.status.explorerStatusObserver) == null ? void 0 : _a.disconnect) == null ? void 0 : _b.call(_a);
+  } catch (e) {
+  }
+  plugin.status.explorerStatusObserver = null;
+  try {
+    (_d = (_c = plugin.status.explorerStatusEl) == null ? void 0 : _c.remove) == null ? void 0 : _d.call(_c);
+  } catch (e) {
+  }
+  plugin.status.explorerStatusEl = null;
+}
+function refreshConflictBadge(plugin) {
+  var _a, _b, _c, _d, _e, _f, _g, _h;
+  try {
+    const n = plugin.conflict.records.length;
+    if (n > 0) {
+      (_b = (_a = plugin.status.ribbonEl) == null ? void 0 : _a.addClass) == null ? void 0 : _b.call(_a, "cms-ribbon-conflict");
+      (_d = (_c = plugin.status.ribbonEl) == null ? void 0 : _c.setAttribute) == null ? void 0 : _d.call(_c, "aria-label", `\u4E91\u540C\u6B65 \xB7 ${n} \u4E2A\u672A\u5904\u7406\u51B2\u7A81`);
+    } else {
+      (_f = (_e = plugin.status.ribbonEl) == null ? void 0 : _e.removeClass) == null ? void 0 : _f.call(_e, "cms-ribbon-conflict");
+      (_h = (_g = plugin.status.ribbonEl) == null ? void 0 : _g.setAttribute) == null ? void 0 : _h.call(_g, "aria-label", "\u4E91\u540C\u6B65\uFF1A\u7ACB\u5373\u540C\u6B65");
+    }
+  } catch (e) {
+  }
+}
+
+// src/plugin/persist.ts
+var persist_exports = {};
+__export(persist_exports, {
+  dataPath: () => dataPath,
+  flushQueue: () => flushQueue,
+  loadQueue: () => loadQueue,
+  persist: () => persist,
+  persistQueue: () => persistQueue,
+  queuePath: () => queuePath,
+  readDataCandidate: () => readDataCandidate,
+  readQueueCandidate: () => readQueueCandidate,
+  recoverDataJson: () => recoverDataJson,
+  schedulePersist: () => schedulePersist,
+  scheduleQueuePersist: () => scheduleQueuePersist
+});
+function schedulePersist(plugin) {
+  if (plugin.persistState.timer !== null) return;
+  plugin.persistState.timer = globalThis.setTimeout(() => {
+    plugin.persistState.timer = null;
+    void ops.persist(plugin);
+  }, 500);
+}
+function queuePath(plugin) {
+  return `${ops.pluginDir(plugin)}/sync-queue.json`;
+}
+function scheduleQueuePersist(plugin) {
+  if (plugin.queue.persistTimer !== null) return;
+  plugin.queue.persistTimer = globalThis.setTimeout(() => {
+    plugin.queue.persistTimer = null;
+    void ops.persistQueue(plugin).catch(() => void 0);
+  }, 1e3);
+}
+function dataPath(plugin) {
+  return `${ops.pluginDir(plugin)}/data.json`;
+}
+async function readQueueCandidate(plugin, adapter, path) {
+  var _a;
+  try {
+    if (!await adapter.exists(path)) return { ok: false, mtime: 0, data: null };
+    let mtime = 0;
+    try {
+      const st = adapter.stat ? await adapter.stat(path) : null;
+      mtime = Number((_a = st == null ? void 0 : st.mtime) != null ? _a : 0) || 0;
+    } catch (e) {
+    }
+    const parsed = parseQueueSnapshot(await adapter.read(path));
+    if (!parsed) return { ok: false, mtime, data: null };
+    return { ok: true, mtime, data: parsed };
+  } catch (e) {
+    console.warn("[cloud-merge-sync] \u961F\u5217\u6587\u4EF6\u8BFB\u53D6\u5931\u8D25:", path, e);
+    return { ok: false, mtime: 0, data: null };
+  }
+}
+async function loadQueue(plugin) {
+  var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j;
+  const adapter = plugin.app.vault.adapter;
+  const p = ops.queuePath(plugin);
+  const dest = await ops.readQueueCandidate(plugin, adapter, p);
+  const tmp = await ops.readQueueCandidate(plugin, adapter, p + QUEUE_TMP_SUFFIX);
+  const bak = await ops.readQueueCandidate(plugin, adapter, p + QUEUE_BAK_SUFFIX);
+  const which = chooseQueueFile(dest, tmp, bak);
+  let q = null;
+  if (which === "tmp") {
+    q = tmp.data;
+    console.warn(
+      "[cloud-merge-sync] \u4ECE sync-queue.json.tmp \u6062\u590D\u961F\u5217\uFF08dirty",
+      Array.isArray(q == null ? void 0 : q.dirty) ? q.dirty.length : 0,
+      "\uFF09"
+    );
+  } else if (which === "bak") {
+    q = bak.data;
+    console.warn("[cloud-merge-sync] \u4ECE sync-queue.json.bak \u6062\u590D\u961F\u5217");
+  } else if (which === "dest") {
+    q = dest.data;
+  }
+  if (!q || typeof q !== "object") {
+    plugin.sched.pendingFullReconcile = true;
+    plugin.sched.lastFullReconcile = Number((_a = plugin.settings.lastFullRescan) != null ? _a : 0);
+    plugin.sched.schedulerVersion = 1;
+    await ops.persistQueue(plugin);
+    return;
+  }
+  plugin.queue.dirty = new Set(Array.isArray(q.dirty) ? q.dirty : []);
+  plugin.queue.folderDirty = new Set(Array.isArray(q.folderDirty) ? q.folderDirty : []);
+  plugin.queue.pendingInferredDeletes = new Set(Array.isArray(q.pendingInferredDeletes) ? q.pendingInferredDeletes : []);
+  plugin.queue.remoteDeletedDirs = new Set(Array.isArray(q.remoteDeletedDirs) ? q.remoteDeletedDirs.map(String) : []);
+  plugin.queue.heldLocal = new Set(Array.isArray(q.heldLocal) ? q.heldLocal : []);
+  plugin.sched.baselineOrphansPending = !!q.baselineOrphansPending;
+  plugin.sched.pendingFullReconcile = !!q.pendingFullReconcile;
+  plugin.sched.lastFullReconcile = Number((_b = q.lastFullReconcile) != null ? _b : 0);
+  plugin.sched.lastFullAttempt = Number((_c = q.lastFullAttempt) != null ? _c : 0);
+  if (q.fullRescan) plugin.sched.fullRescan = true;
+  plugin.sched.lastFullFailAt = Number((_d = q.lastFullFailAt) != null ? _d : 0);
+  plugin.sched.fullFailStreak = Number((_e = q.fullFailStreak) != null ? _e : 0);
+  plugin.sched.fullBackoffMs = Number((_f = q.fullBackoffMs) != null ? _f : 0);
+  plugin.sched.schedulerVersion = Number((_g = q.schedulerVersion) != null ? _g : 0);
+  plugin.sched.readOnlyGate = String((_h = q.readOnlyGate) != null ? _h : "");
+  plugin.sched.vaultEpoch = String((_i = q.vaultEpoch) != null ? _i : "");
+  plugin.sched.pendingEpoch = String((_j = q.pendingEpoch) != null ? _j : "");
+  const needRewrite = which === "tmp" || which === "bak" || plugin.sched.schedulerVersion < 1;
+  if (plugin.sched.schedulerVersion < 1) {
+    plugin.sched.schedulerVersion = 1;
+    plugin.sched.pendingFullReconcile = true;
+  }
+  if (needRewrite) await ops.persistQueue(plugin);
+}
+function persistQueue(plugin) {
+  const snapshot = {
+    version: 1,
+    dirty: Array.from(plugin.queue.dirty),
+    folderDirty: Array.from(plugin.queue.folderDirty),
+    pendingInferredDeletes: Array.from(plugin.queue.pendingInferredDeletes),
+    remoteDeletedDirs: Array.from(plugin.queue.remoteDeletedDirs),
+    heldLocal: Array.from(plugin.queue.heldLocal),
+    baselineOrphansPending: plugin.sched.baselineOrphansPending,
+    pendingFullReconcile: plugin.sched.pendingFullReconcile,
+    lastFullReconcile: plugin.sched.lastFullReconcile,
+    lastFullAttempt: plugin.sched.lastFullAttempt,
+    fullRescan: plugin.sched.fullRescan,
+    lastFullFailAt: plugin.sched.lastFullFailAt,
+    fullFailStreak: plugin.sched.fullFailStreak,
+    fullBackoffMs: plugin.sched.fullBackoffMs,
+    schedulerVersion: plugin.sched.schedulerVersion,
+    readOnlyGate: plugin.sched.readOnlyGate,
+    vaultEpoch: plugin.sched.vaultEpoch,
+    pendingEpoch: plugin.sched.pendingEpoch
+  };
+  const prev = plugin.queue.chain.catch(() => void 0);
+  plugin.queue.chain = prev.then(async () => {
+    const adapter = plugin.app.vault.adapter;
+    await atomicWriteText(adapter, ops.queuePath(plugin), JSON.stringify(snapshot));
+  });
+  return plugin.queue.chain;
+}
+async function flushQueue(plugin) {
+  if (plugin.queue.persistTimer !== null) {
+    globalThis.clearTimeout(plugin.queue.persistTimer);
+    plugin.queue.persistTimer = null;
+  }
+  if (plugin.persistState.timer !== null) {
+    globalThis.clearTimeout(plugin.persistState.timer);
+    plugin.persistState.timer = null;
+  }
+  try {
+    await ops.persist(plugin);
+  } catch (e) {
+    try {
+      await ops.persistQueue(plugin);
+    } catch (e2) {
+    }
+  }
+}
+async function readDataCandidate(plugin, adapter, path) {
+  var _a;
+  try {
+    if (!await adapter.exists(path)) return { ok: false, mtime: 0, data: null };
+    let mtime = 0;
+    try {
+      const st = adapter.stat ? await adapter.stat(path) : null;
+      mtime = Number((_a = st == null ? void 0 : st.mtime) != null ? _a : 0) || 0;
+    } catch (e) {
+    }
+    const parsed = parseQueueSnapshot(await adapter.read(path));
+    if (!parsed) return { ok: false, mtime, data: null };
+    return { ok: true, mtime, data: parsed };
+  } catch (e) {
+    console.warn("[cloud-merge-sync] data.json \u8BFB\u53D6\u5931\u8D25:", path, e);
+    return { ok: false, mtime: 0, data: null };
+  }
+}
+async function recoverDataJson(plugin, fromLoad) {
+  var _a, _b;
+  const adapter = plugin.app.vault.adapter;
+  const p = ops.dataPath(plugin);
+  const dest = await ops.readDataCandidate(plugin, adapter, p);
+  const tmp = await ops.readDataCandidate(plugin, adapter, p + QUEUE_TMP_SUFFIX);
+  const bak = await ops.readDataCandidate(plugin, adapter, p + QUEUE_BAK_SUFFIX);
+  const which = chooseQueueFile(dest, tmp, bak);
+  if (which !== "tmp" && which !== "bak") return fromLoad;
+  const chosen = which === "tmp" ? tmp.data : bak.data;
+  if (!chosen) return fromLoad;
+  console.warn(
+    `[cloud-merge-sync] \u4ECE data.json.${which === "tmp" ? "tmp" : "bak"} \u6062\u590D\u63D2\u4EF6\u72B6\u6001\uFF08lastRev`,
+    (_b = (_a = chosen.settings) == null ? void 0 : _a.lastRev) != null ? _b : "?",
+    "\uFF09"
+  );
+  try {
+    await atomicWriteText(adapter, p, JSON.stringify(chosen));
+  } catch (e) {
+    console.warn("[cloud-merge-sync] \u6062\u590D\u540E\u56DE\u5199 data.json \u5931\u8D25:", e);
+  }
+  return chosen;
+}
+async function persist(plugin) {
+  const snapshot = {
+    settings: plugin.settings,
+    files: plugin.index.files,
+    conflicts: plugin.conflict.records,
+    logs: plugin.index.logs,
+    folders: plugin.index.folders,
+    dirtyDeleted: Array.from(plugin.queue.dirtyDeleted).map((p) => ({
+      path: p,
+      kind: plugin.index.folders[p] ? "folder" : "file"
+    })),
+    renames: plugin.queue.renames,
+    pendingPull: Array.from(plugin.run.deferred.values())
+  };
+  const prev = plugin.persistState.chain.catch(() => void 0);
+  plugin.persistState.chain = prev.then(async () => {
+    try {
+      await plugin.saveData(snapshot);
+    } catch (e) {
+      if (!isDestExistsError(e)) throw e;
+      const adapter = plugin.app.vault.adapter;
+      await atomicWriteText(adapter, ops.dataPath(plugin), JSON.stringify(snapshot));
+      console.warn("[cloud-merge-sync] saveData \u56E0\u76EE\u6807\u5DF2\u5B58\u5728\u5931\u8D25\uFF0C\u5DF2\u6539\u7528\u539F\u5B50\u5199 data.json");
+    }
+    await ops.persistQueue(plugin);
+  });
+  return plugin.persistState.chain;
+}
+
 // src/plugin/delete-ops.ts
+var delete_ops_exports = {};
+__export(delete_ops_exports, {
+  assertDeleteSafety: () => assertDeleteSafety,
+  bulkDeleteHeaders: () => bulkDeleteHeaders,
+  handleDeletedRemotely: () => handleDeletedRemotely,
+  hasPendingDeleteAncestor: () => hasPendingDeleteAncestor,
+  isBulkDeleteBlocked: () => isBulkDeleteBlocked,
+  localFolders: () => localFolders,
+  preserveLocalCopy: () => preserveLocalCopy,
+  processInferredFileDeletes: () => processInferredFileDeletes,
+  queryRemotePaths: () => queryRemotePaths,
+  queryRemotePathsViaManifest: () => queryRemotePathsViaManifest,
+  repairInferredMissing: () => repairInferredMissing,
+  settleDeleteIntent: () => settleDeleteIntent
+});
 var import_obsidian23 = require("obsidian");
 async function settleDeleteIntent(plugin, p) {
   const af = plugin.app.vault.getAbstractFileByPath(p);
   if (!af) return;
-  const isFolder = af instanceof import_obsidian23.TFolder || !(af instanceof import_obsidian23.TFile) && (Array.isArray(af.children) || !!plugin.folders[p]);
+  const isFolder = af instanceof import_obsidian23.TFolder || !(af instanceof import_obsidian23.TFile) && (Array.isArray(af.children) || !!plugin.index.folders[p]);
   if (isFolder) {
     let counts;
     try {
-      counts = await plugin.listDirCounts(p);
+      counts = await ops.listDirCounts(plugin, p);
     } catch (e) {
       return;
     }
     if (counts.files === 0 && counts.folders === 0) {
       try {
-        plugin.beginRemoteWrite(p);
-        plugin.beginRemoteDelete(p);
+        ops.beginRemoteWrite(plugin, p);
+        ops.beginRemoteDelete(plugin, p);
         await plugin.app.vault.adapter.rmdir(p, false);
       } catch (e) {
         console.warn("\u4E91\u540C\u6B65\uFF1A\u542F\u52A8\u6E05\u7406\u7A7A\u76EE\u5F55\u5931\u8D25\uFF0C\u4FDD\u7559\u5220\u9664\u610F\u56FE", p, e);
       }
       return;
     }
-    plugin.dirtyDeleted.delete(p);
-    plugin.stats.kept++;
+    plugin.queue.dirtyDeleted.delete(p);
+    plugin.run.stats.kept++;
     return;
   }
-  plugin.dirtyDeleted.delete(p);
+  plugin.queue.dirtyDeleted.delete(p);
   if (af instanceof import_obsidian23.TFile) {
-    const rec = plugin.files[p];
+    const rec = plugin.index.files[p];
     let same = false;
     if (rec) {
       try {
-        same = await plugin.localMatchesRecord(af, p, rec);
+        same = await ops.localMatchesRecord(plugin, af, p, rec);
       } catch (e) {
         same = false;
       }
     }
-    if (!same) plugin.dirty.add(p);
+    if (!same) plugin.queue.dirty.add(p);
   }
-  plugin.stats.kept++;
+  plugin.run.stats.kept++;
 }
 async function handleDeletedRemotely(plugin, f, res) {
-  const rec = plugin.files[f.path];
+  const rec = plugin.index.files[f.path];
   let same = false;
   try {
     const buf = await plugin.app.vault.readBinary(f);
@@ -6243,34 +6859,34 @@ async function handleDeletedRemotely(plugin, f, res) {
     same = false;
   }
   if (same) {
-    plugin.beginRemoteWrite(f.path);
-    plugin.beginRemoteDelete(f.path);
+    ops.beginRemoteWrite(plugin, f.path);
+    ops.beginRemoteDelete(plugin, f.path);
     try {
       await plugin.app.vault.trash(f, true);
-      plugin.stats.del++;
+      plugin.run.stats.del++;
     } catch (e) {
       console.warn("[cloud-merge-sync] \u672C\u5730\u5220\u9664\u5931\u8D25\uFF0C\u4FDD\u7559\u5893\u7891\u4E0B\u8F6E\u91CD\u8BD5", f.path, e);
-      plugin.deferred.set(f.path, { path: f.path, deleted: true, hash: res.hash, mtime: res.mtime });
-      plugin.noteIssue("deleteRefused", f.path);
-      plugin.dirty.delete(f.path);
+      plugin.run.deferred.set(f.path, { path: f.path, deleted: true, hash: res.hash, mtime: res.mtime });
+      ops.noteIssue(plugin, "deleteRefused", f.path);
+      plugin.queue.dirty.delete(f.path);
       return;
     }
-    delete plugin.files[f.path];
-    plugin.dirty.delete(f.path);
-    plugin.deferred.delete(f.path);
+    delete plugin.index.files[f.path];
+    plugin.queue.dirty.delete(f.path);
+    plugin.run.deferred.delete(f.path);
     return;
   }
-  const copy = await plugin.preserveLocalCopy(f.path, f);
+  const copy = await ops.preserveLocalCopy(plugin, f.path, f);
   if (!copy) {
-    plugin.noteIssue("backup", f.path);
-    plugin.dirty.add(f.path);
+    ops.noteIssue(plugin, "backup", f.path);
+    plugin.queue.dirty.add(f.path);
     return;
   }
-  plugin.stats.kept++;
-  plugin.noteIssue("backup", f.path);
-  delete plugin.files[f.path];
-  plugin.dirty.delete(f.path);
-  plugin.deferred.delete(f.path);
+  plugin.run.stats.kept++;
+  ops.noteIssue(plugin, "backup", f.path);
+  delete plugin.index.files[f.path];
+  plugin.queue.dirty.delete(f.path);
+  plugin.run.deferred.delete(f.path);
 }
 function bulkDeleteHeaders(plugin) {
   return plugin.settings.allowBulkDelete ? { "X-Bulk-Delete-Confirm": "1" } : {};
@@ -6283,11 +6899,11 @@ async function queryRemotePaths(plugin, paths, opts = {}) {
   var _a;
   const unique = Array.from(new Set(paths.filter(Boolean)));
   if (!unique.length) return [];
-  if (!plugin.pathStatusMissing) {
+  if (!plugin.sched.pathStatusMissing) {
     try {
       const merged = [];
       for (const batch of chunkPaths(unique, PATH_STATUS_BATCH)) {
-        const body = await plugin.post(PATH_STATUS_ENDPOINT, {
+        const body = await ops.post(plugin, PATH_STATUS_ENDPOINT, {
           vault: plugin.settings.vaultId,
           paths: batch
         });
@@ -6298,7 +6914,7 @@ async function queryRemotePaths(plugin, paths, opts = {}) {
           throw err;
         }
         const manRev = Number(body == null ? void 0 : body.rev);
-        if (manRev > 0) plugin.lastKnownServerRev = Math.max(plugin.lastKnownServerRev, manRev);
+        if (manRev > 0) plugin.sched.lastKnownServerRev = Math.max(plugin.sched.lastKnownServerRev, manRev);
         merged.push(...parsed);
       }
       if (!opts.needEntry || pathStatusesReadyForPull(merged)) return merged;
@@ -6306,46 +6922,47 @@ async function queryRemotePaths(plugin, paths, opts = {}) {
     } catch (e) {
       const status = Number((_a = e == null ? void 0 : e.status) != null ? _a : 0);
       if (isPathStatusUnsupported(status)) {
-        plugin.pathStatusMissing = true;
+        plugin.sched.pathStatusMissing = true;
         console.warn("[cloud-merge-sync] \u670D\u52A1\u7AEF\u6CA1\u6709 path-status\uFF0C\u6539\u7528\u5B8C\u6574\u6E05\u5355");
       } else if (status === 401 || status === 403) {
         throw e;
-      } else if (plugin.isFatal(e) && status !== 400) {
+      } else if (ops.isFatal(plugin, e) && status !== 400) {
         throw e;
       } else {
         console.warn("[cloud-merge-sync] path-status \u5931\u8D25\uFF0C\u6539\u7528\u5B8C\u6574\u6E05\u5355:", e);
       }
     }
   }
-  return plugin.queryRemotePathsViaManifest(unique);
+  return ops.queryRemotePathsViaManifest(plugin, unique);
 }
 async function queryRemotePathsViaManifest(plugin, paths) {
-  const man = await plugin.getJson(
+  const man = await ops.getJson(
+    plugin,
     `/v1/manifest?vault=${encodeURIComponent(plugin.settings.vaultId)}&since=0`
   );
   const entries = Array.isArray(man == null ? void 0 : man.entries) ? man.entries : [];
-  plugin.lastFullManifestLive = /* @__PURE__ */ new Set();
+  plugin.sched.lastFullManifestLive = /* @__PURE__ */ new Set();
   for (const e of entries) {
-    if (!(e == null ? void 0 : e.deleted) && !(e == null ? void 0 : e.dir) && (e == null ? void 0 : e.path)) plugin.lastFullManifestLive.add(String(e.path));
+    if (!(e == null ? void 0 : e.deleted) && !(e == null ? void 0 : e.dir) && (e == null ? void 0 : e.path)) plugin.sched.lastFullManifestLive.add(String(e.path));
   }
   const manRev = Number(man.rev);
-  if (manRev > 0) plugin.lastKnownServerRev = Math.max(plugin.lastKnownServerRev, manRev);
+  if (manRev > 0) plugin.sched.lastKnownServerRev = Math.max(plugin.sched.lastKnownServerRev, manRev);
   return pathStatusFromManifest(entries, paths);
 }
 async function repairInferredMissing(plugin, fileDeletes, folderDeletes) {
   var _a, _b;
   const repaired = /* @__PURE__ */ new Set();
-  const token = plugin.runToken;
+  const token = plugin.run.token;
   const all = Array.from(/* @__PURE__ */ new Set([...fileDeletes, ...folderDeletes]));
   if (!all.length) return repaired;
-  const infos = await plugin.queryRemotePaths(all, { needEntry: true });
+  const infos = await ops.queryRemotePaths(plugin, all, { needEntry: true });
   const byPath = new Map(infos.map((i) => [i.path, i]));
   for (const p of all) {
-    if (token !== plugin.runToken) throw new Error(SUPERSEDED);
+    if (token !== plugin.run.token) throw new Error(SUPERSEDED);
     const info = (_a = byPath.get(p)) != null ? _a : { path: p, kind: "absent", dir: false };
     if (info.kind === "absent") {
-      delete plugin.files[p];
-      delete plugin.folders[p];
+      delete plugin.index.files[p];
+      delete plugin.index.folders[p];
       repaired.add(p);
       continue;
     }
@@ -6355,21 +6972,21 @@ async function repairInferredMissing(plugin, fileDeletes, folderDeletes) {
       dir: info.dir
     };
     try {
-      await plugin.pullOne(entry);
+      await ops.pullOne(plugin, entry);
       repaired.add(p);
     } catch (err) {
-      if (plugin.isFatal(err)) throw err;
-      plugin.noteFailure(p, err);
+      if (ops.isFatal(plugin, err)) throw err;
+      ops.noteFailure(plugin, p, err);
       repaired.add(p);
     }
   }
-  await plugin.cleanupDeletedDirs();
+  await ops.cleanupDeletedDirs(plugin);
   return repaired;
 }
 function assertDeleteSafety(plugin, localFiles, localEntries, fileDeletes, folderDeletes = []) {
   if (plugin.settings.allowBulkDelete) return;
-  const trackedFiles = Object.keys(plugin.files).length;
-  const trackedFolders = Object.keys(plugin.folders).length;
+  const trackedFiles = Object.keys(plugin.index.files).length;
+  const trackedFolders = Object.keys(plugin.index.folders).length;
   const tracked = trackedFiles + trackedFolders;
   const totalDeletes = fileDeletes.length + folderDeletes.length;
   const fail = (detail) => {
@@ -6426,31 +7043,31 @@ function localFolders(plugin) {
   for (const f of all) {
     if (!(f instanceof import_obsidian23.TFolder) && !Array.isArray(f.children)) continue;
     const p = String((_a = f.path) != null ? _a : "");
-    if (!p || p === "/" || plugin.isExcluded(p)) continue;
+    if (!p || p === "/" || ops.isExcluded(plugin, p)) continue;
     dirs.add(p);
   }
   return { dirs, loaded: all.length };
 }
 async function processInferredFileDeletes(plugin, paths, localFiles, localEntries) {
-  const token = plugin.runToken;
+  const token = plugin.run.token;
   let deletes = [];
   for (const p of paths) {
-    if (plugin.isExcluded(p) || plugin.folders[p] || plugin.pullFailed.has(p) || !plugin.files[p]) {
-      plugin.pendingInferredDeletes.delete(p);
+    if (ops.isExcluded(plugin, p) || plugin.index.folders[p] || plugin.run.pullFailed.has(p) || !plugin.index.files[p]) {
+      plugin.queue.pendingInferredDeletes.delete(p);
       continue;
     }
-    if (await plugin.pathExists(p)) {
-      plugin.pendingInferredDeletes.delete(p);
+    if (await ops.pathExists(plugin, p)) {
+      plugin.queue.pendingInferredDeletes.delete(p);
       continue;
     }
     deletes.push(p);
   }
   if (!deletes.length) return;
   if (!plugin.settings.allowBulkDelete && deletes.length <= 200) {
-    const repaired = await plugin.repairInferredMissing(deletes, []);
+    const repaired = await ops.repairInferredMissing(plugin, deletes, []);
     if (repaired.size) {
       deletes = deletes.filter((p) => !repaired.has(p));
-      for (const p of repaired) plugin.pendingInferredDeletes.delete(p);
+      for (const p of repaired) plugin.queue.pendingInferredDeletes.delete(p);
       new import_obsidian23.Notice(
         `\u68C0\u6D4B\u5230 ${repaired.size} \u4E2A\u672C\u5730\u7F3A\u5931\u7684\u670D\u52A1\u7AEF\u6761\u76EE\uFF0C\u5DF2\u6309\u670D\u52A1\u7AEF\u6E05\u5355\u6838\u5BF9\uFF08\u80FD\u62C9\u56DE\u7684\u5DF2\u62C9\u56DE\uFF0C\u672A\u5220\u9664\u4E91\u7AEF\u6587\u4EF6\uFF09`,
         8e3
@@ -6458,16 +7075,17 @@ async function processInferredFileDeletes(plugin, paths, localFiles, localEntrie
     }
   }
   if (!deletes.length) return;
-  plugin.assertDeleteSafety(localFiles, localEntries, deletes, []);
+  ops.assertDeleteSafety(plugin, localFiles, localEntries, deletes, []);
   for (const p of deletes) {
-    if (token !== plugin.runToken) throw new Error(SUPERSEDED);
-    const rec = plugin.files[p];
+    if (token !== plugin.run.token) throw new Error(SUPERSEDED);
+    const rec = plugin.index.files[p];
     if (!rec) {
-      plugin.pendingInferredDeletes.delete(p);
+      plugin.queue.pendingInferredDeletes.delete(p);
       continue;
     }
     try {
-      const res = await plugin.post(
+      const res = await ops.post(
+        plugin,
         "/v1/delete",
         {
           vault: plugin.settings.vaultId,
@@ -6476,50 +7094,50 @@ async function processInferredFileDeletes(plugin, paths, localFiles, localEntrie
           base: rec.hash
         },
         12e4,
-        plugin.bulkDeleteHeaders()
+        ops.bulkDeleteHeaders(plugin)
       );
       if (res.status === "conflict") {
-        plugin.noteIssue("deleteRefused", p);
-        plugin.pendingInferredDeletes.delete(p);
+        ops.noteIssue(plugin, "deleteRefused", p);
+        plugin.queue.pendingInferredDeletes.delete(p);
         try {
-          await plugin.pullOne({ path: p, hash: res.hash, mtime: res.mtime, deleted: false });
+          await ops.pullOne(plugin, { path: p, hash: res.hash, mtime: res.mtime, deleted: false });
         } catch (e) {
-          plugin.noteFailure(p, e);
+          ops.noteFailure(plugin, p, e);
         }
       } else {
-        delete plugin.files[p];
-        plugin.deferred.delete(p);
-        plugin.pendingInferredDeletes.delete(p);
-        plugin.stats.del++;
+        delete plugin.index.files[p];
+        plugin.run.deferred.delete(p);
+        plugin.queue.pendingInferredDeletes.delete(p);
+        plugin.run.stats.del++;
       }
     } catch (e) {
-      if (plugin.isBulkDeleteBlocked(e)) {
-        plugin.stats.failed++;
-        new import_obsidian23.Notice(`\u670D\u52A1\u7AEF\u62D2\u7EDD\u6279\u91CF\u5220\u9664\uFF1A${plugin.serverErrorText(e)}`, 1e4);
+      if (ops.isBulkDeleteBlocked(plugin, e)) {
+        plugin.run.stats.failed++;
+        new import_obsidian23.Notice(`\u670D\u52A1\u7AEF\u62D2\u7EDD\u6279\u91CF\u5220\u9664\uFF1A${ops.serverErrorText(plugin, e)}`, 1e4);
         break;
       }
-      if (plugin.isFatal(e)) throw e;
-      plugin.noteFailure(p, e);
+      if (ops.isFatal(plugin, e)) throw e;
+      ops.noteFailure(plugin, p, e);
     }
   }
 }
 function hasPendingDeleteAncestor(plugin, p) {
   let i = p.indexOf("/");
   while (i > 0) {
-    if (plugin.dirtyDeleted.has(p.slice(0, i))) return true;
+    if (plugin.queue.dirtyDeleted.has(p.slice(0, i))) return true;
     i = p.indexOf("/", i + 1);
   }
   return false;
 }
 async function preserveLocalCopy(plugin, path, af) {
   try {
-    plugin.beginRemoteWrite(path);
-    const existing = await plugin.findExistingLocalBackup(path, af);
-    const backup = existing || await plugin.backupLocalFile(path, af);
-    plugin.beginRemoteWrite(path);
-    plugin.beginRemoteDelete(path);
+    ops.beginRemoteWrite(plugin, path);
+    const existing = await ops.findExistingLocalBackup(plugin, path, af);
+    const backup = existing || await ops.backupLocalFile(plugin, path, af);
+    ops.beginRemoteWrite(plugin, path);
+    ops.beginRemoteDelete(plugin, path);
     await plugin.app.vault.trash(af, true);
-    plugin.stats.del++;
+    plugin.run.stats.del++;
     return backup;
   } catch (e) {
     console.warn("[cloud-merge-sync] \u4FDD\u7559\u672C\u5730\u526F\u672C\u5931\u8D25\uFF0C\u6682\u4E0D\u5904\u7406\u8FD9\u6761\u5220\u9664:", path, e);
@@ -6528,6 +7146,20 @@ async function preserveLocalCopy(plugin, path, af) {
 }
 
 // src/plugin/network.ts
+var network_exports = {};
+__export(network_exports, {
+  getBin: () => getBin,
+  getJson: () => getJson,
+  getJsonOnce: () => getJsonOnce,
+  getText: () => getText,
+  headers: () => headers,
+  headersFor: () => headersFor,
+  platformName: () => platformName,
+  post: () => post,
+  req: () => req,
+  url: () => url,
+  withRetry: () => withRetry
+});
 var import_obsidian24 = require("obsidian");
 function url(plugin, p) {
   if (/^https?:\/\//i.test(p)) return p;
@@ -6538,7 +7170,7 @@ function headers(plugin) {
   if (plugin.settings.token) h["X-Sync-Token"] = plugin.settings.token;
   if (plugin.settings.deviceId) h["X-Device-Id"] = plugin.settings.deviceId;
   if (plugin.settings.deviceName) h["X-Device-Name"] = plugin.settings.deviceName;
-  const platform = plugin.platformName();
+  const platform = ops.platformName(plugin);
   if (platform) h["X-Device-Platform"] = platform;
   return h;
 }
@@ -6555,7 +7187,7 @@ function platformName(plugin) {
 }
 function headersFor(plugin, p) {
   if (/^https?:\/\//i.test(p)) return {};
-  return plugin.headers();
+  return ops.headers(plugin);
 }
 async function req(plugin, opt, timeoutMs) {
   let timer = null;
@@ -6566,27 +7198,27 @@ async function req(plugin, opt, timeoutMs) {
     return await Promise.race([(0, import_obsidian24.requestUrl)(opt), timeout]);
   } finally {
     globalThis.clearTimeout(timer);
-    plugin.lastTick = Date.now();
+    plugin.sched.lastTick = Date.now();
   }
 }
 async function getJson(plugin, p, timeoutMs = 3e4) {
-  return plugin.withRetry(async () => {
-    const res = await plugin.req({ url: plugin.url(p), method: "GET", headers: plugin.headersFor(p), throw: false }, timeoutMs);
+  return ops.withRetry(plugin, async () => {
+    const res = await ops.req(plugin, { url: ops.url(plugin, p), method: "GET", headers: ops.headersFor(plugin, p), throw: false }, timeoutMs);
     if (res.status >= 400) throw new Error(`${p} -> HTTP ${res.status}`);
     return res.json;
   });
 }
 async function getBin(plugin, p, timeoutMs = 12e4) {
-  return plugin.withRetry(async () => {
-    const res = await plugin.req({ url: plugin.url(p), method: "GET", headers: plugin.headersFor(p), throw: false }, timeoutMs);
+  return ops.withRetry(plugin, async () => {
+    const res = await ops.req(plugin, { url: ops.url(plugin, p), method: "GET", headers: ops.headersFor(plugin, p), throw: false }, timeoutMs);
     if (res.status >= 400) throw new Error(`${p} -> HTTP ${res.status}`);
     return res.arrayBuffer;
   });
 }
 async function getText(plugin, p, timeoutMs = 6e4) {
-  return plugin.withRetry(async () => {
+  return ops.withRetry(plugin, async () => {
     var _a;
-    const res = await plugin.req({ url: plugin.url(p), method: "GET", headers: plugin.headersFor(p), throw: false }, timeoutMs);
+    const res = await ops.req(plugin, { url: ops.url(plugin, p), method: "GET", headers: ops.headersFor(plugin, p), throw: false }, timeoutMs);
     if (res.status >= 400) throw new Error(`${p} -> HTTP ${res.status}`);
     return String((_a = res.text) != null ? _a : "");
   });
@@ -6616,13 +7248,14 @@ async function withRetry(plugin, fn) {
   throw last;
 }
 async function post(plugin, p, payload, timeoutMs = 12e4, extraHeaders = {}) {
-  return plugin.withRetry(async () => {
+  return ops.withRetry(plugin, async () => {
     var _a, _b;
-    const res = await plugin.req(
+    const res = await ops.req(
+      plugin,
       {
-        url: plugin.url(p),
+        url: ops.url(plugin, p),
         method: "POST",
-        headers: { ...plugin.headers(), ...extraHeaders },
+        headers: { ...ops.headers(plugin), ...extraHeaders },
         contentType: "application/json",
         body: JSON.stringify(payload),
         throw: false
@@ -6642,8 +7275,9 @@ async function post(plugin, p, payload, timeoutMs = 12e4, extraHeaders = {}) {
 }
 async function getJsonOnce(plugin, p, timeoutMs) {
   try {
-    const res = await plugin.req(
-      { url: plugin.url(p), method: "GET", headers: plugin.headersFor(p), throw: false },
+    const res = await ops.req(
+      plugin,
+      { url: ops.url(plugin, p), method: "GET", headers: ops.headersFor(plugin, p), throw: false },
       timeoutMs
     );
     if (res.status >= 400) return null;
@@ -6653,392 +7287,159 @@ async function getJsonOnce(plugin, p, timeoutMs) {
   }
 }
 
-// src/plugin/status.ts
-function showChunkStatus(plugin, text) {
-  var _a, _b;
-  if (plugin.progress.phase && plugin.progress.phase !== "scan") {
-    plugin.paint(true);
-    (_b = (_a = plugin.statusEl) == null ? void 0 : _a.setText) == null ? void 0 : _b.call(_a, text);
-    return;
-  }
-  plugin.setStatus(text);
-}
-function displaySpeedBps(plugin) {
-  const sp = computeSpeedBps(plugin.speedSamples);
-  if (sp != null && Number.isFinite(sp) && sp > 0) plugin.lastSpeedBps = sp;
-  return plugin.lastSpeedBps;
-}
-function fmtBytes(plugin, n) {
-  if (n >= 1048576) return (n / 1048576).toFixed(1) + "MB";
-  if (n >= 1024) return Math.round(n / 1024) + "KB";
-  return Math.max(0, Math.round(n)) + "B";
-}
-function progressText(plugin) {
-  const p = plugin.progress;
-  if (!p.phase) return "";
-  const speedBps = p.phase === "scan" ? null : plugin.displaySpeedBps();
-  return formatProgressStatus({
-    phase: p.phase,
-    done: p.done,
-    total: p.total,
-    speedBps
-  });
-}
-function noteTransferBytes(plugin, n) {
-  if (!plugin.syncing) return;
-  if (!Number.isFinite(n) || n <= 0) return;
-  plugin.transferBytes += n;
-}
-function syncResultStatus(plugin, s, issues = "") {
-  const time = new Date(plugin.settings.lastSync || Date.now()).toLocaleTimeString().slice(0, 5);
-  const parts = [];
-  if (s.push) parts.push(`\u4E0A\u4F20 ${s.push}`);
-  if (s.pull) parts.push(`\u4E0B\u8F7D ${s.pull}`);
-  if (s.del) parts.push(`\u5220\u9664 ${s.del}`);
-  if (s.conflict) parts.push(`\u51B2\u7A81 ${s.conflict}`);
-  const tail = parts.length ? " \xB7 " + parts.join(" / ") : "";
-  if (s.failed) return `\u4E91\u540C\u6B65 \xB7 \u90E8\u5206\u5B8C\u6210\uFF0C${s.failed} \u4E2A\u5931\u8D25${tail}`;
-  if (issues) return `\u4E91\u540C\u6B65 \xB7 \u5DF2\u540C\u6B65 ${time}${tail} \xB7 ${issues}`;
-  return `\u4E91\u540C\u6B65 \xB7 \u5DF2\u540C\u6B65 ${time}${tail}`;
-}
-function paint(plugin, force = false) {
-  if (!plugin.progress.phase) return;
-  const now = Date.now();
-  if (!force && now - plugin.lastPaint < 200) return;
-  plugin.lastPaint = now;
-  if (plugin.progress.phase !== "scan") {
-    plugin.speedSamples = pushSpeedSample(plugin.speedSamples, plugin.transferBytes, now);
-  }
-  const text = plugin.progressText();
-  const p = plugin.progress;
-  const parts = compactProgressParts({
-    phase: p.phase,
-    done: p.done,
-    total: p.total,
-    speedBps: p.phase === "scan" ? null : plugin.displaySpeedBps()
-  });
-  plugin.setStatus("\u4E91\u540C\u6B65 \xB7 " + text, { explorerParts: parts.length ? parts : null });
-}
-function setStatus(plugin, text, opts) {
-  var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j;
-  plugin.lastStatusText = text;
-  plugin.explorerProgressParts = (_a = opts == null ? void 0 : opts.explorerParts) != null ? _a : null;
-  try {
-    (_b = plugin.statusEl) == null ? void 0 : _b.setText(text);
-  } catch (e) {
-  }
-  plugin.paintExplorerStatus(text);
-  try {
-    (_d = (_c = plugin.ribbonEl) == null ? void 0 : _c.setAttribute) == null ? void 0 : _d.call(_c, "aria-label", text);
-    (_f = (_e = plugin.ribbonEl) == null ? void 0 : _e.setAttribute) == null ? void 0 : _f.call(_e, "title", text);
-    if (text.includes("\u540C\u6B65\u4E2D") || text.includes("\u540E\u53F0\u5DF2\u6682\u505C")) (_h = (_g = plugin.ribbonEl) == null ? void 0 : _g.addClass) == null ? void 0 : _h.call(_g, "cms-ribbon-busy");
-    else (_j = (_i = plugin.ribbonEl) == null ? void 0 : _i.removeClass) == null ? void 0 : _j.call(_i, "cms-ribbon-busy");
-  } catch (e) {
-  }
-}
-function paintExplorerStatus(plugin, text) {
-  try {
-    plugin.attachExplorerStatus();
-    const el = plugin.explorerStatusEl;
-    if (!el) return;
-    const short = text.replace(/^云同步 · /, "");
-    plugin.writeExplorerStatus(el, short);
-    plugin.applyExplorerStatusClasses(el, short);
-  } catch (e) {
-  }
-}
-function applyExplorerStatusClasses(plugin, el, short) {
-  var _a, _b, _c, _d, _e, _f, _g, _h;
-  (_b = (_a = el.classList) == null ? void 0 : _a.remove) == null ? void 0 : _b.call(_a, "is-busy", "is-error", "is-ok");
-  if (short.includes("\u5931\u8D25") || short.includes("\u4E2D\u65AD") || short.includes("\u4EE4\u724C")) {
-    (_d = (_c = el.classList) == null ? void 0 : _c.add) == null ? void 0 : _d.call(_c, "is-error");
-  } else if (short.includes("\u540C\u6B65\u4E2D") || short.includes("\u540E\u53F0\u5DF2\u6682\u505C") || short.includes("\u91CD\u8BD5") || short.includes("\u53D6\u6D88")) {
-    (_f = (_e = el.classList) == null ? void 0 : _e.add) == null ? void 0 : _f.call(_e, "is-busy");
-  } else if (short.includes("\u5DF2\u540C\u6B65") || short.includes("\u5F85\u547D") || /\d{1,2}:\d{2}/.test(short)) {
-    (_h = (_g = el.classList) == null ? void 0 : _g.add) == null ? void 0 : _h.call(_g, "is-ok");
-  }
-}
-function writeExplorerStatus(plugin, el, short) {
-  renderExplorerStatusContent(el, {
-    text: short,
-    parts: plugin.explorerProgressParts,
-    ariaLabel: short
-  });
-}
-function attachExplorerStatus(plugin) {
-  if (typeof document === "undefined") return;
-  try {
-    const host = findExplorerCountHost(document);
-    if (!host) {
-      plugin.explorerStatusEl = null;
-      return;
-    }
-    const el = ensureExplorerSyncStatusEl(host);
-    plugin.explorerStatusEl = el;
-    if (el && plugin.lastStatusText) {
-      const short = plugin.lastStatusText.replace(/^云同步 · /, "");
-      plugin.writeExplorerStatus(el, short);
-      plugin.applyExplorerStatusClasses(el, short);
-    }
-    plugin.ensureExplorerStatusObserver();
-  } catch (e) {
-    plugin.explorerStatusEl = null;
-  }
-}
-function ensureExplorerStatusObserver(plugin) {
-  if (typeof MutationObserver === "undefined" || typeof document === "undefined") return;
-  if (plugin.explorerStatusObserver) return;
-  try {
-    const obs = new MutationObserver(() => {
-      var _a;
-      const host = findExplorerCountHost(document);
-      const missing = !host || !plugin.explorerStatusEl || !((_a = host.contains) == null ? void 0 : _a.call(host, plugin.explorerStatusEl));
-      if (!missing) return;
-      globalThis.setTimeout(() => {
-        plugin.attachExplorerStatus();
-        if (plugin.lastStatusText) plugin.paintExplorerStatus(plugin.lastStatusText);
-      }, 0);
-    });
-    obs.observe(document.body, { childList: true, subtree: true });
-    plugin.explorerStatusObserver = obs;
-  } catch (e) {
-    plugin.explorerStatusObserver = null;
-  }
-}
-function detachExplorerStatus(plugin) {
-  var _a, _b, _c, _d;
-  try {
-    (_b = (_a = plugin.explorerStatusObserver) == null ? void 0 : _a.disconnect) == null ? void 0 : _b.call(_a);
-  } catch (e) {
-  }
-  plugin.explorerStatusObserver = null;
-  try {
-    (_d = (_c = plugin.explorerStatusEl) == null ? void 0 : _c.remove) == null ? void 0 : _d.call(_c);
-  } catch (e) {
-  }
-  plugin.explorerStatusEl = null;
-}
-function refreshConflictBadge(plugin) {
-  var _a, _b, _c, _d, _e, _f, _g, _h;
-  try {
-    const n = plugin.conflicts.length;
-    if (n > 0) {
-      (_b = (_a = plugin.ribbonEl) == null ? void 0 : _a.addClass) == null ? void 0 : _b.call(_a, "cms-ribbon-conflict");
-      (_d = (_c = plugin.ribbonEl) == null ? void 0 : _c.setAttribute) == null ? void 0 : _d.call(_c, "aria-label", `\u4E91\u540C\u6B65 \xB7 ${n} \u4E2A\u672A\u5904\u7406\u51B2\u7A81`);
-    } else {
-      (_f = (_e = plugin.ribbonEl) == null ? void 0 : _e.removeClass) == null ? void 0 : _f.call(_e, "cms-ribbon-conflict");
-      (_h = (_g = plugin.ribbonEl) == null ? void 0 : _g.setAttribute) == null ? void 0 : _h.call(_g, "aria-label", "\u4E91\u540C\u6B65\uFF1A\u7ACB\u5373\u540C\u6B65");
-    }
-  } catch (e) {
-  }
-}
-
-// src/plugin/persist.ts
-function schedulePersist(plugin) {
-  if (plugin.persistTimer !== null) return;
-  plugin.persistTimer = globalThis.setTimeout(() => {
-    plugin.persistTimer = null;
-    void plugin.persist();
-  }, 500);
-}
-function queuePath(plugin) {
-  return `${plugin.pluginDir()}/sync-queue.json`;
-}
-function scheduleQueuePersist(plugin) {
-  if (plugin.queuePersistTimer !== null) return;
-  plugin.queuePersistTimer = globalThis.setTimeout(() => {
-    plugin.queuePersistTimer = null;
-    void plugin.persistQueue().catch(() => void 0);
-  }, 1e3);
-}
-function dataPath(plugin) {
-  return `${plugin.pluginDir()}/data.json`;
-}
-async function readQueueCandidate(plugin, adapter, path) {
-  var _a;
-  try {
-    if (!await adapter.exists(path)) return { ok: false, mtime: 0, data: null };
-    let mtime = 0;
-    try {
-      const st = adapter.stat ? await adapter.stat(path) : null;
-      mtime = Number((_a = st == null ? void 0 : st.mtime) != null ? _a : 0) || 0;
-    } catch (e) {
-    }
-    const parsed = parseQueueSnapshot(await adapter.read(path));
-    if (!parsed) return { ok: false, mtime, data: null };
-    return { ok: true, mtime, data: parsed };
-  } catch (e) {
-    console.warn("[cloud-merge-sync] \u961F\u5217\u6587\u4EF6\u8BFB\u53D6\u5931\u8D25:", path, e);
-    return { ok: false, mtime: 0, data: null };
-  }
-}
-async function loadQueue(plugin) {
-  var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j;
-  const adapter = plugin.app.vault.adapter;
-  const p = plugin.queuePath();
-  const dest = await plugin.readQueueCandidate(adapter, p);
-  const tmp = await plugin.readQueueCandidate(adapter, p + QUEUE_TMP_SUFFIX);
-  const bak = await plugin.readQueueCandidate(adapter, p + QUEUE_BAK_SUFFIX);
-  const which = chooseQueueFile(dest, tmp, bak);
-  let q = null;
-  if (which === "tmp") {
-    q = tmp.data;
-    console.warn(
-      "[cloud-merge-sync] \u4ECE sync-queue.json.tmp \u6062\u590D\u961F\u5217\uFF08dirty",
-      Array.isArray(q == null ? void 0 : q.dirty) ? q.dirty.length : 0,
-      "\uFF09"
-    );
-  } else if (which === "bak") {
-    q = bak.data;
-    console.warn("[cloud-merge-sync] \u4ECE sync-queue.json.bak \u6062\u590D\u961F\u5217");
-  } else if (which === "dest") {
-    q = dest.data;
-  }
-  if (!q || typeof q !== "object") {
-    plugin.pendingFullReconcile = true;
-    plugin.lastFullReconcile = Number((_a = plugin.settings.lastFullRescan) != null ? _a : 0);
-    plugin.schedulerVersion = 1;
-    await plugin.persistQueue();
-    return;
-  }
-  plugin.dirty = new Set(Array.isArray(q.dirty) ? q.dirty : []);
-  plugin.folderDirty = new Set(Array.isArray(q.folderDirty) ? q.folderDirty : []);
-  plugin.pendingInferredDeletes = new Set(Array.isArray(q.pendingInferredDeletes) ? q.pendingInferredDeletes : []);
-  plugin.remoteDeletedDirs = new Set(Array.isArray(q.remoteDeletedDirs) ? q.remoteDeletedDirs.map(String) : []);
-  plugin.heldLocal = new Set(Array.isArray(q.heldLocal) ? q.heldLocal : []);
-  plugin.baselineOrphansPending = !!q.baselineOrphansPending;
-  plugin.pendingFullReconcile = !!q.pendingFullReconcile;
-  plugin.lastFullReconcile = Number((_b = q.lastFullReconcile) != null ? _b : 0);
-  plugin.lastFullAttempt = Number((_c = q.lastFullAttempt) != null ? _c : 0);
-  if (q.fullRescan) plugin.fullRescan = true;
-  plugin.lastFullFailAt = Number((_d = q.lastFullFailAt) != null ? _d : 0);
-  plugin.fullFailStreak = Number((_e = q.fullFailStreak) != null ? _e : 0);
-  plugin.fullBackoffMs = Number((_f = q.fullBackoffMs) != null ? _f : 0);
-  plugin.schedulerVersion = Number((_g = q.schedulerVersion) != null ? _g : 0);
-  plugin.readOnlyGate = String((_h = q.readOnlyGate) != null ? _h : "");
-  plugin.vaultEpoch = String((_i = q.vaultEpoch) != null ? _i : "");
-  plugin.pendingEpoch = String((_j = q.pendingEpoch) != null ? _j : "");
-  const needRewrite = which === "tmp" || which === "bak" || plugin.schedulerVersion < 1;
-  if (plugin.schedulerVersion < 1) {
-    plugin.schedulerVersion = 1;
-    plugin.pendingFullReconcile = true;
-  }
-  if (needRewrite) await plugin.persistQueue();
-}
-function persistQueue(plugin) {
-  const snapshot = {
-    version: 1,
-    dirty: Array.from(plugin.dirty),
-    folderDirty: Array.from(plugin.folderDirty),
-    pendingInferredDeletes: Array.from(plugin.pendingInferredDeletes),
-    remoteDeletedDirs: Array.from(plugin.remoteDeletedDirs),
-    heldLocal: Array.from(plugin.heldLocal),
-    baselineOrphansPending: plugin.baselineOrphansPending,
-    pendingFullReconcile: plugin.pendingFullReconcile,
-    lastFullReconcile: plugin.lastFullReconcile,
-    lastFullAttempt: plugin.lastFullAttempt,
-    fullRescan: plugin.fullRescan,
-    lastFullFailAt: plugin.lastFullFailAt,
-    fullFailStreak: plugin.fullFailStreak,
-    fullBackoffMs: plugin.fullBackoffMs,
-    schedulerVersion: plugin.schedulerVersion,
-    readOnlyGate: plugin.readOnlyGate,
-    vaultEpoch: plugin.vaultEpoch,
-    pendingEpoch: plugin.pendingEpoch
-  };
-  const prev = plugin.queueChain.catch(() => void 0);
-  plugin.queueChain = prev.then(async () => {
-    const adapter = plugin.app.vault.adapter;
-    await atomicWriteText(adapter, plugin.queuePath(), JSON.stringify(snapshot));
-  });
-  return plugin.queueChain;
-}
-async function flushQueue(plugin) {
-  if (plugin.queuePersistTimer !== null) {
-    globalThis.clearTimeout(plugin.queuePersistTimer);
-    plugin.queuePersistTimer = null;
-  }
-  if (plugin.persistTimer !== null) {
-    globalThis.clearTimeout(plugin.persistTimer);
-    plugin.persistTimer = null;
-  }
-  try {
-    await plugin.persist();
-  } catch (e) {
-    try {
-      await plugin.persistQueue();
-    } catch (e2) {
-    }
-  }
-}
-async function readDataCandidate(plugin, adapter, path) {
-  var _a;
-  try {
-    if (!await adapter.exists(path)) return { ok: false, mtime: 0, data: null };
-    let mtime = 0;
-    try {
-      const st = adapter.stat ? await adapter.stat(path) : null;
-      mtime = Number((_a = st == null ? void 0 : st.mtime) != null ? _a : 0) || 0;
-    } catch (e) {
-    }
-    const parsed = parseQueueSnapshot(await adapter.read(path));
-    if (!parsed) return { ok: false, mtime, data: null };
-    return { ok: true, mtime, data: parsed };
-  } catch (e) {
-    console.warn("[cloud-merge-sync] data.json \u8BFB\u53D6\u5931\u8D25:", path, e);
-    return { ok: false, mtime: 0, data: null };
-  }
-}
-async function recoverDataJson(plugin, fromLoad) {
-  var _a, _b;
-  const adapter = plugin.app.vault.adapter;
-  const p = plugin.dataPath();
-  const dest = await plugin.readDataCandidate(adapter, p);
-  const tmp = await plugin.readDataCandidate(adapter, p + QUEUE_TMP_SUFFIX);
-  const bak = await plugin.readDataCandidate(adapter, p + QUEUE_BAK_SUFFIX);
-  const which = chooseQueueFile(dest, tmp, bak);
-  if (which !== "tmp" && which !== "bak") return fromLoad;
-  const chosen = which === "tmp" ? tmp.data : bak.data;
-  if (!chosen) return fromLoad;
-  console.warn(
-    `[cloud-merge-sync] \u4ECE data.json.${which === "tmp" ? "tmp" : "bak"} \u6062\u590D\u63D2\u4EF6\u72B6\u6001\uFF08lastRev`,
-    (_b = (_a = chosen.settings) == null ? void 0 : _a.lastRev) != null ? _b : "?",
-    "\uFF09"
+// src/plugin/bind-ops.ts
+var bound = false;
+function bindOps() {
+  if (bound) return;
+  bound = true;
+  Object.assign(
+    impl,
+    conflict_exports,
+    delete_ops_exports,
+    errors_exports,
+    events_exports,
+    network_exports,
+    persist_exports,
+    pull_exports,
+    push_exports,
+    schedule_exports,
+    status_exports,
+    tokens_exports,
+    update_exports
   );
-  try {
-    await atomicWriteText(adapter, p, JSON.stringify(chosen));
-  } catch (e) {
-    console.warn("[cloud-merge-sync] \u6062\u590D\u540E\u56DE\u5199 data.json \u5931\u8D25:", e);
-  }
-  return chosen;
 }
-async function persist(plugin) {
-  const snapshot = {
-    settings: plugin.settings,
-    files: plugin.files,
-    conflicts: plugin.conflicts,
-    logs: plugin.logs,
-    folders: plugin.folders,
-    dirtyDeleted: Array.from(plugin.dirtyDeleted).map((p) => ({
-      path: p,
-      kind: plugin.folders[p] ? "folder" : "file"
-    })),
-    renames: plugin.renames,
-    pendingPull: Array.from(plugin.deferred.values())
+bindOps();
+
+// src/plugin/state.ts
+function createIndexState() {
+  return { files: {}, folders: {}, logs: [] };
+}
+function createQueueState() {
+  return {
+    dirty: /* @__PURE__ */ new Set(),
+    dirtyDeleted: /* @__PURE__ */ new Set(),
+    folderDirty: /* @__PURE__ */ new Set(),
+    pendingInferredDeletes: /* @__PURE__ */ new Set(),
+    heldLocal: /* @__PURE__ */ new Set(),
+    renames: [],
+    remoteDeletedDirs: /* @__PURE__ */ new Set(),
+    bulkDeleteConfirmed: false,
+    persistTimer: null,
+    chain: Promise.resolve()
   };
-  const prev = plugin.persistChain.catch(() => void 0);
-  plugin.persistChain = prev.then(async () => {
-    try {
-      await plugin.saveData(snapshot);
-    } catch (e) {
-      if (!isDestExistsError(e)) throw e;
-      const adapter = plugin.app.vault.adapter;
-      await atomicWriteText(adapter, plugin.dataPath(), JSON.stringify(snapshot));
-      console.warn("[cloud-merge-sync] saveData \u56E0\u76EE\u6807\u5DF2\u5B58\u5728\u5931\u8D25\uFF0C\u5DF2\u6539\u7528\u539F\u5B50\u5199 data.json");
-    }
-    await plugin.persistQueue();
-  });
-  return plugin.persistChain;
+}
+function createPersistState() {
+  return { timer: null, chain: Promise.resolve() };
+}
+function createConflictState() {
+  return { records: [], noticeAt: {}, noticeCount: 0 };
+}
+function createRunState() {
+  return {
+    syncing: false,
+    token: 0,
+    cancelRequested: false,
+    currentToken: 0,
+    cancelToken: 0,
+    pendingSync: false,
+    pendingManual: false,
+    pendingQuiet: true,
+    pendingTrigger: "",
+    pendingTimer: null,
+    pullSkipped: 0,
+    pullFailed: /* @__PURE__ */ new Set(),
+    deferred: /* @__PURE__ */ new Map(),
+    skippedEntries: [],
+    issues: { conflict: 0, backup: 0, deleteRefused: 0, oversize: 0, sample: [] },
+    stats: {
+      push: 0,
+      pull: 0,
+      del: 0,
+      conflict: 0,
+      moved: 0,
+      dirs: 0,
+      failed: 0,
+      skipped: 0,
+      kept: 0,
+      hashCalls: 0,
+      hashedBytes: 0,
+      sweepMs: 0,
+      manifestEntries: 0,
+      trigger: "",
+      mode: ""
+    },
+    progress: { phase: "", done: 0, total: 0, bytesDone: 0, bytesTotal: 0 },
+    transferBytes: 0,
+    backgroundPaused: false
+  };
+}
+function createScheduleState() {
+  return {
+    timer: null,
+    watchStopped: true,
+    watchGen: 0,
+    watchTimer: null,
+    watchFailures: 0,
+    watchDegraded: false,
+    retryTimer: null,
+    failCount: 0,
+    lastTick: Date.now(),
+    editTimer: null,
+    baselineOrphansPending: false,
+    lastFullManifestLive: /* @__PURE__ */ new Set(),
+    pendingFullReconcile: false,
+    lastFullReconcile: 0,
+    lastFullAttempt: 0,
+    lastFullFailAt: 0,
+    fullFailStreak: 0,
+    fullBackoffMs: 0,
+    lastKnownServerRev: 0,
+    schedulerVersion: 0,
+    fullRescan: false,
+    lastLocalScanAt: 0,
+    readOnlyGate: "",
+    vaultEpoch: "",
+    pendingEpoch: "",
+    pathStatusMissing: false
+  };
+}
+function createStatusState() {
+  return {
+    statusEl: null,
+    ribbonEl: null,
+    lastPaint: 0,
+    progressNotice: null,
+    progressTextEl: null,
+    explorerStatusEl: null,
+    explorerStatusObserver: null,
+    speedSamples: [],
+    lastSpeedBps: null,
+    lastStatusText: "",
+    explorerProgressParts: null
+  };
+}
+function createGuardState() {
+  return {
+    suppressUntil: 0,
+    remoteWriteUntil: /* @__PURE__ */ new Map(),
+    remoteDeleteUntil: /* @__PURE__ */ new Map()
+  };
+}
+function createFailureState() {
+  return {
+    failedPaths: /* @__PURE__ */ new Set(),
+    folderNeedChildrenNotified: /* @__PURE__ */ new Set()
+  };
+}
+function createUpdateState() {
+  return {
+    latestRemote: { version: "", checkedAt: 0 },
+    remoteNotes: [],
+    busy: false,
+    userClicked: false,
+    lastCheckAt: 0,
+    diskVersion: ""
+  };
 }
 
 // src/cloud-merge-sync.ts
@@ -7046,154 +7447,34 @@ var CloudMergeSync = class extends import_obsidian25.Plugin {
   constructor() {
     super(...arguments);
     this.settings = { ...DEFAULTS };
-    this.files = {};
-    this.conflicts = [];
-    this.syncing = false;
-    /** 每次同步自增；老的一轮发现变了就自己退出，避免两轮同时改文件 */
-    this.runToken = 0;
-    /** 用户点了取消：等旧轮真正退出后再放开 syncing，避免新旧两轮同时写 */
-    this.cancelRequested = false;
-    /** 当前轮 / 被取消轮的 token，防止旧轮 finally 误伤新轮 */
-    this.currentToken = 0;
-    this.cancelToken = 0;
-    /** 服务器上的最新版本，设置页和更新日志用 */
-    this.latestRemote = { version: "", checkedAt: 0 };
-    /** 服务器给的新版本说明，用于本地还没有这版时显示改了什么 */
-    this.remoteNotes = [];
-    this.statusEl = null;
-    this.ribbonEl = null;
-    this.logs = [];
-    this.folders = {};
-    /** 编辑后待推送的路径；增量同步只处理它们 */
-    this.dirty = /* @__PURE__ */ new Set();
-    this.dirtyDeleted = /* @__PURE__ */ new Set();
-    /** 新建的空目录待服务端确认；增量轮逐个创建，不做全树扫描 */
-    this.folderDirty = /* @__PURE__ */ new Set();
-    /** 启动/resume 对账发现的本地缺失路径：不直接删，交给删除核对与闸门（A3） */
-    this.pendingInferredDeletes = /* @__PURE__ */ new Set();
-    /** D3：留本地、不上传；用户再编辑则从集合拿掉并按普通 dirty 推 */
-    this.heldLocal = /* @__PURE__ */ new Set();
-    /** D3：确认重建基线后，首轮（及中断后的续跑）要把本地独有文件交给用户决策 */
-    this.baselineOrphansPending = false;
-    /** 最近一次 since=0/forceFull 清单里的 live 文件路径，供 D3 决策用 */
-    this.lastFullManifestLive = /* @__PURE__ */ new Set();
-    /** 需要一次全量对账；持久化，成功才清（I5） */
-    this.pendingFullReconcile = false;
-    this.lastFullReconcile = 0;
-    this.lastFullAttempt = 0;
-    /** 全量失败退避：避免 iOS 被 watch 立刻再打 since=0 */
-    this.lastFullFailAt = 0;
-    this.fullFailStreak = 0;
-    this.fullBackoffMs = 0;
-    /** watch/清单见到的服务端 rev，用来判断「只落后一小段，先增量」 */
-    this.lastKnownServerRev = 0;
-    this.schedulerVersion = 0;
-    /** 只读闸门：rollback/epoch/tombstone-gap；用户确认前不推送不删除（D2） */
-    this.readOnlyGate = "";
-    this.vaultEpoch = "";
-    this.pendingEpoch = "";
-    this.queuePersistTimer = null;
-    this.queueChain = Promise.resolve();
-    /** 显式删除 >100 条的会话级确认：确认后带确认头续删，不重复弹窗（D6） */
-    this.bulkDeleteConfirmed = false;
-    this.lastLocalScanAt = 0;
-    this.renames = [];
-    this.editTimer = null;
-    /** 同步中又被要求同步一次：结束后自动再跑一轮 */
-    this.pendingSync = false;
-    /** 排队的那一轮是否是手动同步；手动排队要跑全量，不能降级成增量 */
-    this.pendingManual = false;
-    /** 补跑是否沿用 quiet（D9：watch 排队不得变成弹窗） */
-    this.pendingQuiet = true;
-    /** 补跑沿用原来的 trigger，避免 watch 被改成 edit 后误升级/弹窗 */
-    this.pendingTrigger = "";
-    /** 本轮拉取里因本地脏/读不到而跳过的文件数；有跳过就不前移 lastRev */
-    this.pullSkipped = 0;
-    /** 本轮拉取失败（非致命）的路径：这些路径先不要上传，避免拿旧 base 盲目合并 */
-    this.pullFailed = /* @__PURE__ */ new Set();
-    /** 补跑那一轮的 600ms 定时器，卸载时要能清掉 */
-    this.pendingSyncTimer = null;
-    /** 排除项改了要重扫一遍：pull since=0 + 全量 push；不碰 lastRev，避免误走“首次同步”把本地删掉的文件拉回来。持久化，杀进程不丢。 */
-    this.fullRescan = false;
-    /** 本会话里反复失败的文件；换服务器/令牌后清空，别一直躲着它们 */
-    this.failedPaths = /* @__PURE__ */ new Set();
-    /** 收到 409 need-children 的目录：同一轮只提示一次，避免刷屏 */
-    this.folderNeedChildrenNotified = /* @__PURE__ */ new Set();
-    /** 正在把远端内容写回本地时，忽略自己触发的事件 */
-    this.suppressEventsUntil = 0;
-    /** 按路径的写盘抑制：大文件写盘可能超过全局窗口，不能让它变成“用户编辑” */
-    this.remoteWriteUntil = /* @__PURE__ */ new Map();
-    /** 插件主动 trash/rmdir 的路径：只抑制这些删除事件，不能吞掉 5 秒内用户对同一路径的真删除 */
-    this.remoteDeleteUntil = /* @__PURE__ */ new Map();
-    /** 本轮因本地脏/读不到而跳过的 manifest 项；下一轮只重放这些，不再重放整段 */
-    this.deferred = /* @__PURE__ */ new Map();
-    this.skippedEntries = [];
-    /** 本轮问题计数：冲突/备份/拒绝删除/超限，结束时合并成一条提示 */
-    this.runIssues = { conflict: 0, backup: 0, deleteRefused: 0, oversize: 0, sample: [] };
-    this.persistTimer = null;
-    this.conflictNoticeAt = {};
-    this.conflictNoticeCount = 0;
-    this.watchStopped = true;
-    this.watchGen = 0;
-    this.watchTimer = null;
-    /* -------------------------- 定时器 -------------------------- */
-    this.timer = null;
-    /** watch 连续失败 ≥3 次降级为 5 分钟轮询；成功一轮后自动恢复实时（Phase 2） */
-    this.watchFailures = 0;
-    this.watchDegraded = false;
-    /** 本会话确认服务端没有 /v1/path-status（404 后不再打，直接 since=0） */
-    this.pathStatusMissing = false;
-    /** 最近一次有网络活动的时刻：判活用，iOS 挂起后靠它识别“假死” */
-    this.lastTick = Date.now();
-    /* --------------------------- 同步 --------------------------- */
-    this.stats = { push: 0, pull: 0, del: 0, conflict: 0, moved: 0, dirs: 0, failed: 0, skipped: 0, kept: 0, hashCalls: 0, hashedBytes: 0, sweepMs: 0, manifestEntries: 0, trigger: "", mode: "" };
-    /** 当前同步进度：阶段、已完成/总数、已完成字节/总字节 */
-    this.progress = { phase: "", done: 0, total: 0, bytesDone: 0, bytesTotal: 0 };
-    this.lastPaint = 0;
-    this.progressNotice = null;
-    this.progressTextEl = null;
-    /** 手机抽屉文件数旁的同步状态节点 */
-    this.explorerStatusEl = null;
-    this.explorerStatusObserver = null;
-    this.speedSamples = [];
-    /** 0.11.7：上一次算出的有效网速；这一刻算不出新速度时继续显示它，避免底栏网速时有时无 */
-    this.lastSpeedBps = null;
-    this.lastStatusText = "";
-    /** 手机底栏的紧凑进度分段（只在进度刷新时有值）；其他状态为 null，底栏照旧显示纯文本 */
-    this.explorerProgressParts = null;
-    this.backgroundPaused = false;
-    /** 本轮同步真正经网络传输的字节（下载 blob、上传成功的内容），只用来算速度 */
-    this.transferBytes = 0;
-    /* ---------------------- 断线自动续传 ---------------------- */
-    this.retryTimer = null;
-    this.failCount = 0;
-    /* ------------------------ 自动热更新 ------------------------ */
-    this.updateBusy = false;
-    this.updateUserClicked = false;
-    this.lastCheckAt = 0;
-    /** 磁盘上 manifest.json 的版本。热更新后就地重载时，内存里的 manifest 还是旧的，只能自己读盘 */
-    this.diskVersion = "";
-    /** 服务端已删、本地还没清掉的目录；持久化在 sync-queue.json，重启后继续清 */
-    this.remoteDeletedDirs = /* @__PURE__ */ new Set();
-    this.persistChain = Promise.resolve();
+    this.index = createIndexState();
+    this.queue = createQueueState();
+    this.persistState = createPersistState();
+    this.conflict = createConflictState();
+    this.run = createRunState();
+    this.sched = createScheduleState();
+    this.status = createStatusState();
+    this.guards = createGuardState();
+    this.failures = createFailureState();
+    this.updates = createUpdateState();
   }
   async onload() {
     var _a, _b, _c, _d, _e, _f, _g;
     let data = (_a = await this.loadData()) != null ? _a : {};
     data = await this.recoverDataJson(data);
     this.settings = { ...DEFAULTS, ...(_b = data.settings) != null ? _b : {} };
-    this.files = (_c = data.files) != null ? _c : {};
-    this.conflicts = (_d = data.conflicts) != null ? _d : [];
-    this.logs = (_e = data.logs) != null ? _e : [];
-    this.folders = (_f = data.folders) != null ? _f : {};
-    this.dirtyDeleted = new Set(
+    this.index.files = (_c = data.files) != null ? _c : {};
+    this.conflict.records = (_d = data.conflicts) != null ? _d : [];
+    this.index.logs = (_e = data.logs) != null ? _e : [];
+    this.index.folders = (_f = data.folders) != null ? _f : {};
+    this.queue.dirtyDeleted = new Set(
       ((_g = data.dirtyDeleted) != null ? _g : []).map((x) => {
         var _a2;
         return typeof x === "string" ? x : String((_a2 = x == null ? void 0 : x.path) != null ? _a2 : "");
       }).filter(Boolean)
     );
-    this.renames = Array.isArray(data.renames) ? data.renames : [];
-    this.deferred = new Map(
+    this.queue.renames = Array.isArray(data.renames) ? data.renames : [];
+    this.run.deferred = new Map(
       (Array.isArray(data.pendingPull) ? data.pendingPull : []).map((e) => [e.path, e])
     );
     await this.loadQueue();
@@ -7205,14 +7486,14 @@ var CloudMergeSync = class extends import_obsidian25.Plugin {
     const runVersion = this.manifest.version;
     if (this.settings.lastRunVersion !== runVersion) {
       this.settings.lastRunVersion = runVersion;
-      this.fullRescan = true;
-      this.pendingFullReconcile = true;
+      this.sched.fullRescan = true;
+      this.sched.pendingFullReconcile = true;
       void this.persistQueue();
       needPersist = true;
     }
     if (needPersist) void this.persist();
     void this.readDiskVersion();
-    this.statusEl = this.addStatusBarItem();
+    this.status.statusEl = this.addStatusBarItem();
     this.setStatus(this.settings.paused ? "\u4E91\u540C\u6B65 \xB7 \u5DF2\u6682\u505C" : "\u4E91\u540C\u6B65 \xB7 \u5F85\u547D");
     this.registerRibbon();
     this.registerCommands();
@@ -7250,7 +7531,7 @@ var CloudMergeSync = class extends import_obsidian25.Plugin {
     if (typeof window !== "undefined") {
       this.registerDomEvent(window, "focus", () => this.resumeFromBackground());
       this.registerDomEvent(window, "online", () => {
-        if (this.settings.autoRetry && !this.syncing)
+        if (this.settings.autoRetry && !this.run.syncing)
           void this.sync(false, this.settings.schedulerMode !== "legacy", true, "online");
       });
       this.registerDomEvent(window, "beforeunload", () => {
@@ -7260,8 +7541,8 @@ var CloudMergeSync = class extends import_obsidian25.Plugin {
     if (typeof document !== "undefined") {
       this.registerDomEvent(document, "visibilitychange", () => {
         if (document.hidden) {
-          if (this.syncing) {
-            this.backgroundPaused = true;
+          if (this.run.syncing) {
+            this.run.backgroundPaused = true;
             this.setStatus("\u4E91\u540C\u6B65 \xB7 \u540E\u53F0\u5DF2\u6682\u505C");
           }
           void this.flushQueue();
@@ -7296,8 +7577,8 @@ var CloudMergeSync = class extends import_obsidian25.Plugin {
     });
   }
   registerRibbon() {
-    this.ribbonEl = this.addRibbonIcon("refresh-cw", "\u4E91\u540C\u6B65\uFF1A\u7ACB\u5373\u540C\u6B65", () => {
-      if (this.conflicts.length) this.showConflicts();
+    this.status.ribbonEl = this.addRibbonIcon("refresh-cw", "\u4E91\u540C\u6B65\uFF1A\u7ACB\u5373\u540C\u6B65", () => {
+      if (this.conflict.records.length) this.showConflicts();
       else void this.sync(false, true, false, "manual");
     });
     this.refreshConflictBadge();
@@ -7374,7 +7655,7 @@ var CloudMergeSync = class extends import_obsidian25.Plugin {
       id: "cloud-merge-sync-status",
       name: "\u67E5\u770B\u540C\u6B65\u72B6\u6001",
       callback: () => {
-        const n = Object.keys(this.files).length;
+        const n = Object.keys(this.index.files).length;
         new import_obsidian25.Notice(
           `rev=${this.settings.lastRev}\uFF5C\u8DDF\u8E2A ${n} \u4E2A\u6587\u4EF6\uFF5C\u4E0A\u6B21\u540C\u6B65 ${this.settings.lastSync ? new Date(this.settings.lastSync).toLocaleString() : "\u4ECE\u672A"}`
         );
@@ -7431,23 +7712,23 @@ var CloudMergeSync = class extends import_obsidian25.Plugin {
     this.stopTimer();
     this.stopWatch();
     this.clearRetry();
-    if (this.editTimer !== null) {
-      globalThis.clearTimeout(this.editTimer);
-      this.editTimer = null;
+    if (this.sched.editTimer !== null) {
+      globalThis.clearTimeout(this.sched.editTimer);
+      this.sched.editTimer = null;
     }
-    if (this.pendingSyncTimer !== null) {
-      globalThis.clearTimeout(this.pendingSyncTimer);
-      this.pendingSyncTimer = null;
+    if (this.run.pendingTimer !== null) {
+      globalThis.clearTimeout(this.run.pendingTimer);
+      this.run.pendingTimer = null;
     }
-    if (this.persistTimer !== null) {
-      globalThis.clearTimeout(this.persistTimer);
-      this.persistTimer = null;
+    if (this.persistState.timer !== null) {
+      globalThis.clearTimeout(this.persistState.timer);
+      this.persistState.timer = null;
     }
-    if (this.queuePersistTimer !== null) {
-      globalThis.clearTimeout(this.queuePersistTimer);
-      this.queuePersistTimer = null;
+    if (this.queue.persistTimer !== null) {
+      globalThis.clearTimeout(this.queue.persistTimer);
+      this.queue.persistTimer = null;
     }
-    this.progressNotice = null;
+    this.status.progressNotice = null;
     this.detachExplorerStatus();
     try {
       await this.persist();
@@ -7459,56 +7740,6 @@ var CloudMergeSync = class extends import_obsidian25.Plugin {
   registerVaultEvents() {
     return registerVaultEvents(this);
   }
-  isSelfEvent(path) {
-    return isSelfEvent(this, path);
-  }
-  /** 远端写盘会触发 modify/create，别把它当成用户编辑；path 精确到文件，避免大文件写盘超时后自激 */
-  beginRemoteWrite(path) {
-    return beginRemoteWrite(this, path);
-  }
-  /** 只判断这次删除是不是插件自己 trash/rmdir 触发的；不能用写盘抑制窗口代替 */
-  isSelfDelete(path) {
-    return isSelfDelete(this, path);
-  }
-  /** 插件主动 trash/rmdir 前调用：只抑制这条路径（及其子项）的 delete 事件 */
-  beginRemoteDelete(path) {
-    return beginRemoteDelete(this, path);
-  }
-  noteChange(path) {
-    return noteChange(this, path);
-  }
-  noteDeleted(path) {
-    return noteDeleted(this, path);
-  }
-  noteRename(to, from) {
-    return noteRename(this, to, from);
-  }
-  /** 目录改名：复用 /v1/rename，服务端会递归迁移子路径和历史；文件/目录前缀的记录由 pushRenames 搬 */
-  noteFolderRename(to, from) {
-    return noteFolderRename(this, to, from);
-  }
-  scheduleEditSync() {
-    return scheduleEditSync(this);
-  }
-  /** 新建空目录：入队等增量轮创建，不再依赖 localFolders() 全树扫描（A5） */
-  noteFolderCreate(path) {
-    return noteFolderCreate(this, path);
-  }
-  /** 永不参与上传的路径：排除项/冲突副本/本地备份/D3 留本地 */
-  isUnpushablePath(p) {
-    return isUnpushablePath(this, p);
-  }
-  /** 哈希确认的观测口径：hash_calls / hashed_bytes（B4 验收用） */
-  async hashOf(buf, path) {
-    return hashOf(this, buf, path);
-  }
-  /**
-   * 元数据 sweep：纯内存 mtime+size 比对，不读文件内容、不做目录树 IO（A11）。
-   * 命中差异才进 dirty，哈希确认留到上传前。外部工具改盘会更新 Obsidian 索引，因此能被捕获。
-   */
-  statSweep() {
-    return statSweep(this);
-  }
   /**
    * 启动/resume 本地对账（A3/A12）：补回关闭期间的外部改动、校验队列。
    * 只补记 dirty，不做删除推断；离线可执行；哈希确认带 3 秒/200 文件预算（C5）。
@@ -7516,10 +7747,7 @@ var CloudMergeSync = class extends import_obsidian25.Plugin {
   async localReconcile(mode) {
     return localReconcile(this, mode);
   }
-  /** 启动对账第 3 步：处理一条待删意图。文件夹和文件分开，避免把空壳当成用户重建。 */
-  async settleDeleteIntent(p) {
-    return settleDeleteIntent(this, p);
-  }
+  /* -------------------------- 定时器 -------------------------- */
   restartTimer() {
     return restartTimer(this);
   }
@@ -7536,101 +7764,9 @@ var CloudMergeSync = class extends import_obsidian25.Plugin {
   stopWatch() {
     return stopWatch(this);
   }
-  /** watch 失败计数；连续 3 次失败降级为 5 分钟轮询，返回 false 表示应退出循环 */
-  watchBackoff() {
-    return watchBackoff(this);
-  }
-  async watchLoop(gen) {
-    return watchLoop(this, gen);
-  }
-  /* --------------------------- 请求 --------------------------- */
-  url(p) {
-    return url(this, p);
-  }
-  headers() {
-    return headers(this);
-  }
-  /** 服务器用来显示“什么设备”，不追求精确 */
-  platformName() {
-    return platformName(this);
-  }
-  /** 绝对地址（GitHub）不带同步令牌，避免把令牌发给第三方 */
-  headersFor(p) {
-    return headersFor(this, p);
-  }
-  /**
-   * 带超时的请求。iOS 切后台会把 JS 冻住，请求既不返回也不报错，
-   * 没有超时的话 syncing 会永远卡在 true，回前台就再也不同步了。
-   */
-  async req(opt, timeoutMs) {
-    return req(this, opt, timeoutMs);
-  }
-  /** 网络抖动重试 3 次；4xx 是逻辑错误，重试没意义，直接抛。429 例外：它是限流，等一会儿再来。 */
-  async withRetry(fn) {
-    return withRetry(this, fn);
-  }
-  async post(p, payload, timeoutMs = 12e4, extraHeaders = {}) {
-    return post(this, p, payload, timeoutMs, extraHeaders);
-  }
-  /** 不重试的一次性 GET；更新检查用，失败就失败，不能拖住一轮 */
-  async getJsonOnce(p, timeoutMs) {
-    return getJsonOnce(this, p, timeoutMs);
-  }
-  async getJson(p, timeoutMs = 3e4) {
-    return getJson(this, p, timeoutMs);
-  }
-  async getBin(p, timeoutMs = 12e4) {
-    return getBin(this, p, timeoutMs);
-  }
-  async getText(p, timeoutMs = 6e4) {
-    return getText(this, p, timeoutMs);
-  }
-  /**
-   * 0.11.7：分块上传的「文件名 百分比」只写桌面状态栏。
-   * 手机底栏若正在显示紧凑进度（↓/↑ ✓ ○ 网速），保留紧凑进度，不让它被文件名百分比整行替换。
-   */
-  showChunkStatus(text) {
-    return showChunkStatus(this, text);
-  }
-  /** 新速度算得出就更新并返回；算不出（窗口内没有新字节）就返回上一次的速度 */
-  displaySpeedBps() {
-    return displaySpeedBps(this);
-  }
-  fmtBytes(n) {
-    return fmtBytes(this, n);
-  }
-  /** 「同步中 · 下载 已同步 1234 / 待同步 614 · 120KB/s」 */
-  progressText() {
-    return progressText(this);
-  }
-  noteTransferBytes(n) {
-    return noteTransferBytes(this, n);
-  }
-  /** 同步结束后的底栏短句：「已同步 10:52 · 上传 2 / 下载 5」；有失败则「部分完成，N 个失败」 */
-  syncResultStatus(s, issues = "") {
-    return syncResultStatus(this, s, issues);
-  }
-  /** 状态栏 + 手机文件数底栏一起刷新，200ms 节流 */
-  paint(force = false) {
-    return paint(this, force);
-  }
+  /* --------------------------- 同步 --------------------------- */
   setStatus(text, opts) {
     return setStatus(this, text, opts);
-  }
-  /** 把状态写到手机抽屉「N 个文件，M 个文件夹」旁；找不到底栏不报错 */
-  paintExplorerStatus(text) {
-    return paintExplorerStatus(this, text);
-  }
-  /** 底栏颜色状态（按原来的长句判断）：失败红、进行中紫、完成灰 */
-  applyExplorerStatusClasses(el, short) {
-    return applyExplorerStatusClasses(this, el, short);
-  }
-  /**
-   * 写底栏内容：进度中用紧凑分段（↓ ✓35 ○76 120KB/s，分段上色），其他状态仍是纯文本。
-   * 颜色状态类仍按原来的长句判断，所以「同步中」去掉后进度照样是紫色。
-   */
-  writeExplorerStatus(el, short) {
-    return writeExplorerStatus(this, el, short);
   }
   /**
    * 挂到 .workspace-drawer-header-info（手机左侧抽屉文件数那一行）。
@@ -7638,9 +7774,6 @@ var CloudMergeSync = class extends import_obsidian25.Plugin {
    */
   attachExplorerStatus() {
     return attachExplorerStatus(this);
-  }
-  ensureExplorerStatusObserver() {
-    return ensureExplorerStatusObserver(this);
   }
   detachExplorerStatus() {
     return detachExplorerStatus(this);
@@ -7663,10 +7796,6 @@ var CloudMergeSync = class extends import_obsidian25.Plugin {
   async ensureConnectionState() {
     return ensureConnectionState(this);
   }
-  /** 只读闸门（D2）：回滚/换库/墓碑过期时停同步，等用户确认；状态持久化，重启不丢 */
-  async setReadOnlyGate(reason, serverEpoch = "") {
-    return setReadOnlyGate(this, reason, serverEpoch);
-  }
   /** 用户确认后重建基线：采纳新 epoch、游标归零、跑一次全量（保留 files 索引，同 hash 不重下） */
   async confirmRebuildBaseline() {
     return confirmRebuildBaseline(this);
@@ -7675,15 +7804,6 @@ var CloudMergeSync = class extends import_obsidian25.Plugin {
   enqueueSync(manual, quiet, trigger) {
     return enqueueSync(this, manual, quiet, trigger);
   }
-  queuedSyncSnapshot() {
-    return queuedSyncSnapshot(this);
-  }
-  resetQueuedSync() {
-    return resetQueuedSync(this);
-  }
-  scheduleQueuedRerun() {
-    return scheduleQueuedRerun(this);
-  }
   /** 设置页用：当前闸门原因 */
   gateReason() {
     return gateReason(this);
@@ -7691,21 +7811,15 @@ var CloudMergeSync = class extends import_obsidian25.Plugin {
   async sync(manual, incremental = false, quiet = false, trigger = "") {
     return sync(this, manual, incremental, quiet, trigger);
   }
+  /* ---------------------- 断线自动续传 ---------------------- */
   clearRetry() {
     return clearRetry(this);
-  }
-  /** 返回重试等待毫秒数；0 表示不重试（配置错或已放弃）。D8：1s/2s/5s/10s/30s＋抖动 */
-  nextRetryDelay(msg) {
-    return nextRetryDelay(this, msg);
-  }
-  /** 全量失败退避：同一轮 SUPERSEDE/finally 可能各走一次，2 秒内只记一回 */
-  noteFullFailure() {
-    return noteFullFailure(this);
   }
   /** 从后台回来时，判断上次是不是“假死”，是就强行解锁；然后先本地对账再增量（A12/C5） */
   resumeFromBackground() {
     return resumeFromBackground(this);
   }
+  /* ------------------------ 自动热更新 ------------------------ */
   /** 正在跑的代码版本（热更新写盘后重启前，这个版本不会变） */
   runningVersion() {
     return runningVersion(this);
@@ -7730,10 +7844,6 @@ var CloudMergeSync = class extends import_obsidian25.Plugin {
   updateMode() {
     return updateMode(this);
   }
-  /** 从 GitHub Release 取最新版本；只走 github.com 的 release 直链，不依赖 api.github.com */
-  async githubRelease() {
-    return githubRelease(this);
-  }
   /** 从服务器或 GitHub 拿新版本。manual=true 表示用户主动点了「检查更新」 */
   async checkUpdate(silent, manual = false) {
     return checkUpdate(this, silent, manual);
@@ -7742,285 +7852,15 @@ var CloudMergeSync = class extends import_obsidian25.Plugin {
   changelogEntries() {
     return changelogEntries(this);
   }
-  recordLog(ok, msg) {
-    return recordLog(this, ok, msg);
-  }
   getExcludeList() {
     return getExcludeList(this);
   }
   async setExcludeList(list) {
     return setExcludeList(this, list);
   }
-  isExcluded(p) {
-    return isExcluded(this, p);
-  }
-  async mtimeOf(path) {
-    return mtimeOf(this, path);
-  }
-  /** 索引里看不到不代表文件没了：删除前直接问文件系统 */
-  async pathExists(p) {
-    return pathExists(this, p);
-  }
-  /* ---------- 上传：只送改动，服务端负责合并 ---------- */
-  /* ---------- 大文件分块上传 ---------- */
-  async uploadChunked(f, rec, size, readChunk, sha256 = "") {
-    return uploadChunked(this, f, rec, size, readChunk, sha256);
-  }
-  /**
-   * 桌面端直接按偏移读磁盘，避免为了分块上传先把整个大文件 readBinary 进内存。
-   * 手机端没有 Node fs，返回 null，调用方退回原来的整份读取（受 maxFileMB 保护）。
-   */
-  desktopReader(path) {
-    return desktopReader(this, path);
-  }
-  /** 流式算整个文件的 sha256：桌面端有 Node crypto；算不出来就返回空串，不带字段 */
-  async hashReader(reader, size) {
-    return hashReader(this, reader, size);
-  }
-  /** 当前本地状态；读不到返回 null（按“已变化”处理，宁可下轮重推也不覆盖新编辑） */
-  async currentStat(path) {
-    return currentStat(this, path);
-  }
-  /**
-   * 应用上传结果。beforeMtime/beforeSize 是上传前记下的本地状态：
-   * 上传期间用户又改了文件时不要覆写本地，也不要清 dirty，下一轮重新推送。
-   * 返回 true 表示结果已应用到本地；false 表示本地在传输期间又变了。
-   */
-  async applyPushResult(f, res, beforeMtime, beforeSize) {
-    return applyPushResult(this, f, res, beforeMtime, beforeSize);
-  }
-  /** 服务端返回 deleted-remotely：不复活墓碑；本地没改就删，改过就留本地副本 */
-  async handleDeletedRemotely(f, res) {
-    return handleDeletedRemotely(this, f, res);
-  }
-  /** 只有网络/超时、鉴权失败和 5xx 才值得中断整轮；4xx 和本地写盘错误都只影响单个文件 */
-  isFatal(e) {
-    return isFatal(this, e);
-  }
-  /** 本地磁盘/文件名/文件提供者错误：只跳过这个文件，不要中断整轮 */
-  isLocalError(e) {
-    return isLocalError(this, e);
-  }
-  /** Obsidian/iOS 在文件被回收、iCloud 未下载完时抛出的“不存在”类错误 */
-  isMissingFileError(e) {
-    return isMissingFileError(this, e);
-  }
-  noteFailure(path, e) {
-    return noteFailure(this, path, e);
-  }
-  /** 逐文件的问题只计数，结束时合并成一条提示，避免一轮弹十几个窗 */
-  noteIssue(kind, path) {
-    return noteIssue(this, kind, path);
-  }
-  issueSummary() {
-    return issueSummary(this);
-  }
-  bulkDeleteHeaders() {
-    return bulkDeleteHeaders(this);
-  }
-  /** 服务端批量删除保护：优先按 JSON code 识别（0.11.8+），兼容旧文案正则 */
-  isBulkDeleteBlocked(e) {
-    return isBulkDeleteBlocked(this, e);
-  }
-  /** 尽量取服务端 JSON 里的 error 文案，取不到再退回整条消息 */
-  serverErrorText(e) {
-    return serverErrorText(this, e);
-  }
-  /**
-   * 按路径问服务端状态：优先 POST /v1/path-status（{ vault, paths }，每批 ≤2048），
-   * 旧服务端 404/405/501 或响应缺字段时退回 GET manifest?since=0。
-   */
-  async queryRemotePaths(paths, opts = {}) {
-    return queryRemotePaths(this, paths, opts);
-  }
-  async queryRemotePathsViaManifest(paths) {
-    return queryRemotePathsViaManifest(this, paths);
-  }
-  /**
-   * 推断删除达到阈值时，先按服务端权威状态核对，不再靠“本地没有”直接删云端：
-   * - 服务端还活着：拉回本地（空目录建出来）；
-   * - 服务端是墓碑：只清本地索引，不再发删除；
-   * - 服务端没有：清掉陈旧索引。
-   * 这样 12 个 manifest + 11 个 _resources 目录不会再凑成 23 条把整轮同步卡死。
-   */
-  async repairInferredMissing(fileDeletes, folderDeletes) {
-    return repairInferredMissing(this, fileDeletes, folderDeletes);
-  }
-  /**
-   * 批量删除保护。手机端 Obsidian 刚更新/刚启动时，vault 的文件索引可能还没加载完，
-   * 这时全量扫描会看到“0 个或明显变少的文件”，旧逻辑会把它们当成用户删除并推到云端。
-   * 这里在发出任何 delete 之前做一次比例检查；文件和目录合并计算，分母是跟踪文件数 + 目录数。
-   * 确认要批量删除的人可以临时打开设置里的开关。
-   */
-  assertDeleteSafety(localFiles, localEntries, fileDeletes, folderDeletes = []) {
-    return assertDeleteSafety(this, localFiles, localEntries, fileDeletes, folderDeletes);
-  }
-  /** 本地目录树：目录集合 + getAllLoadedFiles 数量，供建目录和删除闸门共用 */
-  localFolders() {
-    return localFolders(this);
-  }
-  /** 同步空目录：服务端只存文件时，新建仓库后空文件夹会消失 */
-  async pushFolders(incremental, dirs) {
-    return pushFolders(this, incremental, dirs);
-  }
-  /**
-   * 删除本地已不存在的目录：必须放在文件删除之后，且先子后父。
-   * 目录下还有跟踪文件（删除失败、被改动、冲突）时保留目录，下一轮再试；
-   * 服务端返回 409 need-children 说明里面还有存活子项，同样保留、不要循环重试。
-   */
-  async pushFolderDeletes(folderDeletes) {
-    return pushFolderDeletes(this, folderDeletes);
-  }
-  /** 先把改名前后的对应关系告诉服务端，历史才不会在新路径上从零开始 */
-  async pushRenames() {
-    return pushRenames(this);
-  }
-  /** 全量轮里识别外部改名：旧路径已消失、新路径内容哈希相同，就走服务端 rename 迁移历史。 */
-  async detectExternalMoves(all, deletes) {
-    return detectExternalMoves(this, all, deletes);
-  }
-  /** 只用于改名识别：桌面端流式算，手机端小文件退回内存。 */
-  async hashForMove(path, size) {
-    return hashForMove(this, path, size);
-  }
-  /** 上传循环：全量轮与增量轮共用；成功后按 applyPushResult 决定是否清 dirty */
-  async uploadFiles(todo, maxBytes) {
-    return uploadFiles(this, todo, maxBytes);
-  }
-  /** 增量轮创建新目录：只处理 folderDirty 队列，不做全树扫描（A5） */
-  async pushFolderCreates() {
-    return pushFolderCreates(this);
-  }
-  /**
-   * 显式删除（D6）：只发 dirtyDeleted 里的文件意图，不做推断删除。
-   * ≤100 条沿用“等一个 10.5 秒窗口续删”；>100 条弹一次确认，确认后带确认头续删到清空。
-   * 无跟踪记录的路径用空 base 问服务端：没有条目→kept 清意图；有条目→conflict 拉回，绝不盲删。
-   * 返回 false 表示本轮删除被中止（调用方不再继续目录删除）。
-   */
-  async pushExplicitDeletes() {
-    return pushExplicitDeletes(this);
-  }
-  /**
-   * D3：重建基线后，本地有而完整远端清单没有的文件进待决策列表，禁止静默上传。
-   * 中断后续跑也会再问一次（baselineOrphansPending 落在 sync-queue.json）。
-   */
-  async ensureBaselineOrphanDecisions() {
-    return ensureBaselineOrphanDecisions(this);
-  }
-  async applyBaselineDecisions(paths, decisions) {
-    return applyBaselineDecisions(this, paths, decisions);
-  }
-  /**
-   * 消费 pendingInferredDeletes：先按服务端清单核对，再过删除闸门，最后才发 delete。
-   * 增量轮用这条轻量路径；全量轮把集合并进推断删除走同一套闸门。
-   */
-  async processInferredFileDeletes(paths, localFiles, localEntries) {
-    return processInferredFileDeletes(this, paths, localFiles, localEntries);
-  }
-  /**
-   * 增量推送（A6）：只处理 dirty/dirtyDeleted/renames/folderDirty 队列。
-   * 不调用 getFiles()/getAllLoadedFiles()/localFolders()，不做推断删除，
-   * 不调用 detectExternalMoves()/repairInferredMissing()。
-   */
-  async pushDirty() {
-    return pushDirty(this);
-  }
-  async pushChanges(incremental) {
-    return pushChanges(this, incremental);
-  }
-  /* ---------- 下载：服务端为准 ---------- */
-  async pullChanges(forceFull = false) {
-    return pullChanges(this, forceFull);
-  }
-  /** 小批量并发拉取；大文件列表传 1，保持串行 */
-  async pullBatch(list, concurrency) {
-    return pullBatch(this, list, concurrency);
-  }
-  async listDirCounts(p) {
-    return listDirCounts(this, p);
-  }
-  /**
-   * 清理服务端已删的本地目录。必须子项先于父项：
-   * - 目录里还有任何文件/子目录（含隐藏文件）：保留记录，下一轮再试，绝不丢记录；
-   * - 真空目录才 rmdir；失败也保留记录。
-   * 记录持久化在 sync-queue.json，重启不会像旧版那样只靠内存。
-   */
-  async cleanupDeletedDirs() {
-    return cleanupDeletedDirs(this);
-  }
-  /** 是否是服务端生成的冲突副本；这类文件只做本地保留，绝不当作新笔记上传 */
-  isConflictCopyPath(path) {
-    return isConflictCopyPath(this, path);
-  }
-  /** 从 `note (conflict iphone 20261206-221256).md` 反推主文件路径；不是冲突副本返回空串 */
-  conflictMainPath(copyPath) {
-    return conflictMainPath(this, copyPath);
-  }
-  /** `note (local ipad 20261209-090000).md`：trash 失败时保留的本地备份，只留本地，不上传 */
-  isLocalBackupPath(path) {
-    return isLocalBackupPath(this, path);
-  }
-  /** 同一个主文件已经有一份内容相同的 (local …) 备份时直接复用，避免每次 trash 失败都再生成一份 */
-  async findExistingLocalBackup(path, af) {
-    return findExistingLocalBackup(this, path, af);
-  }
-  /** 拉到冲突副本时补一条冲突记录，保证另一台设备也能在「未处理的冲突」里看到 */
-  notePulledConflict(copyPath, copyHash) {
-    return notePulledConflict(this, copyPath, copyHash);
-  }
-  /** 主文件后到/后更新时，把冲突记录里的服务端版本补齐，避免对比弹窗取不到 ours */
-  refreshConflictOursHash(path, hash) {
-    return refreshConflictOursHash(this, path, hash);
-  }
-  /** 同目录备份名：名称 (local 设备 yyyyMMdd-HHmmss).扩展名 */
-  backupPathFor(path) {
-    return backupPathFor(this, path);
-  }
-  /** 首拉遇到同名本地文件：复制成同目录副本；没有 vault.copy 就 readBinary + createBinary */
-  async backupLocalFile(path, af) {
-    return backupLocalFile(this, path, af);
-  }
-  /** 本地内容是否和服务端一致：文本走归一化哈希；读不到时退回 mtime，宁可少覆盖 */
-  async localMatchesRecord(af, path, rec) {
-    return localMatchesRecord(this, af, path, rec);
-  }
-  /** 本地内容是否和服务端下发的这一版一致：文本走归一化哈希；任何一步读不到都算“不一致”（会备份） */
-  async localMatchesRemote(af, path, buf) {
-    return localMatchesRemote(this, af, path, buf);
-  }
-  hasPendingDeleteAncestor(p) {
-    return hasPendingDeleteAncestor(this, p);
-  }
-  skipEntry(e) {
-    return skipEntry(this, e);
-  }
-  /** 把本地文件复制成同目录副本，再把主路径删掉；失败返回空串，调用方必须 skip，不能继续删 */
-  async preserveLocalCopy(path, af) {
-    return preserveLocalCopy(this, path, af);
-  }
-  async pullOne(e) {
-    return pullOne(this, e);
-  }
-  async ensureFolderPath(path) {
-    return ensureFolderPath(this, path);
-  }
-  async ensureFolder(path) {
-    return ensureFolder(this, path);
-  }
-  async writeBinary(path, buf) {
-    return writeBinary(this, path, buf);
-  }
-  /** 队列变化 500ms 后落盘；只用于待删/待改名这类“丢了会出错”的状态 */
-  schedulePersist() {
-    return schedulePersist(this);
-  }
   /* ---------------------- 调度队列持久化（D4） ---------------------- */
   queuePath() {
     return queuePath(this);
-  }
-  /** 读一份队列候选：不存在/损坏 → ok=false；mtime 来自 adapter.stat */
-  async readQueueCandidate(adapter, path) {
-    return readQueueCandidate(this, adapter, path);
   }
   /** 读 sync-queue.json；缺失/损坏时用空队列重建，并强制一次全量补回旧版未落盘的 dirty */
   async loadQueue() {
@@ -8030,18 +7870,11 @@ var CloudMergeSync = class extends import_obsidian25.Plugin {
   persistQueue() {
     return persistQueue(this);
   }
-  scheduleQueuePersist() {
-    return scheduleQueuePersist(this);
-  }
   async flushQueue() {
     return flushQueue(this);
   }
   dataPath() {
     return dataPath(this);
-  }
-  /** 读一份 data.json 候选：不存在/损坏 → ok=false */
-  async readDataCandidate(adapter, path) {
-    return readDataCandidate(this, adapter, path);
   }
   /**
    * 启动时若 data.json.tmp（或 bak）是更新的合法快照则用它恢复，

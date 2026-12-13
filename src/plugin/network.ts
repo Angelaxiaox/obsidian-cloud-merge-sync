@@ -1,6 +1,7 @@
 import type CloudMergeSync from "../cloud-merge-sync";
 import { requestUrl } from "obsidian";
 import { sleep } from "../types";
+import { ops } from "./ops";
 
 export function url(plugin: CloudMergeSync, p: string) : string {
 	// 更新包可能来自 GitHub 的绝对地址
@@ -13,7 +14,7 @@ export function headers(plugin: CloudMergeSync) : Record<string, string> {
 	if (plugin.settings.token) h["X-Sync-Token"] = plugin.settings.token;
 	if (plugin.settings.deviceId) h["X-Device-Id"] = plugin.settings.deviceId;
 	if (plugin.settings.deviceName) h["X-Device-Name"] = plugin.settings.deviceName;
-	const platform = plugin.platformName();
+	const platform = ops.platformName(plugin);
 	if (platform) h["X-Device-Platform"] = platform;
 	return h;
 }
@@ -31,7 +32,7 @@ export function platformName(plugin: CloudMergeSync) : string {
 
 export function headersFor(plugin: CloudMergeSync, p: string) : Record<string, string> {
 	if (/^https?:\/\//i.test(p)) return {};
-	return plugin.headers();
+	return ops.headers(plugin);
 }
 
 export async function req(plugin: CloudMergeSync, opt: any, timeoutMs: number) : Promise<any> {
@@ -43,29 +44,29 @@ export async function req(plugin: CloudMergeSync, opt: any, timeoutMs: number) :
 		return await Promise.race([requestUrl(opt), timeout]);
 	} finally {
 		globalThis.clearTimeout(timer);
-		plugin.lastTick = Date.now();
+		plugin.sched.lastTick = Date.now();
 	}
 }
 
 export async function getJson(plugin: CloudMergeSync, p: string, timeoutMs = 30000) : Promise<any> {
-	return plugin.withRetry(async () => {
-		const res = await plugin.req({ url: plugin.url(p), method: "GET", headers: plugin.headersFor(p), throw: false }, timeoutMs);
+	return ops.withRetry(plugin, async () => {
+		const res = await ops.req(plugin, { url: ops.url(plugin, p), method: "GET", headers: ops.headersFor(plugin, p), throw: false }, timeoutMs);
 		if (res.status >= 400) throw new Error(`${p} -> HTTP ${res.status}`);
 		return res.json;
 	});
 }
 
 export async function getBin(plugin: CloudMergeSync, p: string, timeoutMs = 120000) : Promise<ArrayBuffer> {
-	return plugin.withRetry(async () => {
-		const res = await plugin.req({ url: plugin.url(p), method: "GET", headers: plugin.headersFor(p), throw: false }, timeoutMs);
+	return ops.withRetry(plugin, async () => {
+		const res = await ops.req(plugin, { url: ops.url(plugin, p), method: "GET", headers: ops.headersFor(plugin, p), throw: false }, timeoutMs);
 		if (res.status >= 400) throw new Error(`${p} -> HTTP ${res.status}`);
 		return res.arrayBuffer;
 	});
 }
 
 export async function getText(plugin: CloudMergeSync, p: string, timeoutMs = 60000) : Promise<string> {
-	return plugin.withRetry(async () => {
-		const res = await plugin.req({ url: plugin.url(p), method: "GET", headers: plugin.headersFor(p), throw: false }, timeoutMs);
+	return ops.withRetry(plugin, async () => {
+		const res = await ops.req(plugin, { url: ops.url(plugin, p), method: "GET", headers: ops.headersFor(plugin, p), throw: false }, timeoutMs);
 		if (res.status >= 400) throw new Error(`${p} -> HTTP ${res.status}`);
 		return String(res.text ?? "");
 	});
@@ -102,12 +103,12 @@ export async function post(plugin: CloudMergeSync,
 		timeoutMs = 120000,
 		extraHeaders: Record<string, string> = {}
 	) : Promise<any> {
-	return plugin.withRetry(async () => {
-		const res = await plugin.req(
+	return ops.withRetry(plugin, async () => {
+		const res = await ops.req(plugin, 
 			{
-				url: plugin.url(p),
+				url: ops.url(plugin, p),
 				method: "POST",
-				headers: { ...plugin.headers(), ...extraHeaders },
+				headers: { ...ops.headers(plugin), ...extraHeaders },
 				contentType: "application/json",
 				body: JSON.stringify(payload),
 				throw: false,
@@ -129,8 +130,8 @@ export async function post(plugin: CloudMergeSync,
 
 export async function getJsonOnce(plugin: CloudMergeSync, p: string, timeoutMs: number) : Promise<any | null> {
 	try {
-		const res = await plugin.req(
-			{ url: plugin.url(p), method: "GET", headers: plugin.headersFor(p), throw: false },
+		const res = await ops.req(plugin, 
+			{ url: ops.url(plugin, p), method: "GET", headers: ops.headersFor(plugin, p), throw: false },
 			timeoutMs
 		);
 		if (res.status >= 400) return null;

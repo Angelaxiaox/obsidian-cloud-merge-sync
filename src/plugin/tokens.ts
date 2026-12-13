@@ -1,5 +1,6 @@
 import type CloudMergeSync from "../cloud-merge-sync";
 import { DeviceTokenModal } from "../ui/device-token-modal";
+import { ops } from "./ops";
 
 export async function listDevices(plugin: CloudMergeSync) : Promise<{
 		tokens: any[];
@@ -8,11 +9,11 @@ export async function listDevices(plugin: CloudMergeSync) : Promise<{
 		supportedDevices: boolean;
 		serverVersion: string;
 	}> {
-	const d = await plugin.getJson("/v1/tokens");
+	const d = await ops.getJson(plugin, "/v1/tokens");
 	let serverVersion = String(d.server_version ?? "");
 	if (!serverVersion) {
 		try {
-			const h = await plugin.getJson("/v1/health", 6000);
+			const h = await ops.getJson(plugin, "/v1/health", 6000);
 			serverVersion = String(h?.version ?? "");
 		} catch {
 			/* 老服务端没有版本字段时就算了 */
@@ -28,19 +29,19 @@ export async function listDevices(plugin: CloudMergeSync) : Promise<{
 }
 
 export async function listTokens(plugin: CloudMergeSync) : Promise<any[]> {
-	return (await plugin.listDevices()).tokens;
+	return (await ops.listDevices(plugin)).tokens;
 }
 
 export async function createToken(plugin: CloudMergeSync, name: string) : Promise<string> {
-	const d = await plugin.post("/v1/tokens", { name });
+	const d = await ops.post(plugin, "/v1/tokens", { name });
 	return d.token;
 }
 
 export async function revokeToken(plugin: CloudMergeSync, idOrName: string, name?: string) : Promise<void> {
 	const id = name !== undefined ? idOrName : "";
 	const nm = name !== undefined ? name : idOrName;
-	if (id) await plugin.post("/v1/tokens", { revoke_id: id });
-	else await plugin.post("/v1/tokens", { revoke: nm });
+	if (id) await ops.post(plugin, "/v1/tokens", { revoke_id: id });
+	else await ops.post(plugin, "/v1/tokens", { revoke: nm });
 }
 
 export function showTokens(plugin: CloudMergeSync) : void {
@@ -50,8 +51,8 @@ export function showTokens(plugin: CloudMergeSync) : void {
 export async function testConnection(plugin: CloudMergeSync) : Promise<string> {
 	if (!plugin.settings.serverUrl) return "先填服务器地址";
 	try {
-		const res = await plugin.req(
-			{ url: plugin.url("/v1/health"), method: "GET", headers: plugin.headers(), throw: false },
+		const res = await ops.req(plugin, 
+			{ url: ops.url(plugin, "/v1/health"), method: "GET", headers: ops.headers(plugin), throw: false },
 			12000
 		);
 		if (res.status === 200) {
@@ -67,9 +68,9 @@ export async function testConnection(plugin: CloudMergeSync) : Promise<string> {
 }
 
 export function refreshConnectionSettings(plugin: CloudMergeSync) : void {
-	plugin.failedPaths.clear();
-	plugin.clearRetry();
-	plugin.stopWatch();
-	plugin.startWatch();
-	if (!plugin.syncing) plugin.setStatus(plugin.settings.paused ? "云同步 · 已暂停" : "云同步 · 待命");
+	plugin.failures.failedPaths.clear();
+	ops.clearRetry(plugin);
+	ops.stopWatch(plugin);
+	ops.startWatch(plugin);
+	if (!plugin.run.syncing) ops.setStatus(plugin, plugin.settings.paused ? "云同步 · 已暂停" : "云同步 · 待命");
 }

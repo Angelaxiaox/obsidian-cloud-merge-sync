@@ -3,19 +3,20 @@ import { Notice } from "obsidian";
 import { sha256Hex, GITHUB_DL_LATEST, isNewerVersion, type UpdateMode } from "../types";
 import { UpdateReadyModal } from "../ui/update-ready-modal";
 import { CHANGELOG, type ChangelogEntry } from "../changelog";
+import { ops } from "./ops";
 
 export function runningVersion(plugin: CloudMergeSync) : string {
 	return plugin.manifest.version;
 }
 
 export function installedVersion(plugin: CloudMergeSync) : string {
-	return plugin.diskVersion && isNewerVersion(plugin.diskVersion, plugin.manifest.version)
-		? plugin.diskVersion
+	return plugin.updates.diskVersion && isNewerVersion(plugin.updates.diskVersion, plugin.manifest.version)
+		? plugin.updates.diskVersion
 		: plugin.manifest.version;
 }
 
 export function currentVersion(plugin: CloudMergeSync) : string {
-	return plugin.installedVersion();
+	return ops.installedVersion(plugin);
 }
 
 export function pluginDir(plugin: CloudMergeSync) : string {
@@ -28,13 +29,13 @@ export function pluginDir(plugin: CloudMergeSync) : string {
 
 export async function readDiskVersion(plugin: CloudMergeSync) : Promise<string> {
 	try {
-		const raw: string = await (plugin.app.vault.adapter as any).read(`${plugin.pluginDir()}/manifest.json`);
+		const raw: string = await (plugin.app.vault.adapter as any).read(`${ops.pluginDir(plugin)}/manifest.json`);
 		const v = JSON.parse(raw)?.version;
-		if (typeof v === "string" && v) plugin.diskVersion = v;
+		if (typeof v === "string" && v) plugin.updates.diskVersion = v;
 	} catch {
 		/* 读不到就沿用内存里的 */
 	}
-	return plugin.currentVersion();
+	return ops.currentVersion(plugin);
 }
 
 export function updateMode(plugin: CloudMergeSync) : UpdateMode {
@@ -47,7 +48,7 @@ export function updateMode(plugin: CloudMergeSync) : UpdateMode {
 export async function githubRelease(plugin: CloudMergeSync) : Promise<any | null> {
 	const manifestUrl = `${GITHUB_DL_LATEST}/manifest.json`;
 	try {
-		const man = await plugin.getJsonOnce(manifestUrl, 6000);
+		const man = await ops.getJsonOnce(plugin, manifestUrl, 6000);
 		const ver = String(man?.version ?? "");
 		if (!ver) return null;
 		return {
@@ -65,30 +66,30 @@ export async function githubRelease(plugin: CloudMergeSync) : Promise<any | null
 }
 
 export async function checkUpdate(plugin: CloudMergeSync, silent: boolean, manual = false) : Promise<void> {
-	if (plugin.updateBusy) {
+	if (plugin.updates.busy) {
 		// 已经在查：这一次点击并进当前这一轮，不再排第二轮。
 		// 若当前是静默自动检查，结束时仍把结果告诉用户。
-		if (manual) plugin.updateUserClicked = true;
+		if (manual) plugin.updates.userClicked = true;
 		return;
 	}
 	// 手动检查不受「自动检查更新」开关影响，否则点了按钮会毫无反应
-	if (!manual && plugin.updateMode() === "off") return;
+	if (!manual && ops.updateMode(plugin) === "off") return;
 	// 一分钟内重复触发（启动检查 + 手动点击）只算一次，避免两轮下载叠在一起
-	if (silent && Date.now() - plugin.lastCheckAt < 60000) return;
-	plugin.lastCheckAt = Date.now();
+	if (silent && Date.now() - plugin.updates.lastCheckAt < 60000) return;
+	plugin.updates.lastCheckAt = Date.now();
 	// 自动检查碰上同步就稍后再问。手动点「检查更新」当场查这一次，不排到同步结束后再查。
-	if (plugin.syncing && !manual) {
-		globalThis.setTimeout(() => void plugin.checkUpdate(silent, manual), 60000);
+	if (plugin.run.syncing && !manual) {
+		globalThis.setTimeout(() => void ops.checkUpdate(plugin, silent, manual), 60000);
 		return;
 	}
-	plugin.updateBusy = true;
-	if (manual) plugin.updateUserClicked = true;
+	plugin.updates.busy = true;
+	if (manual) plugin.updates.userClicked = true;
 	let updNotice: Notice | null = null;
 	try {
 		// 服务器和 GitHub 同时问，任何一个慢都不拖住另一个
 		const [info, gh] = await Promise.all([
-			plugin.getJsonOnce("/v1/plugin/latest", 6000),
-			plugin.githubRelease(),
+			ops.getJsonOnce(plugin, "/v1/plugin/latest", 6000),
+			ops.githubRelease(plugin),
 		]);
 		const srvVer = String(info?.version ?? "");
 		const ghVer = String(gh?.version ?? "");
@@ -111,24 +112,24 @@ export async function checkUpdate(plugin: CloudMergeSync, silent: boolean, manua
 			pack = gh;
 		}
 		if (remote) {
-			plugin.latestRemote = { version: remote, checkedAt: Date.now() };
-			plugin.remoteNotes =
+			plugin.updates.latestRemote = { version: remote, checkedAt: Date.now() };
+			plugin.updates.remoteNotes =
 				pack?.source === "server" && Array.isArray(info?.notes) ? info.notes.map((x: any) => String(x)) : [];
 		}
 		if (!remote) {
-			if (!silent || plugin.updateUserClicked) new Notice("检查更新失败：服务器和 GitHub 都连不上", 6000);
+			if (!silent || plugin.updates.userClicked) new Notice("检查更新失败：服务器和 GitHub 都连不上", 6000);
 			return;
 		}
-		const cur = await plugin.readDiskVersion();
+		const cur = await ops.readDiskVersion(plugin);
 		// 已经落盘过的版本就不再下载。热更新后内存里的 manifest 版本没变，
 		// 只比对 manifest 会造成"下完又发现有新版"的死循环。
 		const done = plugin.settings.installedVersion ?? "";
 		const baseline = isNewerVersion(done, cur) ? done : cur;
 		if (!remote || !isNewerVersion(remote, baseline)) {
-			if (!silent || plugin.updateUserClicked) new Notice(`已是最新版本 ${cur}`);
+			if (!silent || plugin.updates.userClicked) new Notice(`已是最新版本 ${cur}`);
 			return;
 		}
-		if (plugin.updateMode() === "notify" && !manual && !plugin.updateUserClicked) {
+		if (ops.updateMode(plugin) === "notify" && !manual && !plugin.updates.userClicked) {
 			new Notice(`发现新版本 ${remote}，可在设置里手动更新`, 8000);
 			return;
 		}
@@ -145,7 +146,7 @@ export async function checkUpdate(plugin: CloudMergeSync, silent: boolean, manua
 		updNotice = new Notice(`正在更新到 ${remote}…`, 0);
 		const expected = String(pack?.sha256 ?? "");
 		const expectSize = Number(pack?.size ?? 0);
-		const buf = await plugin.getBin(pack.mainUrl, 180000);
+		const buf = await ops.getBin(plugin, pack.mainUrl, 180000);
 		// 服务器已经把 sha256/size 算好了：截断的响应绝不能写进 main.js，
 		// 否则重启后插件加载失败，坏代码也没法再执行自动更新。
 		if (expectSize > 0 && buf.byteLength !== expectSize) {
@@ -159,7 +160,7 @@ export async function checkUpdate(plugin: CloudMergeSync, silent: boolean, manua
 				throw new Error(`插件包校验失败：sha256 ${got.slice(0, 12)}… != ${expected.slice(0, 12)}…`);
 			}
 		}
-		const dir = plugin.pluginDir();
+		const dir = ops.pluginDir(plugin);
 		const adapter: any = plugin.app.vault.adapter;
 		// 先写临时文件，校验通过的内容再换上去；中途失败最多留下一个 .new
 		await adapter.writeBinary(`${dir}/main.js.new`, buf);
@@ -180,7 +181,7 @@ export async function checkUpdate(plugin: CloudMergeSync, silent: boolean, manua
 		);
 		// 样式表一起更新，否则手机端排版还是旧样式
 		try {
-			const css = await plugin.getText(pack.stylesUrl);
+			const css = await ops.getText(plugin, pack.stylesUrl);
 			if (css.trim()) await adapter.write(`${dir}/styles.css`, css);
 		} catch {
 			/* 老服务端没有这个文件就算了 */
@@ -188,13 +189,13 @@ export async function checkUpdate(plugin: CloudMergeSync, silent: boolean, manua
 
 		// 先记下落盘版本：就算 Obsidian 没刷新内存里的 manifest，也不会反复下载
 		plugin.settings.installedVersion = remote;
-		plugin.diskVersion = remote;
-		await plugin.persist();
+		plugin.updates.diskVersion = remote;
+		await ops.persist(plugin);
 
 		// 只写盘，不自动重载。从插件自己的回调里 disable/enable 会把设置页顶掉，
 		// 移动端还会在插件列表里留下重复条目，并把自己再触发一遍。
 		updNotice.hide();
-		if (!silent || plugin.updateUserClicked) {
+		if (!silent || plugin.updates.userClicked) {
 			try {
 				new UpdateReadyModal(this, remote).open();
 			} catch {
@@ -204,7 +205,7 @@ export async function checkUpdate(plugin: CloudMergeSync, silent: boolean, manua
 			new Notice(`插件已更新到 ${remote}，重启 Obsidian 后生效`, 10000);
 		}
 	} catch (e: any) {
-		if (!silent || plugin.updateUserClicked) {
+		if (!silent || plugin.updates.userClicked) {
 			new Notice(`更新失败：${e?.message ?? e}；可以在 BRAT 里点 Check for updates 更新`, 12000);
 		}
 	} finally {
@@ -213,18 +214,18 @@ export async function checkUpdate(plugin: CloudMergeSync, silent: boolean, manua
 		} catch {
 			/* 提示可能已经关了 */
 		}
-		plugin.updateBusy = false;
-		plugin.updateUserClicked = false;
+		plugin.updates.busy = false;
+		plugin.updates.userClicked = false;
 	}
 }
 
 export function changelogEntries(plugin: CloudMergeSync) : ChangelogEntry[] {
 	const list = CHANGELOG.map((e) => ({ ...e, items: [...e.items] }));
-	const remoteVer = plugin.latestRemote.version;
-	if (remoteVer && plugin.remoteNotes.length) {
+	const remoteVer = plugin.updates.latestRemote.version;
+	if (remoteVer && plugin.updates.remoteNotes.length) {
 		const hit = list.find((e) => e.version === remoteVer);
-		if (hit) hit.items = [...plugin.remoteNotes];
-		else list.unshift({ version: remoteVer, date: "", items: [...plugin.remoteNotes] });
+		if (hit) hit.items = [...plugin.updates.remoteNotes];
+		else list.unshift({ version: remoteVer, date: "", items: [...plugin.updates.remoteNotes] });
 	}
 	return list;
 }

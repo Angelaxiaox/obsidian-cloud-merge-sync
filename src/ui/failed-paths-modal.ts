@@ -14,7 +14,7 @@ export class FailedPathsModal extends Modal {
 		const el = this.contentEl;
 		el.empty();
 		el.createEl("h3", { text: "同步失败的文件" });
-		const paths = Array.from(this.plugin.failedPaths).sort();
+		const paths = Array.from(this.plugin.failures.failedPaths).sort();
 		if (!paths.length) {
 			el.createEl("p", { text: "当前没有失败记录。失败的文件会在下次同步自动重试。" });
 			return;

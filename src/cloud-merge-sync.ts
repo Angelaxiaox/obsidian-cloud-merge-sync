@@ -1,91 +1,15 @@
-import { Plugin, Notice, TFile, TFolder, requestUrl } from "obsidian";
-import { CHANGELOG, ChangelogEntry } from "./changelog";
-import {
-	EMPTY_QUEUED_SYNC,
-	applyBaselineDecisionState,
-	candidateInferredDeletes,
-	collectBaselineOrphans,
-	folderDirtyAfterDelete,
-	PATH_STATUS_BATCH,
-	PATH_STATUS_ENDPOINT,
-	QUEUE_BAK_SUFFIX,
-	QUEUE_TMP_SUFFIX,
-	atomicWriteText,
-	chunkPaths,
-	chooseQueueFile,
-	isDestExistsError,
-	folderShouldSkipDelete,
-	isLightSyncTrigger,
-	isPathStatusUnsupported,
-	isSoftWatchError,
-	isSoftWatchHttpStatus,
-	mergeInferredDeletes,
-	nextFullBackoffMs,
-	parsePathStatusResponse,
-	parseQueueSnapshot,
-	pathStatusFromManifest,
-	pathStatusesReadyForPull,
-	queueSyncRequest,
-	queuedRerunArgs,
-	remoteLiveFromPathStatus,
-	shouldIgnoreNoteEvent,
-	shouldRunFull,
-	formatProgressStatus,
-	compactProgressParts,
-	renderExplorerStatusContent,
-	type CompactProgressPart,
-	computeSpeedBps,
-	pushSpeedSample,
-	shortFailReason,
-	findExplorerCountHost,
-	ensureExplorerSyncStatusEl,
-	EXPLORER_SYNC_STATUS_CLASS,
-	type BaselineDecision,
-	type QueuedSync,
-	type QueueCandidate,
-	type RemotePathInfo,
-	type SpeedSample,
-} from "./sync-logic";
+import { Plugin, Notice, TFile } from "obsidian";
+import { ChangelogEntry } from "./changelog";
+import { type CompactProgressPart } from "./sync-logic";
 import {
 	DEFAULTS,
 	type SyncSettings,
 	type UpdateMode,
-	type FileRec,
 	type ConflictRec,
-	type SyncLogEntry,
-	type SyncQueue,
 	type Persisted,
-	type PendingDelete,
-	abToB64,
-	b64ToAb,
-	sha256Hex,
-	hashForCompare,
-	parseConflictHunks,
-	BIG_THRESHOLD,
-	CHUNK_SIZE,
-	SUPERSEDED,
-	GITHUB_REPO,
-	GITHUB_DL_LATEST,
-	sleep,
 	makeDeviceId,
-	pathDepth,
-	isNewerVersion,
 } from "./types";
-import {
-BulkDeleteConfirmModal,
-	BaselineOrphanModal,
-	NoteSearchModal,
-	HistoryModal,
-	ConflictListModal,
-	ConflictCompareModal,
-	ConflictResolveModal,
-	DeletedModal,
-	FailedPathsModal,
-	LogModal,
-	DeviceTokenModal,
-	SyncSettingTab,
-	UpdateReadyModal,
-} from "./ui";
+import { NoteSearchModal, SyncSettingTab } from "./ui";
 import * as errors from "./plugin/errors";
 import * as events from "./plugin/events";
 import * as tokens from "./plugin/tokens";
@@ -93,124 +17,65 @@ import * as update from "./plugin/update";
 import * as schedule from "./plugin/schedule";
 import * as pull from "./plugin/pull";
 import * as push from "./plugin/push";
-import * as conflict from "./plugin/conflict";
-import * as deleteOps from "./plugin/delete-ops";
-import * as network from "./plugin/network";
-import * as status from "./plugin/status";
+import * as conflictMod from "./plugin/conflict";
+import * as statusMod from "./plugin/status";
 import * as persist from "./plugin/persist";
+import "./plugin/bind-ops";
+import {
+	createIndexState,
+	createQueueState,
+	createPersistState,
+	createConflictState,
+	createRunState,
+	createScheduleState,
+	createStatusState,
+	createGuardState,
+	createFailureState,
+	createUpdateState,
+	type IndexState,
+	type QueueState,
+	type PersistState,
+	type ConflictState,
+	type RunState,
+	type ScheduleState,
+	type StatusState,
+	type GuardState,
+	type FailureState,
+	type UpdateState,
+} from "./plugin/state";
 
 export default class CloudMergeSync extends Plugin {
 	settings: SyncSettings = { ...DEFAULTS };
-	files: Record<string, FileRec> = {};
-	conflicts: ConflictRec[] = [];
-	syncing = false;
-	/** 每次同步自增；老的一轮发现变了就自己退出，避免两轮同时改文件 */
-	runToken = 0;
-	/** 用户点了取消：等旧轮真正退出后再放开 syncing，避免新旧两轮同时写 */
-	cancelRequested = false;
-	/** 当前轮 / 被取消轮的 token，防止旧轮 finally 误伤新轮 */
-	currentToken = 0;
-	cancelToken = 0;
-	/** 服务器上的最新版本，设置页和更新日志用 */
-	latestRemote: { version: string; checkedAt: number } = { version: "", checkedAt: 0 };
-	/** 服务器给的新版本说明，用于本地还没有这版时显示改了什么 */
-	remoteNotes: string[] = [];
-	statusEl: any = null;
-	ribbonEl: any = null;
-	logs: SyncLogEntry[] = [];
-	folders: Record<string, true> = {};
-	/** 编辑后待推送的路径；增量同步只处理它们 */
-	dirty = new Set<string>();
-	dirtyDeleted = new Set<string>();
-	/** 新建的空目录待服务端确认；增量轮逐个创建，不做全树扫描 */
-	folderDirty = new Set<string>();
-	/** 启动/resume 对账发现的本地缺失路径：不直接删，交给删除核对与闸门（A3） */
-	pendingInferredDeletes = new Set<string>();
-	/** D3：留本地、不上传；用户再编辑则从集合拿掉并按普通 dirty 推 */
-	heldLocal = new Set<string>();
-	/** D3：确认重建基线后，首轮（及中断后的续跑）要把本地独有文件交给用户决策 */
-	baselineOrphansPending = false;
-	/** 最近一次 since=0/forceFull 清单里的 live 文件路径，供 D3 决策用 */
-	lastFullManifestLive = new Set<string>();
-	/** 需要一次全量对账；持久化，成功才清（I5） */
-	pendingFullReconcile = false;
-	lastFullReconcile = 0;
-	lastFullAttempt = 0;
-	/** 全量失败退避：避免 iOS 被 watch 立刻再打 since=0 */
-	lastFullFailAt = 0;
-	fullFailStreak = 0;
-	fullBackoffMs = 0;
-	/** watch/清单见到的服务端 rev，用来判断「只落后一小段，先增量」 */
-	lastKnownServerRev = 0;
-	schedulerVersion = 0;
-	/** 只读闸门：rollback/epoch/tombstone-gap；用户确认前不推送不删除（D2） */
-	readOnlyGate = "";
-	vaultEpoch = "";
-	pendingEpoch = "";
-	queuePersistTimer: number | null = null;
-	queueChain: Promise<void> = Promise.resolve();
-	/** 显式删除 >100 条的会话级确认：确认后带确认头续删，不重复弹窗（D6） */
-	bulkDeleteConfirmed = false;
-	lastLocalScanAt = 0;
-	renames: { from: string; to: string }[] = [];
-	editTimer: number | null = null;
-	/** 同步中又被要求同步一次：结束后自动再跑一轮 */
-	pendingSync = false;
-	/** 排队的那一轮是否是手动同步；手动排队要跑全量，不能降级成增量 */
-	pendingManual = false;
-	/** 补跑是否沿用 quiet（D9：watch 排队不得变成弹窗） */
-	pendingQuiet = true;
-	/** 补跑沿用原来的 trigger，避免 watch 被改成 edit 后误升级/弹窗 */
-	pendingTrigger = "";
-	/** 本轮拉取里因本地脏/读不到而跳过的文件数；有跳过就不前移 lastRev */
-	pullSkipped = 0;
-	/** 本轮拉取失败（非致命）的路径：这些路径先不要上传，避免拿旧 base 盲目合并 */
-	pullFailed = new Set<string>();
-	/** 补跑那一轮的 600ms 定时器，卸载时要能清掉 */
-	pendingSyncTimer: number | null = null;
-	/** 排除项改了要重扫一遍：pull since=0 + 全量 push；不碰 lastRev，避免误走“首次同步”把本地删掉的文件拉回来。持久化，杀进程不丢。 */
-	fullRescan = false;
-	/** 本会话里反复失败的文件；换服务器/令牌后清空，别一直躲着它们 */
-	failedPaths = new Set<string>();
-	/** 收到 409 need-children 的目录：同一轮只提示一次，避免刷屏 */
-	folderNeedChildrenNotified = new Set<string>();
-	/** 正在把远端内容写回本地时，忽略自己触发的事件 */
-	suppressEventsUntil = 0;
-	/** 按路径的写盘抑制：大文件写盘可能超过全局窗口，不能让它变成“用户编辑” */
-	remoteWriteUntil = new Map<string, number>();
-	/** 插件主动 trash/rmdir 的路径：只抑制这些删除事件，不能吞掉 5 秒内用户对同一路径的真删除 */
-	remoteDeleteUntil = new Map<string, number>();
-	/** 本轮因本地脏/读不到而跳过的 manifest 项；下一轮只重放这些，不再重放整段 */
-	deferred = new Map<string, any>();
-	skippedEntries: any[] = [];
-	/** 本轮问题计数：冲突/备份/拒绝删除/超限，结束时合并成一条提示 */
-	runIssues = { conflict: 0, backup: 0, deleteRefused: 0, oversize: 0, sample: [] as string[] };
-	persistTimer: number | null = null;
-	conflictNoticeAt: Record<string, number> = {};
-	conflictNoticeCount = 0;
-	watchStopped = true;
-	watchGen = 0;
-	watchTimer: number | null = null;
+	index: IndexState = createIndexState();
+	queue: QueueState = createQueueState();
+	persistState: PersistState = createPersistState();
+	conflict: ConflictState = createConflictState();
+	run: RunState = createRunState();
+	sched: ScheduleState = createScheduleState();
+	status: StatusState = createStatusState();
+	guards: GuardState = createGuardState();
+	failures: FailureState = createFailureState();
+	updates: UpdateState = createUpdateState();
 
 	async onload() {
 		let data: Partial<Persisted> = (await this.loadData()) ?? {};
 		data = await this.recoverDataJson(data);
 		this.settings = { ...DEFAULTS, ...(data.settings ?? {}) };
 		// 先把索引和待办全部装回来，再做任何 persist：
-		// persist 的 snapshot 会立刻抓 this.files/conflicts 的引用，提前落盘会把旧索引写成空对象。
-		this.files = data.files ?? {};
-		this.conflicts = data.conflicts ?? [];
-		this.logs = data.logs ?? [];
-		this.folders = data.folders ?? {};
+		// persist 的 snapshot 会立刻抓 this.index.files/conflicts 的引用，提前落盘会把旧索引写成空对象。
+		this.index.files = data.files ?? {};
+		this.conflict.records = data.conflicts ?? [];
+		this.index.logs = data.logs ?? [];
+		this.index.folders = data.folders ?? {};
 		// 待删/待改名必须跨重启保留，否则“删除后重启”会被 pull 原样拉回来。
 		// 0.11.0 起落盘是类型化的 PendingDelete[]，旧 string[] 兼容读入。
-		this.dirtyDeleted = new Set(
+		this.queue.dirtyDeleted = new Set(
 			(data.dirtyDeleted ?? [])
 				.map((x: any) => (typeof x === "string" ? x : String(x?.path ?? "")))
 				.filter(Boolean)
 		);
-		this.renames = Array.isArray(data.renames) ? data.renames : [];
-		this.deferred = new Map(
+		this.queue.renames = Array.isArray(data.renames) ? data.renames : [];
+		this.run.deferred = new Map(
 			(Array.isArray(data.pendingPull) ? data.pendingPull : []).map((e: any) => [e.path, e])
 		);
 		await this.loadQueue();
@@ -225,16 +90,16 @@ export default class CloudMergeSync extends Plugin {
 		const runVersion = this.manifest.version;
 		if (this.settings.lastRunVersion !== runVersion) {
 			this.settings.lastRunVersion = runVersion;
-			this.fullRescan = true;
+			this.sched.fullRescan = true;
 			// 持久化 pending：全量没跑完就退出时，下次启动仍要补（6.2）
-			this.pendingFullReconcile = true;
+			this.sched.pendingFullReconcile = true;
 			void this.persistQueue();
 			needPersist = true;
 		}
 		if (needPersist) void this.persist();
 		// 内存里的 manifest 可能是热更新前的旧版本，读一眼磁盘上的
 		void this.readDiskVersion();
-		this.statusEl = this.addStatusBarItem();
+		this.status.statusEl = this.addStatusBarItem();
 		this.setStatus(this.settings.paused ? "云同步 · 已暂停" : "云同步 · 待命");
 
 		this.registerRibbon();
@@ -284,7 +149,7 @@ export default class CloudMergeSync extends Plugin {
 		if (typeof window !== "undefined") {
 			this.registerDomEvent(window, "focus", () => this.resumeFromBackground());
 			this.registerDomEvent(window, "online", () => {
-				if (this.settings.autoRetry && !this.syncing)
+				if (this.settings.autoRetry && !this.run.syncing)
 					void this.sync(false, this.settings.schedulerMode !== "legacy", true, "online");
 			});
 			this.registerDomEvent(window, "beforeunload", () => {
@@ -294,8 +159,8 @@ export default class CloudMergeSync extends Plugin {
 		if (typeof document !== "undefined") {
 			this.registerDomEvent(document, "visibilitychange", () => {
 				if (document.hidden) {
-					if (this.syncing) {
-						this.backgroundPaused = true;
+					if (this.run.syncing) {
+						this.run.backgroundPaused = true;
 						this.setStatus("云同步 · 后台已暂停");
 					}
 					void this.flushQueue();
@@ -339,8 +204,8 @@ export default class CloudMergeSync extends Plugin {
 
 	registerRibbon(): void {
 		// 有未处理冲突时，点 ribbon 先处理冲突；没有冲突才是“立即同步”（增量，D9）。
-		this.ribbonEl = this.addRibbonIcon("refresh-cw", "云同步：立即同步", () => {
-			if (this.conflicts.length) this.showConflicts();
+		this.status.ribbonEl = this.addRibbonIcon("refresh-cw", "云同步：立即同步", () => {
+			if (this.conflict.records.length) this.showConflicts();
 			else void this.sync(false, true, false, "manual");
 		});
 		this.refreshConflictBadge();
@@ -428,7 +293,7 @@ export default class CloudMergeSync extends Plugin {
 			id: "cloud-merge-sync-status",
 			name: "查看同步状态",
 			callback: () => {
-				const n = Object.keys(this.files).length;
+				const n = Object.keys(this.index.files).length;
 				new Notice(
 					`rev=${this.settings.lastRev}｜跟踪 ${n} 个文件｜上次同步 ${
 						this.settings.lastSync ? new Date(this.settings.lastSync).toLocaleString() : "从未"
@@ -495,23 +360,23 @@ export default class CloudMergeSync extends Plugin {
 		this.stopTimer();
 		this.stopWatch();
 		this.clearRetry();
-		if (this.editTimer !== null) {
-			globalThis.clearTimeout(this.editTimer);
-			this.editTimer = null;
+		if (this.sched.editTimer !== null) {
+			globalThis.clearTimeout(this.sched.editTimer);
+			this.sched.editTimer = null;
 		}
-		if (this.pendingSyncTimer !== null) {
-			globalThis.clearTimeout(this.pendingSyncTimer);
-			this.pendingSyncTimer = null;
+		if (this.run.pendingTimer !== null) {
+			globalThis.clearTimeout(this.run.pendingTimer);
+			this.run.pendingTimer = null;
 		}
-		if (this.persistTimer !== null) {
-			globalThis.clearTimeout(this.persistTimer);
-			this.persistTimer = null;
+		if (this.persistState.timer !== null) {
+			globalThis.clearTimeout(this.persistState.timer);
+			this.persistState.timer = null;
 		}
-		if (this.queuePersistTimer !== null) {
-			globalThis.clearTimeout(this.queuePersistTimer);
-			this.queuePersistTimer = null;
+		if (this.queue.persistTimer !== null) {
+			globalThis.clearTimeout(this.queue.persistTimer);
+			this.queue.persistTimer = null;
 		}
-		this.progressNotice = null;
+		this.status.progressNotice = null;
 		this.detachExplorerStatus();
 		try {
 			await this.persist();
@@ -526,69 +391,6 @@ export default class CloudMergeSync extends Plugin {
 		return events.registerVaultEvents(this);
 	}
 
-	isSelfEvent(path?: string): boolean {
-		return events.isSelfEvent(this, path);
-	}
-
-	/** 远端写盘会触发 modify/create，别把它当成用户编辑；path 精确到文件，避免大文件写盘超时后自激 */
-	beginRemoteWrite(path?: string): void {
-		return events.beginRemoteWrite(this, path);
-	}
-
-	/** 只判断这次删除是不是插件自己 trash/rmdir 触发的；不能用写盘抑制窗口代替 */
-	isSelfDelete(path?: string): boolean {
-		return events.isSelfDelete(this, path);
-	}
-
-	/** 插件主动 trash/rmdir 前调用：只抑制这条路径（及其子项）的 delete 事件 */
-	beginRemoteDelete(path?: string): void {
-		return events.beginRemoteDelete(this, path);
-	}
-
-	noteChange(path: string): void {
-		return events.noteChange(this, path);
-	}
-
-	noteDeleted(path: string): void {
-		return events.noteDeleted(this, path);
-	}
-
-	noteRename(to: string, from: string): void {
-		return events.noteRename(this, to, from);
-	}
-
-	/** 目录改名：复用 /v1/rename，服务端会递归迁移子路径和历史；文件/目录前缀的记录由 pushRenames 搬 */
-	noteFolderRename(to: string, from: string): void {
-		return events.noteFolderRename(this, to, from);
-	}
-
-	scheduleEditSync(): void {
-		return events.scheduleEditSync(this);
-	}
-
-	/** 新建空目录：入队等增量轮创建，不再依赖 localFolders() 全树扫描（A5） */
-	noteFolderCreate(path: string): void {
-		return events.noteFolderCreate(this, path);
-	}
-
-	/** 永不参与上传的路径：排除项/冲突副本/本地备份/D3 留本地 */
-	isUnpushablePath(p: string): boolean {
-		return push.isUnpushablePath(this, p);
-	}
-
-	/** 哈希确认的观测口径：hash_calls / hashed_bytes（B4 验收用） */
-	async hashOf(buf: ArrayBuffer, path: string): Promise<string> {
-		return push.hashOf(this, buf, path);
-	}
-
-	/**
-	 * 元数据 sweep：纯内存 mtime+size 比对，不读文件内容、不做目录树 IO（A11）。
-	 * 命中差异才进 dirty，哈希确认留到上传前。外部工具改盘会更新 Obsidian 索引，因此能被捕获。
-	 */
-	statSweep(): number {
-		return push.statSweep(this);
-	}
-
 	/**
 	 * 启动/resume 本地对账（A3/A12）：补回关闭期间的外部改动、校验队列。
 	 * 只补记 dirty，不做删除推断；离线可执行；哈希确认带 3 秒/200 文件预算（C5）。
@@ -597,20 +399,7 @@ export default class CloudMergeSync extends Plugin {
 		return push.localReconcile(this, mode);
 	}
 
-	/** 启动对账第 3 步：处理一条待删意图。文件夹和文件分开，避免把空壳当成用户重建。 */
-	async settleDeleteIntent(p: string): Promise<void> {
-		return deleteOps.settleDeleteIntent(this, p);
-	}
-
 	/* -------------------------- 定时器 -------------------------- */
-
-	timer: number | null = null;
-
-	/** watch 连续失败 ≥3 次降级为 5 分钟轮询；成功一轮后自动恢复实时（Phase 2） */
-	watchFailures = 0;
-	watchDegraded = false;
-	/** 本会话确认服务端没有 /v1/path-status（404 后不再打，直接 since=0） */
-	pathStatusMissing = false;
 
 	restartTimer() {
 		return schedule.restartTimer(this);
@@ -632,156 +421,10 @@ export default class CloudMergeSync extends Plugin {
 		return schedule.stopWatch(this);
 	}
 
-	/** watch 失败计数；连续 3 次失败降级为 5 分钟轮询，返回 false 表示应退出循环 */
-	watchBackoff(): boolean {
-		return schedule.watchBackoff(this);
-	}
-
-	async watchLoop(gen: number): Promise<void> {
-		return schedule.watchLoop(this, gen);
-	}
-
-	/* --------------------------- 请求 --------------------------- */
-
-	url(p: string) : string {
-		return network.url(this, p);
-	}
-
-	headers() : Record<string, string> {
-		return network.headers(this);
-	}
-
-	/** 服务器用来显示“什么设备”，不追求精确 */
-	platformName() : string {
-		return network.platformName(this);
-	}
-
-	/** 绝对地址（GitHub）不带同步令牌，避免把令牌发给第三方 */
-	headersFor(p: string) : Record<string, string> {
-		return network.headersFor(this, p);
-	}
-
-	/** 最近一次有网络活动的时刻：判活用，iOS 挂起后靠它识别“假死” */
-	lastTick = Date.now();
-
-	/**
-	 * 带超时的请求。iOS 切后台会把 JS 冻住，请求既不返回也不报错，
-	 * 没有超时的话 syncing 会永远卡在 true，回前台就再也不同步了。
-	 */
-	async req(opt: any, timeoutMs: number) : Promise<any> {
-		return network.req(this, opt, timeoutMs);
-	}
-
-	/** 网络抖动重试 3 次；4xx 是逻辑错误，重试没意义，直接抛。429 例外：它是限流，等一会儿再来。 */
-	async withRetry<T>(fn: () => Promise<T>): Promise<T> {
-		return network.withRetry(this, fn);
-	}
-
-	async post(
-		p: string,
-		payload: any,
-		timeoutMs = 120000,
-		extraHeaders: Record<string, string> = {}
-	): Promise<any> {
-		return network.post(this, p, payload, timeoutMs, extraHeaders);
-	}
-
-	/** 不重试的一次性 GET；更新检查用，失败就失败，不能拖住一轮 */
-	async getJsonOnce(p: string, timeoutMs: number): Promise<any | null> {
-		return network.getJsonOnce(this, p, timeoutMs);
-	}
-
-	async getJson(p: string, timeoutMs = 30000) : Promise<any> {
-		return network.getJson(this, p, timeoutMs);
-	}
-
-	async getBin(p: string, timeoutMs = 120000) : Promise<ArrayBuffer> {
-		return network.getBin(this, p, timeoutMs);
-	}
-
-	async getText(p: string, timeoutMs = 60000) : Promise<string> {
-		return network.getText(this, p, timeoutMs);
-	}
-
 	/* --------------------------- 同步 --------------------------- */
 
-	stats = { push: 0, pull: 0, del: 0, conflict: 0, moved: 0, dirs: 0, failed: 0, skipped: 0, kept: 0, hashCalls: 0, hashedBytes: 0, sweepMs: 0, manifestEntries: 0, trigger: "", mode: "" };
-
-	/** 当前同步进度：阶段、已完成/总数、已完成字节/总字节 */
-	progress = { phase: "" as "" | "scan" | "push" | "pull", done: 0, total: 0, bytesDone: 0, bytesTotal: 0 };
-	lastPaint = 0;
-	progressNotice: any = null;
-	progressTextEl: HTMLElement | null = null;
-	/** 手机抽屉文件数旁的同步状态节点 */
-	explorerStatusEl: HTMLElement | null = null;
-	explorerStatusObserver: MutationObserver | null = null;
-	speedSamples: SpeedSample[] = [];
-	/** 0.11.7：上一次算出的有效网速；这一刻算不出新速度时继续显示它，避免底栏网速时有时无 */
-	lastSpeedBps: number | null = null;
-	lastStatusText = "";
-	/** 手机底栏的紧凑进度分段（只在进度刷新时有值）；其他状态为 null，底栏照旧显示纯文本 */
-	explorerProgressParts: CompactProgressPart[] | null = null;
-	backgroundPaused = false;
-
-	/**
-	 * 0.11.7：分块上传的「文件名 百分比」只写桌面状态栏。
-	 * 手机底栏若正在显示紧凑进度（↓/↑ ✓ ○ 网速），保留紧凑进度，不让它被文件名百分比整行替换。
-	 */
-	showChunkStatus(text: string) : void {
-		return status.showChunkStatus(this, text);
-	}
-
-	/** 新速度算得出就更新并返回；算不出（窗口内没有新字节）就返回上一次的速度 */
-	displaySpeedBps() : number | null {
-		return status.displaySpeedBps(this);
-	}
-
-	fmtBytes(n: number) : string {
-		return status.fmtBytes(this, n);
-	}
-
-	/** 「同步中 · 下载 已同步 1234 / 待同步 614 · 120KB/s」 */
-	progressText() : string {
-		return status.progressText(this);
-	}
-
-	/** 本轮同步真正经网络传输的字节（下载 blob、上传成功的内容），只用来算速度 */
-	transferBytes = 0;
-
-	noteTransferBytes(n: number) : void {
-		return status.noteTransferBytes(this, n);
-	}
-
-	/** 同步结束后的底栏短句：「已同步 10:52 · 上传 2 / 下载 5」；有失败则「部分完成，N 个失败」 */
-	syncResultStatus(s: { push: number; pull: number; del: number; conflict: number; failed: number }, issues = "") : string {
-		return status.syncResultStatus(this, s, issues);
-	}
-
-	/** 状态栏 + 手机文件数底栏一起刷新，200ms 节流 */
-	paint(force = false) : void {
-		return status.paint(this, force);
-	}
-
 	setStatus(text: string, opts?: { explorerParts?: CompactProgressPart[] | null }) : void {
-		return status.setStatus(this, text, opts);
-	}
-
-	/** 把状态写到手机抽屉「N 个文件，M 个文件夹」旁；找不到底栏不报错 */
-	paintExplorerStatus(text: string) : void {
-		return status.paintExplorerStatus(this, text);
-	}
-
-	/** 底栏颜色状态（按原来的长句判断）：失败红、进行中紫、完成灰 */
-	applyExplorerStatusClasses(el: any, short: string) : void {
-		return status.applyExplorerStatusClasses(this, el, short);
-	}
-
-	/**
-	 * 写底栏内容：进度中用紧凑分段（↓ ✓35 ○76 120KB/s，分段上色），其他状态仍是纯文本。
-	 * 颜色状态类仍按原来的长句判断，所以「同步中」去掉后进度照样是紫色。
-	 */
-	writeExplorerStatus(el: any, short: string) : void {
-		return status.writeExplorerStatus(this, el, short);
+		return statusMod.setStatus(this, text, opts);
 	}
 
 	/**
@@ -789,15 +432,11 @@ export default class CloudMergeSync extends Plugin {
 	 * 桌面没有这个节点时静默跳过；抽屉重建后靠 MutationObserver / layout-change 补回。
 	 */
 	attachExplorerStatus() : void {
-		return status.attachExplorerStatus(this);
-	}
-
-	ensureExplorerStatusObserver() : void {
-		return status.ensureExplorerStatusObserver(this);
+		return statusMod.attachExplorerStatus(this);
 	}
 
 	detachExplorerStatus() : void {
-		return status.detachExplorerStatus(this);
+		return statusMod.detachExplorerStatus(this);
 	}
 
 	/** 取消当前轮：推进 runToken，让所有循环在下一个检查点退出 */
@@ -806,7 +445,7 @@ export default class CloudMergeSync extends Plugin {
 	}
 
 	refreshConflictBadge(): void {
-		return status.refreshConflictBadge(this);
+		return statusMod.refreshConflictBadge(this);
 	}
 
 	connectionKey(): string {
@@ -822,11 +461,6 @@ export default class CloudMergeSync extends Plugin {
 		return schedule.ensureConnectionState(this);
 	}
 
-	/** 只读闸门（D2）：回滚/换库/墓碑过期时停同步，等用户确认；状态持久化，重启不丢 */
-	async setReadOnlyGate(reason: string, serverEpoch = ""): Promise<void> {
-		return schedule.setReadOnlyGate(this, reason, serverEpoch);
-	}
-
 	/** 用户确认后重建基线：采纳新 epoch、游标归零、跑一次全量（保留 files 索引，同 hash 不重下） */
 	async confirmRebuildBaseline(): Promise<void> {
 		return schedule.confirmRebuildBaseline(this);
@@ -835,18 +469,6 @@ export default class CloudMergeSync extends Plugin {
 	/** 同步中再来一轮：记下 quiet/trigger，补跑时沿用（D9） */
 	enqueueSync(manual: boolean, quiet: boolean, trigger: string): void {
 		return schedule.enqueueSync(this, manual, quiet, trigger);
-	}
-
-	queuedSyncSnapshot(): QueuedSync {
-		return schedule.queuedSyncSnapshot(this);
-	}
-
-	resetQueuedSync(): void {
-		return schedule.resetQueuedSync(this);
-	}
-
-	scheduleQueuedRerun(): void {
-		return schedule.scheduleQueuedRerun(this);
 	}
 
 	/** 设置页用：当前闸门原因 */
@@ -860,21 +482,8 @@ export default class CloudMergeSync extends Plugin {
 
 	/* ---------------------- 断线自动续传 ---------------------- */
 
-	retryTimer: number | null = null;
-	failCount = 0;
-
 	clearRetry(): void {
 		return schedule.clearRetry(this);
-	}
-
-	/** 返回重试等待毫秒数；0 表示不重试（配置错或已放弃）。D8：1s/2s/5s/10s/30s＋抖动 */
-	nextRetryDelay(msg: string): number {
-		return schedule.nextRetryDelay(this, msg);
-	}
-
-	/** 全量失败退避：同一轮 SUPERSEDE/finally 可能各走一次，2 秒内只记一回 */
-	noteFullFailure(): void {
-		return schedule.noteFullFailure(this);
 	}
 
 	/** 从后台回来时，判断上次是不是“假死”，是就强行解锁；然后先本地对账再增量（A12/C5） */
@@ -883,12 +492,6 @@ export default class CloudMergeSync extends Plugin {
 	}
 
 	/* ------------------------ 自动热更新 ------------------------ */
-
-	updateBusy = false;
-	updateUserClicked = false;
-	lastCheckAt = 0;
-	/** 磁盘上 manifest.json 的版本。热更新后就地重载时，内存里的 manifest 还是旧的，只能自己读盘 */
-	diskVersion = "";
 
 	/** 正在跑的代码版本（热更新写盘后重启前，这个版本不会变） */
 	runningVersion(): string {
@@ -920,11 +523,6 @@ export default class CloudMergeSync extends Plugin {
 		return update.updateMode(this);
 	}
 
-	/** 从 GitHub Release 取最新版本；只走 github.com 的 release 直链，不依赖 api.github.com */
-	async githubRelease(): Promise<any | null> {
-		return update.githubRelease(this);
-	}
-
 	/** 从服务器或 GitHub 拿新版本。manual=true 表示用户主动点了「检查更新」 */
 	async checkUpdate(silent: boolean, manual = false): Promise<void> {
 		return update.checkUpdate(this, silent, manual);
@@ -935,10 +533,6 @@ export default class CloudMergeSync extends Plugin {
 		return update.changelogEntries(this);
 	}
 
-	recordLog(ok: boolean, msg: string): void {
-		return errors.recordLog(this, ok, msg);
-	}
-
 	getExcludeList(): string[] {
 		return errors.getExcludeList(this);
 	}
@@ -947,374 +541,10 @@ export default class CloudMergeSync extends Plugin {
 		return errors.setExcludeList(this, list);
 	}
 
-	isExcluded(p: string): boolean {
-		return errors.isExcluded(this, p);
-	}
-
-	async mtimeOf(path: string): Promise<number> {
-		return errors.mtimeOf(this, path);
-	}
-
-	/** 索引里看不到不代表文件没了：删除前直接问文件系统 */
-	async pathExists(p: string): Promise<boolean> {
-		return errors.pathExists(this, p);
-	}
-
-	/* ---------- 上传：只送改动，服务端负责合并 ---------- */
-
-	/* ---------- 大文件分块上传 ---------- */
-
-	async uploadChunked(
-		f: TFile,
-		rec: any,
-		size: number,
-		readChunk: (start: number, end: number) => Promise<ArrayBuffer>,
-		sha256 = ""
-	): Promise<any> {
-		return push.uploadChunked(this, f, rec, size, readChunk, sha256);
-	}
-
-	/**
-	 * 桌面端直接按偏移读磁盘，避免为了分块上传先把整个大文件 readBinary 进内存。
-	 * 手机端没有 Node fs，返回 null，调用方退回原来的整份读取（受 maxFileMB 保护）。
-	 */
-	desktopReader(path: string): { read: (start: number, end: number) => Promise<ArrayBuffer>; close: () => void } | null {
-		return push.desktopReader(this, path);
-	}
-
-	/** 流式算整个文件的 sha256：桌面端有 Node crypto；算不出来就返回空串，不带字段 */
-	async hashReader(
-		reader: { read: (start: number, end: number) => Promise<ArrayBuffer> },
-		size: number
-	): Promise<string> {
-		return push.hashReader(this, reader, size);
-	}
-
-	/** 当前本地状态；读不到返回 null（按“已变化”处理，宁可下轮重推也不覆盖新编辑） */
-	async currentStat(path: string): Promise<{ mtime: number; size: number } | null> {
-		return push.currentStat(this, path);
-	}
-
-	/**
-	 * 应用上传结果。beforeMtime/beforeSize 是上传前记下的本地状态：
-	 * 上传期间用户又改了文件时不要覆写本地，也不要清 dirty，下一轮重新推送。
-	 * 返回 true 表示结果已应用到本地；false 表示本地在传输期间又变了。
-	 */
-	async applyPushResult(f: TFile, res: any, beforeMtime?: number, beforeSize?: number): Promise<boolean> {
-		return push.applyPushResult(this, f, res, beforeMtime, beforeSize);
-	}
-
-	/** 服务端返回 deleted-remotely：不复活墓碑；本地没改就删，改过就留本地副本 */
-	async handleDeletedRemotely(f: TFile, res: any): Promise<void> {
-		return deleteOps.handleDeletedRemotely(this, f, res);
-	}
-
-	/** 只有网络/超时、鉴权失败和 5xx 才值得中断整轮；4xx 和本地写盘错误都只影响单个文件 */
-	isFatal(e: any): boolean {
-		return errors.isFatal(this, e);
-	}
-
-	/** 本地磁盘/文件名/文件提供者错误：只跳过这个文件，不要中断整轮 */
-	isLocalError(e: any): boolean {
-		return errors.isLocalError(this, e);
-	}
-
-	/** Obsidian/iOS 在文件被回收、iCloud 未下载完时抛出的“不存在”类错误 */
-	isMissingFileError(e: any): boolean {
-		return errors.isMissingFileError(this, e);
-	}
-
-	noteFailure(path: string, e: any): void {
-		return errors.noteFailure(this, path, e);
-	}
-
-	/** 逐文件的问题只计数，结束时合并成一条提示，避免一轮弹十几个窗 */
-	noteIssue(kind: "conflict" | "backup" | "deleteRefused" | "oversize", path: string): void {
-		return errors.noteIssue(this, kind, path);
-	}
-
-	issueSummary(): string {
-		return errors.issueSummary(this);
-	}
-
-	bulkDeleteHeaders(): Record<string, string> {
-		return deleteOps.bulkDeleteHeaders(this);
-	}
-
-	/** 服务端批量删除保护：优先按 JSON code 识别（0.11.8+），兼容旧文案正则 */
-	isBulkDeleteBlocked(e: any): boolean {
-		return deleteOps.isBulkDeleteBlocked(this, e);
-	}
-
-	/** 尽量取服务端 JSON 里的 error 文案，取不到再退回整条消息 */
-	serverErrorText(e: any): string {
-		return errors.serverErrorText(this, e);
-	}
-
-	/**
-	 * 按路径问服务端状态：优先 POST /v1/path-status（{ vault, paths }，每批 ≤2048），
-	 * 旧服务端 404/405/501 或响应缺字段时退回 GET manifest?since=0。
-	 */
-	async queryRemotePaths(
-		paths: string[],
-		opts: { needEntry?: boolean } = {}
-	): Promise<RemotePathInfo[]> {
-		return deleteOps.queryRemotePaths(this, paths, opts);
-	}
-
-	async queryRemotePathsViaManifest(paths: string[]): Promise<RemotePathInfo[]> {
-		return deleteOps.queryRemotePathsViaManifest(this, paths);
-	}
-
-	/**
-	 * 推断删除达到阈值时，先按服务端权威状态核对，不再靠“本地没有”直接删云端：
-	 * - 服务端还活着：拉回本地（空目录建出来）；
-	 * - 服务端是墓碑：只清本地索引，不再发删除；
-	 * - 服务端没有：清掉陈旧索引。
-	 * 这样 12 个 manifest + 11 个 _resources 目录不会再凑成 23 条把整轮同步卡死。
-	 */
-	async repairInferredMissing(fileDeletes: string[], folderDeletes: string[]): Promise<Set<string>> {
-		return deleteOps.repairInferredMissing(this, fileDeletes, folderDeletes);
-	}
-
-	/**
-	 * 批量删除保护。手机端 Obsidian 刚更新/刚启动时，vault 的文件索引可能还没加载完，
-	 * 这时全量扫描会看到“0 个或明显变少的文件”，旧逻辑会把它们当成用户删除并推到云端。
-	 * 这里在发出任何 delete 之前做一次比例检查；文件和目录合并计算，分母是跟踪文件数 + 目录数。
-	 * 确认要批量删除的人可以临时打开设置里的开关。
-	 */
-	assertDeleteSafety(
-		localFiles: number,
-		localEntries: number,
-		fileDeletes: string[],
-		folderDeletes: string[] = []
-	): void {
-		return deleteOps.assertDeleteSafety(this, localFiles, localEntries, fileDeletes, folderDeletes);
-	}
-
-	/** 本地目录树：目录集合 + getAllLoadedFiles 数量，供建目录和删除闸门共用 */
-	localFolders(): { dirs: Set<string>; loaded: number } {
-		return deleteOps.localFolders(this);
-	}
-
-	/** 同步空目录：服务端只存文件时，新建仓库后空文件夹会消失 */
-	async pushFolders(incremental: boolean, dirs: Set<string>): Promise<void> {
-		return push.pushFolders(this, incremental, dirs);
-	}
-
-	/**
-	 * 删除本地已不存在的目录：必须放在文件删除之后，且先子后父。
-	 * 目录下还有跟踪文件（删除失败、被改动、冲突）时保留目录，下一轮再试；
-	 * 服务端返回 409 need-children 说明里面还有存活子项，同样保留、不要循环重试。
-	 */
-	async pushFolderDeletes(folderDeletes: string[]): Promise<void> {
-		return push.pushFolderDeletes(this, folderDeletes);
-	}
-
-	/** 先把改名前后的对应关系告诉服务端，历史才不会在新路径上从零开始 */
-	async pushRenames(): Promise<void> {
-		return push.pushRenames(this);
-	}
-
-	/** 全量轮里识别外部改名：旧路径已消失、新路径内容哈希相同，就走服务端 rename 迁移历史。 */
-	async detectExternalMoves(
-		all: TFile[],
-		deletes: string[]
-	): Promise<{ deletes: Set<string>; news: Set<string> }> {
-		return push.detectExternalMoves(this, all, deletes);
-	}
-
-	/** 只用于改名识别：桌面端流式算，手机端小文件退回内存。 */
-	async hashForMove(path: string, size: number): Promise<string> {
-		return push.hashForMove(this, path, size);
-	}
-
-	/** 上传循环：全量轮与增量轮共用；成功后按 applyPushResult 决定是否清 dirty */
-	async uploadFiles(todo: TFile[], maxBytes: number): Promise<void> {
-		return push.uploadFiles(this, todo, maxBytes);
-	}
-
-	/** 增量轮创建新目录：只处理 folderDirty 队列，不做全树扫描（A5） */
-	async pushFolderCreates(): Promise<void> {
-		return push.pushFolderCreates(this);
-	}
-
-	/**
-	 * 显式删除（D6）：只发 dirtyDeleted 里的文件意图，不做推断删除。
-	 * ≤100 条沿用“等一个 10.5 秒窗口续删”；>100 条弹一次确认，确认后带确认头续删到清空。
-	 * 无跟踪记录的路径用空 base 问服务端：没有条目→kept 清意图；有条目→conflict 拉回，绝不盲删。
-	 * 返回 false 表示本轮删除被中止（调用方不再继续目录删除）。
-	 */
-	async pushExplicitDeletes(): Promise<boolean> {
-		return push.pushExplicitDeletes(this);
-	}
-
-	/**
-	 * D3：重建基线后，本地有而完整远端清单没有的文件进待决策列表，禁止静默上传。
-	 * 中断后续跑也会再问一次（baselineOrphansPending 落在 sync-queue.json）。
-	 */
-	async ensureBaselineOrphanDecisions(): Promise<void> {
-		return push.ensureBaselineOrphanDecisions(this);
-	}
-
-	async applyBaselineDecisions(
-		paths: string[],
-		decisions: Record<string, BaselineDecision>
-	): Promise<void> {
-		return push.applyBaselineDecisions(this, paths, decisions);
-	}
-
-	/**
-	 * 消费 pendingInferredDeletes：先按服务端清单核对，再过删除闸门，最后才发 delete。
-	 * 增量轮用这条轻量路径；全量轮把集合并进推断删除走同一套闸门。
-	 */
-	async processInferredFileDeletes(
-		paths: string[],
-		localFiles: number,
-		localEntries: number
-	): Promise<void> {
-		return deleteOps.processInferredFileDeletes(this, paths, localFiles, localEntries);
-	}
-
-	/**
-	 * 增量推送（A6）：只处理 dirty/dirtyDeleted/renames/folderDirty 队列。
-	 * 不调用 getFiles()/getAllLoadedFiles()/localFolders()，不做推断删除，
-	 * 不调用 detectExternalMoves()/repairInferredMissing()。
-	 */
-	async pushDirty(): Promise<void> {
-		return push.pushDirty(this);
-	}
-
-	async pushChanges(incremental: boolean): Promise<void> {
-		return push.pushChanges(this, incremental);
-	}
-
-	/* ---------- 下载：服务端为准 ---------- */
-
-	async pullChanges(forceFull = false): Promise<boolean> {
-		return pull.pullChanges(this, forceFull);
-	}
-
-	/** 小批量并发拉取；大文件列表传 1，保持串行 */
-	async pullBatch(list: any[], concurrency: number): Promise<void> {
-		return pull.pullBatch(this, list, concurrency);
-	}
-
-	/** 服务端已删、本地还没清掉的目录；持久化在 sync-queue.json，重启后继续清 */
-	remoteDeletedDirs = new Set<string>();
-
-	async listDirCounts(p: string): Promise<{ files: number; folders: number }> {
-		return pull.listDirCounts(this, p);
-	}
-
-	/**
-	 * 清理服务端已删的本地目录。必须子项先于父项：
-	 * - 目录里还有任何文件/子目录（含隐藏文件）：保留记录，下一轮再试，绝不丢记录；
-	 * - 真空目录才 rmdir；失败也保留记录。
-	 * 记录持久化在 sync-queue.json，重启不会像旧版那样只靠内存。
-	 */
-	async cleanupDeletedDirs(): Promise<void> {
-		return pull.cleanupDeletedDirs(this);
-	}
-
-	/** 是否是服务端生成的冲突副本；这类文件只做本地保留，绝不当作新笔记上传 */
-	isConflictCopyPath(path: string): boolean {
-		return conflict.isConflictCopyPath(this, path);
-	}
-
-	/** 从 `note (conflict iphone 20261206-221256).md` 反推主文件路径；不是冲突副本返回空串 */
-	conflictMainPath(copyPath: string): string {
-		return conflict.conflictMainPath(this, copyPath);
-	}
-
-	/** `note (local ipad 20261209-090000).md`：trash 失败时保留的本地备份，只留本地，不上传 */
-	isLocalBackupPath(path: string): boolean {
-		return conflict.isLocalBackupPath(this, path);
-	}
-
-	/** 同一个主文件已经有一份内容相同的 (local …) 备份时直接复用，避免每次 trash 失败都再生成一份 */
-	async findExistingLocalBackup(path: string, af: any): Promise<string> {
-		return conflict.findExistingLocalBackup(this, path, af);
-	}
-
-	/** 拉到冲突副本时补一条冲突记录，保证另一台设备也能在「未处理的冲突」里看到 */
-	notePulledConflict(copyPath: string, copyHash: string): void {
-		return conflict.notePulledConflict(this, copyPath, copyHash);
-	}
-
-	/** 主文件后到/后更新时，把冲突记录里的服务端版本补齐，避免对比弹窗取不到 ours */
-	refreshConflictOursHash(path: string, hash: string): void {
-		return conflict.refreshConflictOursHash(this, path, hash);
-	}
-
-	/** 同目录备份名：名称 (local 设备 yyyyMMdd-HHmmss).扩展名 */
-	backupPathFor(path: string): string {
-		return conflict.backupPathFor(this, path);
-	}
-
-	/** 首拉遇到同名本地文件：复制成同目录副本；没有 vault.copy 就 readBinary + createBinary */
-	async backupLocalFile(path: string, af: any): Promise<string> {
-		return conflict.backupLocalFile(this, path, af);
-	}
-
-	/** 本地内容是否和服务端一致：文本走归一化哈希；读不到时退回 mtime，宁可少覆盖 */
-	async localMatchesRecord(af: any, path: string, rec: FileRec): Promise<boolean> {
-		return pull.localMatchesRecord(this, af, path, rec);
-	}
-
-	/** 本地内容是否和服务端下发的这一版一致：文本走归一化哈希；任何一步读不到都算“不一致”（会备份） */
-	async localMatchesRemote(af: any, path: string, buf: ArrayBuffer): Promise<boolean> {
-		return pull.localMatchesRemote(this, af, path, buf);
-	}
-
-	hasPendingDeleteAncestor(p: string): boolean {
-		return deleteOps.hasPendingDeleteAncestor(this, p);
-	}
-
-	skipEntry(e: any): "skipped" {
-		return pull.skipEntry(this, e);
-	}
-
-	/** 把本地文件复制成同目录副本，再把主路径删掉；失败返回空串，调用方必须 skip，不能继续删 */
-	async preserveLocalCopy(path: string, af: any): Promise<string> {
-		return deleteOps.preserveLocalCopy(this, path, af);
-	}
-
-	async pullOne(e: any): Promise<"applied" | "noop" | "skipped"> {
-		return pull.pullOne(this, e);
-	}
-
-	async ensureFolderPath(path: string): Promise<void> {
-		return pull.ensureFolderPath(this, path);
-	}
-
-	async ensureFolder(path: string): Promise<void> {
-		return pull.ensureFolder(this, path);
-	}
-
-	async writeBinary(path: string, buf: ArrayBuffer): Promise<void> {
-		return pull.writeBinary(this, path, buf);
-	}
-
-	persistChain: Promise<void> = Promise.resolve();
-
-	/** 队列变化 500ms 后落盘；只用于待删/待改名这类“丢了会出错”的状态 */
-	schedulePersist() : void {
-		return persist.schedulePersist(this);
-	}
-
 	/* ---------------------- 调度队列持久化（D4） ---------------------- */
 
 	queuePath() : string {
 		return persist.queuePath(this);
-	}
-
-	/** 读一份队列候选：不存在/损坏 → ok=false；mtime 来自 adapter.stat */
-	async readQueueCandidate(
-		adapter: any,
-		path: string
-	): Promise<QueueCandidate & { data: Partial<SyncQueue> | null }> {
-		return persist.readQueueCandidate(this, adapter, path);
 	}
 
 	/** 读 sync-queue.json；缺失/损坏时用空队列重建，并强制一次全量补回旧版未落盘的 dirty */
@@ -1327,24 +557,12 @@ export default class CloudMergeSync extends Plugin {
 		return persist.persistQueue(this);
 	}
 
-	scheduleQueuePersist() : void {
-		return persist.scheduleQueuePersist(this);
-	}
-
 	async flushQueue(): Promise<void> {
 		return persist.flushQueue(this);
 	}
 
 	dataPath() : string {
 		return persist.dataPath(this);
-	}
-
-	/** 读一份 data.json 候选：不存在/损坏 → ok=false */
-	async readDataCandidate(
-		adapter: any,
-		path: string
-	): Promise<QueueCandidate & { data: Partial<Persisted> | null }> {
-		return persist.readDataCandidate(this, adapter, path);
 	}
 
 	/**
@@ -1362,23 +580,23 @@ export default class CloudMergeSync extends Plugin {
 	/* ------------------------ 版本历史 ------------------------ */
 
 	async showHistory(file: TFile): Promise<void> {
-		return conflict.showHistory(this, file);
+		return conflictMod.showHistory(this, file);
 	}
 
 	async loadDiff(fromHash: string, toHash: string): Promise<string> {
-		return conflict.loadDiff(this, fromHash, toHash);
+		return conflictMod.loadDiff(this, fromHash, toHash);
 	}
 
 	async restoreVersion(path: string, hash: string, conflictPath = ""): Promise<void> {
-		return conflict.restoreVersion(this, path, hash, conflictPath);
+		return conflictMod.restoreVersion(this, path, hash, conflictPath);
 	}
 
 	async restoreFolder(path: string): Promise<void> {
-		return conflict.restoreFolder(this, path);
+		return conflictMod.restoreFolder(this, path);
 	}
 
 	showConflicts(): void {
-		return conflict.showConflicts(this);
+		return conflictMod.showConflicts(this);
 	}
 
 	/**
@@ -1386,7 +604,7 @@ export default class CloudMergeSync extends Plugin {
 	 * base 不对时服务端会回 conflict + 当前 hash，用新 hash 重试一次，避免先拉整份清单。
 	 */
 	async deleteConflictCopy(rec: ConflictRec, removeRecord = true): Promise<boolean> {
-		return conflict.deleteConflictCopy(this, rec, removeRecord);
+		return conflictMod.deleteConflictCopy(this, rec, removeRecord);
 	}
 
 	/**
@@ -1395,7 +613,7 @@ export default class CloudMergeSync extends Plugin {
 	 * 内容不同的副本保留记录，交给用户逐条决定。
 	 */
 	async clearConflictRecords(): Promise<{ removed: number; kept: number }> {
-		return conflict.clearConflictRecords(this);
+		return conflictMod.clearConflictRecords(this);
 	}
 
 	/** 把磁盘上遗留的冲突副本移进回收站，保留可恢复性，不让正文旁边越堆越多 */
@@ -1404,7 +622,7 @@ export default class CloudMergeSync extends Plugin {
 	 * 旧实现见到 (conflict …) 就删，内容不同的副本也会被丢；这里必须先比哈希。
 	 */
 	async archiveConflictCopies(): Promise<{ removed: number; kept: number }> {
-		return conflict.archiveConflictCopies(this);
+		return conflictMod.archiveConflictCopies(this);
 	}
 
 	async fetchBlob(hash: string): Promise<ArrayBuffer> {
@@ -1428,12 +646,12 @@ export default class CloudMergeSync extends Plugin {
 	}
 
 	async openConflictResolver(file: TFile, conflictPath = ""): Promise<void> {
-		return conflict.openConflictResolver(this, file, conflictPath);
+		return conflictMod.openConflictResolver(this, file, conflictPath);
 	}
 
 	/** 打开冲突文件时提醒一次：带标记的旧稿，或“主文件干净 + 本地稿在副本里”的新冲突 */
 	async checkOpenFileConflict(file: TFile): Promise<void> {
-		return conflict.checkOpenFileConflict(this, file);
+		return conflictMod.checkOpenFileConflict(this, file);
 	}
 
 	/* ------------------------ 设备令牌 ------------------------ */

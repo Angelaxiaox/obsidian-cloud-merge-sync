@@ -9,21 +9,22 @@ import {
 	ensureExplorerSyncStatusEl,
 	type CompactProgressPart,
 } from "../sync-logic";
+import { ops } from "./ops";
 
 export function showChunkStatus(plugin: CloudMergeSync, text: string) : void {
-	if (plugin.progress.phase && plugin.progress.phase !== "scan") {
+	if (plugin.run.progress.phase && plugin.run.progress.phase !== "scan") {
 		// 先按当前传输字节重算紧凑进度（含网速），再把桌面状态栏换成文件名百分比
-		plugin.paint(true);
-		plugin.statusEl?.setText?.(text);
+		ops.paint(plugin, true);
+		plugin.status.statusEl?.setText?.(text);
 		return;
 	}
-	plugin.setStatus(text);
+	ops.setStatus(plugin, text);
 }
 
 export function displaySpeedBps(plugin: CloudMergeSync) : number | null {
-	const sp = computeSpeedBps(plugin.speedSamples);
-	if (sp != null && Number.isFinite(sp) && sp > 0) plugin.lastSpeedBps = sp;
-	return plugin.lastSpeedBps;
+	const sp = computeSpeedBps(plugin.status.speedSamples);
+	if (sp != null && Number.isFinite(sp) && sp > 0) plugin.status.lastSpeedBps = sp;
+	return plugin.status.lastSpeedBps;
 }
 
 export function fmtBytes(plugin: CloudMergeSync, n: number) : string {
@@ -33,9 +34,9 @@ export function fmtBytes(plugin: CloudMergeSync, n: number) : string {
 }
 
 export function progressText(plugin: CloudMergeSync) : string {
-	const p = plugin.progress;
+	const p = plugin.run.progress;
 	if (!p.phase) return "";
-	const speedBps = p.phase === "scan" ? null : plugin.displaySpeedBps();
+	const speedBps = p.phase === "scan" ? null : ops.displaySpeedBps(plugin);
 	return formatProgressStatus({
 		phase: p.phase,
 		done: p.done,
@@ -45,9 +46,9 @@ export function progressText(plugin: CloudMergeSync) : string {
 }
 
 export function noteTransferBytes(plugin: CloudMergeSync, n: number) : void {
-	if (!plugin.syncing) return;
+	if (!plugin.run.syncing) return;
 	if (!Number.isFinite(n) || n <= 0) return;
-	plugin.transferBytes += n;
+	plugin.run.transferBytes += n;
 }
 
 export function syncResultStatus(plugin: CloudMergeSync, s: { push: number; pull: number; del: number; conflict: number; failed: number }, issues = "") : string {
@@ -64,39 +65,39 @@ export function syncResultStatus(plugin: CloudMergeSync, s: { push: number; pull
 }
 
 export function paint(plugin: CloudMergeSync, force = false) : void {
-	if (!plugin.progress.phase) return;
+	if (!plugin.run.progress.phase) return;
 	const now = Date.now();
-	if (!force && now - plugin.lastPaint < 200) return;
-	plugin.lastPaint = now;
-	if (plugin.progress.phase !== "scan") {
-		plugin.speedSamples = pushSpeedSample(plugin.speedSamples, plugin.transferBytes, now);
+	if (!force && now - plugin.status.lastPaint < 200) return;
+	plugin.status.lastPaint = now;
+	if (plugin.run.progress.phase !== "scan") {
+		plugin.status.speedSamples = pushSpeedSample(plugin.status.speedSamples, plugin.run.transferBytes, now);
 	}
-	const text = plugin.progressText();
-	const p = plugin.progress;
+	const text = ops.progressText(plugin);
+	const p = plugin.run.progress;
 	const parts = compactProgressParts({
 		phase: p.phase,
 		done: p.done,
 		total: p.total,
-		speedBps: p.phase === "scan" ? null : plugin.displaySpeedBps(),
+		speedBps: p.phase === "scan" ? null : ops.displaySpeedBps(plugin),
 	});
-	plugin.setStatus("云同步 · " + text, { explorerParts: parts.length ? parts : null });
+	ops.setStatus(plugin, "云同步 · " + text, { explorerParts: parts.length ? parts : null });
 }
 
 export function setStatus(plugin: CloudMergeSync, text: string, opts?: { explorerParts?: CompactProgressPart[] | null }) : void {
-	plugin.lastStatusText = text;
-	plugin.explorerProgressParts = opts?.explorerParts ?? null;
+	plugin.status.lastStatusText = text;
+	plugin.status.explorerProgressParts = opts?.explorerParts ?? null;
 	try {
-		plugin.statusEl?.setText(text);
+		plugin.status.statusEl?.setText(text);
 	} catch {
 		/* 状态栏不可用就算了 */
 	}
-	plugin.paintExplorerStatus(text);
+	ops.paintExplorerStatus(plugin, text);
 	// 手机端没有状态栏，丝带图标的提示和呼吸灯就是桌面外的进度信号
 	try {
-		plugin.ribbonEl?.setAttribute?.("aria-label", text);
-		plugin.ribbonEl?.setAttribute?.("title", text);
-		if (text.includes("同步中") || text.includes("后台已暂停")) plugin.ribbonEl?.addClass?.("cms-ribbon-busy");
-		else plugin.ribbonEl?.removeClass?.("cms-ribbon-busy");
+		plugin.status.ribbonEl?.setAttribute?.("aria-label", text);
+		plugin.status.ribbonEl?.setAttribute?.("title", text);
+		if (text.includes("同步中") || text.includes("后台已暂停")) plugin.status.ribbonEl?.addClass?.("cms-ribbon-busy");
+		else plugin.status.ribbonEl?.removeClass?.("cms-ribbon-busy");
 	} catch {
 		/* 忽略 */
 	}
@@ -104,13 +105,13 @@ export function setStatus(plugin: CloudMergeSync, text: string, opts?: { explore
 
 export function paintExplorerStatus(plugin: CloudMergeSync, text: string) : void {
 	try {
-		plugin.attachExplorerStatus();
-		const el: any = plugin.explorerStatusEl;
+		ops.attachExplorerStatus(plugin);
+		const el: any = plugin.status.explorerStatusEl;
 		if (!el) return;
 		// 底栏只显示「云同步 ·」后面的短句，更省地方
 		const short = text.replace(/^云同步 · /, "");
-		plugin.writeExplorerStatus(el, short);
-		plugin.applyExplorerStatusClasses(el, short);
+		ops.writeExplorerStatus(plugin, el, short);
+		ops.applyExplorerStatusClasses(plugin, el, short);
 	} catch {
 		/* 抽屉未打开或 DOM 不可用 */
 	}
@@ -130,7 +131,7 @@ export function applyExplorerStatusClasses(plugin: CloudMergeSync, el: any, shor
 export function writeExplorerStatus(plugin: CloudMergeSync, el: any, short: string) : void {
 	renderExplorerStatusContent(el, {
 		text: short,
-		parts: plugin.explorerProgressParts,
+		parts: plugin.status.explorerProgressParts,
 		ariaLabel: short,
 	});
 }
@@ -140,70 +141,70 @@ export function attachExplorerStatus(plugin: CloudMergeSync) : void {
 	try {
 		const host = findExplorerCountHost(document);
 		if (!host) {
-			plugin.explorerStatusEl = null;
+			plugin.status.explorerStatusEl = null;
 			return;
 		}
 		const el = ensureExplorerSyncStatusEl(host);
-		plugin.explorerStatusEl = el;
-		if (el && plugin.lastStatusText) {
-			const short = plugin.lastStatusText.replace(/^云同步 · /, "");
-			plugin.writeExplorerStatus(el, short);
-			plugin.applyExplorerStatusClasses(el, short);
+		plugin.status.explorerStatusEl = el;
+		if (el && plugin.status.lastStatusText) {
+			const short = plugin.status.lastStatusText.replace(/^云同步 · /, "");
+			ops.writeExplorerStatus(plugin, el, short);
+			ops.applyExplorerStatusClasses(plugin, el, short);
 		}
-		plugin.ensureExplorerStatusObserver();
+		ops.ensureExplorerStatusObserver(plugin);
 	} catch {
-		plugin.explorerStatusEl = null;
+		plugin.status.explorerStatusEl = null;
 	}
 }
 
 export function ensureExplorerStatusObserver(plugin: CloudMergeSync) : void {
 	if (typeof MutationObserver === "undefined" || typeof document === "undefined") return;
-	if (plugin.explorerStatusObserver) return;
+	if (plugin.status.explorerStatusObserver) return;
 	try {
 		const obs = new MutationObserver(() => {
 			// 抽屉重绘会丢掉我们的节点；下一帧补回，避免在 observer 回调里同步改 DOM 死循环
 			const host = findExplorerCountHost(document);
 			const missing =
 				!host ||
-				!plugin.explorerStatusEl ||
-				!(host as any).contains?.(plugin.explorerStatusEl);
+				!plugin.status.explorerStatusEl ||
+				!(host as any).contains?.(plugin.status.explorerStatusEl);
 			if (!missing) return;
 			globalThis.setTimeout(() => {
-				plugin.attachExplorerStatus();
-				if (plugin.lastStatusText) plugin.paintExplorerStatus(plugin.lastStatusText);
+				ops.attachExplorerStatus(plugin);
+				if (plugin.status.lastStatusText) ops.paintExplorerStatus(plugin, plugin.status.lastStatusText);
 			}, 0);
 		});
 		obs.observe(document.body, { childList: true, subtree: true });
-		plugin.explorerStatusObserver = obs;
+		plugin.status.explorerStatusObserver = obs;
 	} catch {
-		plugin.explorerStatusObserver = null;
+		plugin.status.explorerStatusObserver = null;
 	}
 }
 
 export function detachExplorerStatus(plugin: CloudMergeSync) : void {
 	try {
-		plugin.explorerStatusObserver?.disconnect?.();
+		plugin.status.explorerStatusObserver?.disconnect?.();
 	} catch {
 		/* ignore */
 	}
-	plugin.explorerStatusObserver = null;
+	plugin.status.explorerStatusObserver = null;
 	try {
-		plugin.explorerStatusEl?.remove?.();
+		plugin.status.explorerStatusEl?.remove?.();
 	} catch {
 		/* ignore */
 	}
-	plugin.explorerStatusEl = null;
+	plugin.status.explorerStatusEl = null;
 }
 
 export function refreshConflictBadge(plugin: CloudMergeSync) : void {
 	try {
-		const n = plugin.conflicts.length;
+		const n = plugin.conflict.records.length;
 		if (n > 0) {
-			plugin.ribbonEl?.addClass?.("cms-ribbon-conflict");
-			plugin.ribbonEl?.setAttribute?.("aria-label", `云同步 · ${n} 个未处理冲突`);
+			plugin.status.ribbonEl?.addClass?.("cms-ribbon-conflict");
+			plugin.status.ribbonEl?.setAttribute?.("aria-label", `云同步 · ${n} 个未处理冲突`);
 		} else {
-			plugin.ribbonEl?.removeClass?.("cms-ribbon-conflict");
-			plugin.ribbonEl?.setAttribute?.("aria-label", "云同步：立即同步");
+			plugin.status.ribbonEl?.removeClass?.("cms-ribbon-conflict");
+			plugin.status.ribbonEl?.setAttribute?.("aria-label", "云同步：立即同步");
 		}
 	} catch {
 		/* ribbon 不可用就算了 */

@@ -412,7 +412,7 @@ export class SyncSettingTab extends PluginSettingTab {
 	/** 设置页里的版本文案；检查更新后只刷新这一行，不重建整页 */
 	private versionDescription(run: string): string {
 		const inst = this.plugin.installedVersion();
-		const rem = this.plugin.latestRemote;
+		const rem = this.plugin.updates.latestRemote;
 		return (
 			(inst !== run ? `已安装 v${inst}，重启 Obsidian 后生效；` : "") +
 			(rem.version

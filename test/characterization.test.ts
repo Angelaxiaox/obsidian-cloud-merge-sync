@@ -2,6 +2,11 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import CloudMergeSync from "../src/main";
 import { TFile } from "obsidian";
+import * as conflict from "../src/plugin/conflict";
+import * as deleteOps from "../src/plugin/delete-ops";
+import * as errors from "../src/plugin/errors";
+import * as events from "../src/plugin/events";
+import * as push from "../src/plugin/push";
 
 function mockApp(files: { path: string; stat?: { size?: number; mtime?: number } }[] = []) {
 	const byPath = new Map(files.map((f) => [f.path, f]));
@@ -43,15 +48,15 @@ describe("characterization: assertDeleteSafety", () => {
 	it("allows when allowBulkDelete is on even with many deletes", () => {
 		const p = plugin();
 		p.settings.allowBulkDelete = true;
-		(p as any).files = Object.fromEntries(Array.from({ length: 100 }, (_, i) => ["f" + i + ".md", { hash: "h", mtime: 1, size: 1 }]));
-		(p as any).assertDeleteSafety(0, 0, Array.from({ length: 50 }, (_, i) => "f" + i + ".md"));
+		(p as any).index.files = Object.fromEntries(Array.from({ length: 100 }, (_, i) => ["f" + i + ".md", { hash: "h", mtime: 1, size: 1 }]));
+		deleteOps.assertDeleteSafety(p, 0, 0, Array.from({ length: 50 }, (_, i) => "f" + i + ".md"));
 	});
 
 	it("blocks when inferred deletes exceed hard cap 20", () => {
 		const p = plugin();
-		(p as any).files = Object.fromEntries(Array.from({ length: 40 }, (_, i) => ["f" + i + ".md", { hash: "h", mtime: 1, size: 1 }]));
+		(p as any).index.files = Object.fromEntries(Array.from({ length: 40 }, (_, i) => ["f" + i + ".md", { hash: "h", mtime: 1, size: 1 }]));
 		assert.throws(
-			() => (p as any).assertDeleteSafety(40, 40, Array.from({ length: 21 }, (_, i) => "f" + i + ".md")),
+			() => deleteOps.assertDeleteSafety(p, 40, 40, Array.from({ length: 21 }, (_, i) => "f" + i + ".md")),
 			/超过单轮上限 20/
 		);
 	});
@@ -59,73 +64,73 @@ describe("characterization: assertDeleteSafety", () => {
 	it("blocks when lastRev>0 tracked>0 but localEntries=0", () => {
 		const p = plugin();
 		p.settings.lastRev = 10;
-		(p as any).files = { "a.md": { hash: "h", mtime: 1, size: 1 } };
-		assert.throws(() => (p as any).assertDeleteSafety(0, 0, []), /本地扫描到 0 个文件\/目录/);
+		(p as any).index.files = { "a.md": { hash: "h", mtime: 1, size: 1 } };
+		assert.throws(() => deleteOps.assertDeleteSafety(p, 0, 0, []), /本地扫描到 0 个文件\/目录/);
 	});
 
 	it("blocks tracked>=100 and deletes >5%", () => {
 		const p = plugin();
-		(p as any).files = Object.fromEntries(Array.from({ length: 100 }, (_, i) => ["f" + i + ".md", { hash: "h", mtime: 1, size: 1 }]));
+		(p as any).index.files = Object.fromEntries(Array.from({ length: 100 }, (_, i) => ["f" + i + ".md", { hash: "h", mtime: 1, size: 1 }]));
 		assert.throws(
-			() => (p as any).assertDeleteSafety(100, 100, Array.from({ length: 6 }, (_, i) => "f" + i + ".md")),
+			() => deleteOps.assertDeleteSafety(p, 100, 100, Array.from({ length: 6 }, (_, i) => "f" + i + ".md")),
 			/超过 5%/
 		);
 	});
 
 	it("allows small deletes under thresholds", () => {
 		const p = plugin();
-		(p as any).files = Object.fromEntries(Array.from({ length: 40 }, (_, i) => ["f" + i + ".md", { hash: "h", mtime: 1, size: 1 }]));
-		(p as any).assertDeleteSafety(40, 40, ["f0.md", "f1.md"]);
+		(p as any).index.files = Object.fromEntries(Array.from({ length: 40 }, (_, i) => ["f" + i + ".md", { hash: "h", mtime: 1, size: 1 }]));
+		deleteOps.assertDeleteSafety(p, 40, 40, ["f0.md", "f1.md"]);
 	});
 });
 
 describe("characterization: conflict / backup path helpers", () => {
 	it("conflictMainPath parses device stamp copies", () => {
 		const p = plugin();
-		assert.equal((p as any).conflictMainPath("Note (conflict phone 20261209-120000).md"), "Note.md");
-		assert.equal((p as any).conflictMainPath("dir/Note (conflict iphone 20261206-221256).md"), "dir/Note.md");
-		assert.equal((p as any).conflictMainPath("dir/Note (conflict ipad 20261206-221256-2).txt"), "dir/Note.txt");
-		assert.equal((p as any).conflictMainPath("plain.md"), "");
+		assert.equal(conflict.conflictMainPath(p, "Note (conflict phone 20261209-120000).md"), "Note.md");
+		assert.equal(conflict.conflictMainPath(p, "dir/Note (conflict iphone 20261206-221256).md"), "dir/Note.md");
+		assert.equal(conflict.conflictMainPath(p, "dir/Note (conflict ipad 20261206-221256-2).txt"), "dir/Note.txt");
+		assert.equal(conflict.conflictMainPath(p, "plain.md"), "");
 	});
 
 	it("isConflictCopyPath and isLocalBackupPath", () => {
 		const p = plugin();
-		assert.equal((p as any).isConflictCopyPath("a (conflict x 20260101-010101).md"), true);
-		assert.equal((p as any).isLocalBackupPath("a (local ipad 20261209-090000).md"), true);
-		assert.equal((p as any).isLocalBackupPath("a.md"), false);
+		assert.equal(conflict.isConflictCopyPath(p, "a (conflict x 20260101-010101).md"), true);
+		assert.equal(conflict.isLocalBackupPath(p, "a (local ipad 20261209-090000).md"), true);
+		assert.equal(conflict.isLocalBackupPath(p, "a.md"), false);
 	});
 
 	it("notePulledConflict records and upgrades legacy", () => {
 		const p = plugin();
-		(p as any).files["Note.md"] = { hash: "main", mtime: 1, size: 1 };
-		(p as any).notePulledConflict("Note (conflict phone 20261209-120000).md", "theirs");
-		assert.equal((p as any).conflicts.length, 1);
-		assert.equal((p as any).conflicts[0].path, "Note.md");
-		assert.equal((p as any).conflicts[0].conflictPath, "Note (conflict phone 20261209-120000).md");
-		assert.equal((p as any).conflicts[0].oursHash, "main");
-		assert.equal((p as any).conflicts[0].theirsHash, "theirs");
+		(p as any).index.files["Note.md"] = { hash: "main", mtime: 1, size: 1 };
+		conflict.notePulledConflict(p, "Note (conflict phone 20261209-120000).md", "theirs");
+		assert.equal((p as any).conflict.records.length, 1);
+		assert.equal((p as any).conflict.records[0].path, "Note.md");
+		assert.equal((p as any).conflict.records[0].conflictPath, "Note (conflict phone 20261209-120000).md");
+		assert.equal((p as any).conflict.records[0].oursHash, "main");
+		assert.equal((p as any).conflict.records[0].theirsHash, "theirs");
 
-		(p as any).conflicts = [{ path: "Old.md", oursHash: "o", theirsHash: "t", ts: 1 }];
-		(p as any).notePulledConflict("Old (conflict d 20261209-120000).md", "t2");
-		assert.equal((p as any).conflicts.length, 1);
-		assert.equal((p as any).conflicts[0].conflictPath, "Old (conflict d 20261209-120000).md");
+		(p as any).conflict.records = [{ path: "Old.md", oursHash: "o", theirsHash: "t", ts: 1 }];
+		conflict.notePulledConflict(p, "Old (conflict d 20261209-120000).md", "t2");
+		assert.equal((p as any).conflict.records.length, 1);
+		assert.equal((p as any).conflict.records[0].conflictPath, "Old (conflict d 20261209-120000).md");
 	});
 
 	it("refreshConflictOursHash updates all matching", () => {
 		const p = plugin();
-		(p as any).conflicts = [
+		(p as any).conflict.records = [
 			{ path: "a.md", oursHash: "", theirsHash: "t", ts: 1, conflictPath: "a (conflict x 20260101-010101).md" },
 			{ path: "b.md", oursHash: "keep", theirsHash: "t", ts: 1 },
 		];
-		(p as any).refreshConflictOursHash("a.md", "new");
-		assert.equal((p as any).conflicts[0].oursHash, "new");
-		assert.equal((p as any).conflicts[1].oursHash, "keep");
+		conflict.refreshConflictOursHash(p, "a.md", "new");
+		assert.equal((p as any).conflict.records[0].oursHash, "new");
+		assert.equal((p as any).conflict.records[1].oursHash, "keep");
 	});
 
 	it("backupPathFor uses device name", () => {
 		const p = plugin();
 		p.settings.deviceName = "my phone";
-		const target = (p as any).backupPathFor("Note.md");
+		const target = conflict.backupPathFor(p, "Note.md");
 		assert.match(target, /^Note \(local my_phone \d{8}-\d{6}\)\.md$/);
 	});
 });
@@ -133,56 +138,56 @@ describe("characterization: conflict / backup path helpers", () => {
 describe("characterization: error classification", () => {
 	it("isFatal for 401/403/5xx and network, not for 409", () => {
 		const p = plugin();
-		assert.equal((p as any).isFatal({ message: "HTTP 401" }), true);
-		assert.equal((p as any).isFatal({ message: "HTTP 403" }), true);
-		assert.equal((p as any).isFatal({ message: "HTTP 500" }), true);
-		assert.equal((p as any).isFatal({ message: "HTTP 507" }), true);
-		assert.equal((p as any).isFatal({ message: "HTTP 409 conflict" }), false);
-		assert.equal((p as any).isFatal({ message: "HTTP 400 bad" }), false);
-		assert.equal((p as any).isFatal({ message: "ETIMEDOUT" }), true);
+		assert.equal(errors.isFatal(p, { message: "HTTP 401" }), true);
+		assert.equal(errors.isFatal(p, { message: "HTTP 403" }), true);
+		assert.equal(errors.isFatal(p, { message: "HTTP 500" }), true);
+		assert.equal(errors.isFatal(p, { message: "HTTP 507" }), true);
+		assert.equal(errors.isFatal(p, { message: "HTTP 409 conflict" }), false);
+		assert.equal(errors.isFatal(p, { message: "HTTP 400 bad" }), false);
+		assert.equal(errors.isFatal(p, { message: "ETIMEDOUT" }), true);
 	});
 
 	it("isLocalError excludes network timeouts", () => {
 		const p = plugin();
-		assert.equal((p as any).isLocalError({ message: "ENOSPC" }), true);
-		assert.equal((p as any).isLocalError({ message: "destination file already exists" }), true);
-		assert.equal((p as any).isLocalError({ message: "network timeout ETIMEDOUT" }), false);
+		assert.equal(errors.isLocalError(p, { message: "ENOSPC" }), true);
+		assert.equal(errors.isLocalError(p, { message: "destination file already exists" }), true);
+		assert.equal(errors.isLocalError(p, { message: "network timeout ETIMEDOUT" }), false);
 	});
 
 	it("isBulkDeleteBlocked recognizes code and Chinese text", () => {
 		const p = plugin();
-		assert.equal((p as any).isBulkDeleteBlocked({ status: 409, json: { code: "batch-delete-protect" } }), true);
-		assert.equal((p as any).isBulkDeleteBlocked({ status: 409, json: { error: "批量删除保护触发" } }), true);
-		assert.equal((p as any).isBulkDeleteBlocked({ status: 409, json: { code: "other" } }), false);
-		assert.equal((p as any).isBulkDeleteBlocked({ status: 400, json: { code: "batch-delete-protect" } }), false);
+		assert.equal(deleteOps.isBulkDeleteBlocked(p, { status: 409, json: { code: "batch-delete-protect" } }), true);
+		assert.equal(deleteOps.isBulkDeleteBlocked(p, { status: 409, json: { error: "批量删除保护触发" } }), true);
+		assert.equal(deleteOps.isBulkDeleteBlocked(p, { status: 409, json: { code: "other" } }), false);
+		assert.equal(deleteOps.isBulkDeleteBlocked(p, { status: 400, json: { code: "batch-delete-protect" } }), false);
 	});
 });
 
 describe("characterization: hasPendingDeleteAncestor + unpushable", () => {
 	it("detects pending delete ancestors", () => {
 		const p = plugin();
-		(p as any).dirtyDeleted.add("proj");
-		assert.equal((p as any).hasPendingDeleteAncestor("proj/a.md"), true);
-		assert.equal((p as any).hasPendingDeleteAncestor("other/a.md"), false);
+		(p as any).queue.dirtyDeleted.add("proj");
+		assert.equal(deleteOps.hasPendingDeleteAncestor(p, "proj/a.md"), true);
+		assert.equal(deleteOps.hasPendingDeleteAncestor(p, "other/a.md"), false);
 	});
 
 	it("isUnpushablePath for heldLocal / conflict / backup", () => {
 		const p = plugin();
-		(p as any).heldLocal.add("ghost.md");
-		assert.equal((p as any).isUnpushablePath("ghost.md"), true);
-		assert.equal((p as any).isUnpushablePath("x (conflict d 20260101-010101).md"), true);
-		assert.equal((p as any).isUnpushablePath("x (local d 20260101-010101).md"), true);
-		assert.equal((p as any).isUnpushablePath("ok.md"), false);
+		(p as any).queue.heldLocal.add("ghost.md");
+		assert.equal(push.isUnpushablePath(p, "ghost.md"), true);
+		assert.equal(push.isUnpushablePath(p, "x (conflict d 20260101-010101).md"), true);
+		assert.equal(push.isUnpushablePath(p, "x (local d 20260101-010101).md"), true);
+		assert.equal(push.isUnpushablePath(p, "ok.md"), false);
 	});
 });
 
 describe("characterization: noteRename order is (to, from)", () => {
 	it("records rename intent and dirty flags", () => {
 		const p = plugin();
-		(p as any).noteRename("new.md", "old.md");
-		assert.deepEqual((p as any).renames, [{ from: "old.md", to: "new.md" }]);
-		assert.ok((p as any).dirty.has("new.md"));
-		assert.ok((p as any).dirtyDeleted.has("old.md"));
+		events.noteRename(p, "new.md", "old.md");
+		assert.deepEqual((p as any).queue.renames, [{ from: "old.md", to: "new.md" }]);
+		assert.ok((p as any).queue.dirty.has("new.md"));
+		assert.ok((p as any).queue.dirtyDeleted.has("old.md"));
 	});
 });
 
@@ -197,8 +202,8 @@ describe("characterization: persist path helpers", () => {
 describe("characterization: bulkDeleteHeaders", () => {
 	it("sends confirm header only when allowed", () => {
 		const p = plugin();
-		assert.deepEqual((p as any).bulkDeleteHeaders(), {});
+		assert.deepEqual(deleteOps.bulkDeleteHeaders(p), {});
 		p.settings.allowBulkDelete = true;
-		assert.deepEqual((p as any).bulkDeleteHeaders(), { "X-Bulk-Delete-Confirm": "1" });
+		assert.deepEqual(deleteOps.bulkDeleteHeaders(p), { "X-Bulk-Delete-Confirm": "1" });
 	});
 });

@@ -19,7 +19,7 @@ export class ChangelogModal extends Modal {
 		el.addClass("cms-log");
 
 		const cur = this.plugin.runningVersion();
-		const rem = this.plugin.latestRemote;
+		const rem = this.plugin.updates.latestRemote;
 
 		const head = el.createDiv({ cls: "cms-log-head" });
 		const headText = head.createDiv({ cls: "cms-log-headtext" });

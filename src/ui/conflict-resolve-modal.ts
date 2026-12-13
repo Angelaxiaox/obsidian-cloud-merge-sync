@@ -88,7 +88,7 @@ export class ConflictResolveModal extends Modal {
 					lines.splice(h.start, h.end - h.start + 1, ...repl);
 				}
 				await this.plugin.app.vault.modify(this.file, lines.join("\n"));
-				const rec = this.plugin.conflicts.find((c) =>
+				const rec = this.plugin.conflict.records.find((c) =>
 					this.conflictPath ? c.conflictPath === this.conflictPath : c.path === this.file.path
 				);
 				let copyDeleted = true;
@@ -97,7 +97,7 @@ export class ConflictResolveModal extends Modal {
 				}
 				if (copyDeleted) {
 					const usedCopy = this.conflictPath || rec?.conflictPath || "";
-					this.plugin.conflicts = this.plugin.conflicts.filter((c) => {
+					this.plugin.conflict.records = this.plugin.conflict.records.filter((c) => {
 						if (usedCopy) return c.conflictPath !== usedCopy;
 						return c.path !== this.file.path;
 					});
