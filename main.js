@@ -4116,6 +4116,192 @@ function scheduleQueuePersist(plugin) {
 function dataPath(plugin) {
   return `${plugin.pluginDir()}/data.json`;
 }
+async function readQueueCandidate(plugin, adapter, path) {
+  var _a;
+  try {
+    if (!await adapter.exists(path)) return { ok: false, mtime: 0, data: null };
+    let mtime = 0;
+    try {
+      const st = adapter.stat ? await adapter.stat(path) : null;
+      mtime = Number((_a = st == null ? void 0 : st.mtime) != null ? _a : 0) || 0;
+    } catch (e) {
+    }
+    const parsed = parseQueueSnapshot(await adapter.read(path));
+    if (!parsed) return { ok: false, mtime, data: null };
+    return { ok: true, mtime, data: parsed };
+  } catch (e) {
+    console.warn("[cloud-merge-sync] \u961F\u5217\u6587\u4EF6\u8BFB\u53D6\u5931\u8D25:", path, e);
+    return { ok: false, mtime: 0, data: null };
+  }
+}
+async function loadQueue(plugin) {
+  var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j;
+  const adapter = plugin.app.vault.adapter;
+  const p = plugin.queuePath();
+  const dest = await plugin.readQueueCandidate(adapter, p);
+  const tmp = await plugin.readQueueCandidate(adapter, p + QUEUE_TMP_SUFFIX);
+  const bak = await plugin.readQueueCandidate(adapter, p + QUEUE_BAK_SUFFIX);
+  const which = chooseQueueFile(dest, tmp, bak);
+  let q = null;
+  if (which === "tmp") {
+    q = tmp.data;
+    console.warn(
+      "[cloud-merge-sync] \u4ECE sync-queue.json.tmp \u6062\u590D\u961F\u5217\uFF08dirty",
+      Array.isArray(q == null ? void 0 : q.dirty) ? q.dirty.length : 0,
+      "\uFF09"
+    );
+  } else if (which === "bak") {
+    q = bak.data;
+    console.warn("[cloud-merge-sync] \u4ECE sync-queue.json.bak \u6062\u590D\u961F\u5217");
+  } else if (which === "dest") {
+    q = dest.data;
+  }
+  if (!q || typeof q !== "object") {
+    plugin.pendingFullReconcile = true;
+    plugin.lastFullReconcile = Number((_a = plugin.settings.lastFullRescan) != null ? _a : 0);
+    plugin.schedulerVersion = 1;
+    await plugin.persistQueue();
+    return;
+  }
+  plugin.dirty = new Set(Array.isArray(q.dirty) ? q.dirty : []);
+  plugin.folderDirty = new Set(Array.isArray(q.folderDirty) ? q.folderDirty : []);
+  plugin.pendingInferredDeletes = new Set(Array.isArray(q.pendingInferredDeletes) ? q.pendingInferredDeletes : []);
+  plugin.remoteDeletedDirs = new Set(Array.isArray(q.remoteDeletedDirs) ? q.remoteDeletedDirs.map(String) : []);
+  plugin.heldLocal = new Set(Array.isArray(q.heldLocal) ? q.heldLocal : []);
+  plugin.baselineOrphansPending = !!q.baselineOrphansPending;
+  plugin.pendingFullReconcile = !!q.pendingFullReconcile;
+  plugin.lastFullReconcile = Number((_b = q.lastFullReconcile) != null ? _b : 0);
+  plugin.lastFullAttempt = Number((_c = q.lastFullAttempt) != null ? _c : 0);
+  if (q.fullRescan) plugin.fullRescan = true;
+  plugin.lastFullFailAt = Number((_d = q.lastFullFailAt) != null ? _d : 0);
+  plugin.fullFailStreak = Number((_e = q.fullFailStreak) != null ? _e : 0);
+  plugin.fullBackoffMs = Number((_f = q.fullBackoffMs) != null ? _f : 0);
+  plugin.schedulerVersion = Number((_g = q.schedulerVersion) != null ? _g : 0);
+  plugin.readOnlyGate = String((_h = q.readOnlyGate) != null ? _h : "");
+  plugin.vaultEpoch = String((_i = q.vaultEpoch) != null ? _i : "");
+  plugin.pendingEpoch = String((_j = q.pendingEpoch) != null ? _j : "");
+  const needRewrite = which === "tmp" || which === "bak" || plugin.schedulerVersion < 1;
+  if (plugin.schedulerVersion < 1) {
+    plugin.schedulerVersion = 1;
+    plugin.pendingFullReconcile = true;
+  }
+  if (needRewrite) await plugin.persistQueue();
+}
+function persistQueue(plugin) {
+  const snapshot = {
+    version: 1,
+    dirty: Array.from(plugin.dirty),
+    folderDirty: Array.from(plugin.folderDirty),
+    pendingInferredDeletes: Array.from(plugin.pendingInferredDeletes),
+    remoteDeletedDirs: Array.from(plugin.remoteDeletedDirs),
+    heldLocal: Array.from(plugin.heldLocal),
+    baselineOrphansPending: plugin.baselineOrphansPending,
+    pendingFullReconcile: plugin.pendingFullReconcile,
+    lastFullReconcile: plugin.lastFullReconcile,
+    lastFullAttempt: plugin.lastFullAttempt,
+    fullRescan: plugin.fullRescan,
+    lastFullFailAt: plugin.lastFullFailAt,
+    fullFailStreak: plugin.fullFailStreak,
+    fullBackoffMs: plugin.fullBackoffMs,
+    schedulerVersion: plugin.schedulerVersion,
+    readOnlyGate: plugin.readOnlyGate,
+    vaultEpoch: plugin.vaultEpoch,
+    pendingEpoch: plugin.pendingEpoch
+  };
+  const prev = plugin.queueChain.catch(() => void 0);
+  plugin.queueChain = prev.then(async () => {
+    const adapter = plugin.app.vault.adapter;
+    await atomicWriteText(adapter, plugin.queuePath(), JSON.stringify(snapshot));
+  });
+  return plugin.queueChain;
+}
+async function flushQueue(plugin) {
+  if (plugin.queuePersistTimer !== null) {
+    globalThis.clearTimeout(plugin.queuePersistTimer);
+    plugin.queuePersistTimer = null;
+  }
+  if (plugin.persistTimer !== null) {
+    globalThis.clearTimeout(plugin.persistTimer);
+    plugin.persistTimer = null;
+  }
+  try {
+    await plugin.persist();
+  } catch (e) {
+    try {
+      await plugin.persistQueue();
+    } catch (e2) {
+    }
+  }
+}
+async function readDataCandidate(plugin, adapter, path) {
+  var _a;
+  try {
+    if (!await adapter.exists(path)) return { ok: false, mtime: 0, data: null };
+    let mtime = 0;
+    try {
+      const st = adapter.stat ? await adapter.stat(path) : null;
+      mtime = Number((_a = st == null ? void 0 : st.mtime) != null ? _a : 0) || 0;
+    } catch (e) {
+    }
+    const parsed = parseQueueSnapshot(await adapter.read(path));
+    if (!parsed) return { ok: false, mtime, data: null };
+    return { ok: true, mtime, data: parsed };
+  } catch (e) {
+    console.warn("[cloud-merge-sync] data.json \u8BFB\u53D6\u5931\u8D25:", path, e);
+    return { ok: false, mtime: 0, data: null };
+  }
+}
+async function recoverDataJson(plugin, fromLoad) {
+  var _a, _b;
+  const adapter = plugin.app.vault.adapter;
+  const p = plugin.dataPath();
+  const dest = await plugin.readDataCandidate(adapter, p);
+  const tmp = await plugin.readDataCandidate(adapter, p + QUEUE_TMP_SUFFIX);
+  const bak = await plugin.readDataCandidate(adapter, p + QUEUE_BAK_SUFFIX);
+  const which = chooseQueueFile(dest, tmp, bak);
+  if (which !== "tmp" && which !== "bak") return fromLoad;
+  const chosen = which === "tmp" ? tmp.data : bak.data;
+  if (!chosen) return fromLoad;
+  console.warn(
+    `[cloud-merge-sync] \u4ECE data.json.${which === "tmp" ? "tmp" : "bak"} \u6062\u590D\u63D2\u4EF6\u72B6\u6001\uFF08lastRev`,
+    (_b = (_a = chosen.settings) == null ? void 0 : _a.lastRev) != null ? _b : "?",
+    "\uFF09"
+  );
+  try {
+    await atomicWriteText(adapter, p, JSON.stringify(chosen));
+  } catch (e) {
+    console.warn("[cloud-merge-sync] \u6062\u590D\u540E\u56DE\u5199 data.json \u5931\u8D25:", e);
+  }
+  return chosen;
+}
+async function persist(plugin) {
+  const snapshot = {
+    settings: plugin.settings,
+    files: plugin.files,
+    conflicts: plugin.conflicts,
+    logs: plugin.logs,
+    folders: plugin.folders,
+    dirtyDeleted: Array.from(plugin.dirtyDeleted).map((p) => ({
+      path: p,
+      kind: plugin.folders[p] ? "folder" : "file"
+    })),
+    renames: plugin.renames,
+    pendingPull: Array.from(plugin.deferred.values())
+  };
+  const prev = plugin.persistChain.catch(() => void 0);
+  plugin.persistChain = prev.then(async () => {
+    try {
+      await plugin.saveData(snapshot);
+    } catch (e) {
+      if (!isDestExistsError(e)) throw e;
+      const adapter = plugin.app.vault.adapter;
+      await atomicWriteText(adapter, plugin.dataPath(), JSON.stringify(snapshot));
+      console.warn("[cloud-merge-sync] saveData \u56E0\u76EE\u6807\u5DF2\u5B58\u5728\u5931\u8D25\uFF0C\u5DF2\u6539\u7528\u539F\u5B50\u5199 data.json");
+    }
+    await plugin.persistQueue();
+  });
+  return plugin.persistChain;
+}
 
 // src/cloud-merge-sync.ts
 var _CloudMergeSync = class _CloudMergeSync extends import_obsidian19.Plugin {
@@ -7446,203 +7632,38 @@ ${this.settings.vaultId}`;
   }
   /** 读一份队列候选：不存在/损坏 → ok=false；mtime 来自 adapter.stat */
   async readQueueCandidate(adapter, path) {
-    var _a;
-    try {
-      if (!await adapter.exists(path)) return { ok: false, mtime: 0, data: null };
-      let mtime = 0;
-      try {
-        const st = adapter.stat ? await adapter.stat(path) : null;
-        mtime = Number((_a = st == null ? void 0 : st.mtime) != null ? _a : 0) || 0;
-      } catch (e) {
-      }
-      const parsed = parseQueueSnapshot(await adapter.read(path));
-      if (!parsed) return { ok: false, mtime, data: null };
-      return { ok: true, mtime, data: parsed };
-    } catch (e) {
-      console.warn("[cloud-merge-sync] \u961F\u5217\u6587\u4EF6\u8BFB\u53D6\u5931\u8D25:", path, e);
-      return { ok: false, mtime: 0, data: null };
-    }
+    return readQueueCandidate(this, adapter, path);
   }
   /** 读 sync-queue.json；缺失/损坏时用空队列重建，并强制一次全量补回旧版未落盘的 dirty */
   async loadQueue() {
-    var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j;
-    const adapter = this.app.vault.adapter;
-    const p = this.queuePath();
-    const dest = await this.readQueueCandidate(adapter, p);
-    const tmp = await this.readQueueCandidate(adapter, p + QUEUE_TMP_SUFFIX);
-    const bak = await this.readQueueCandidate(adapter, p + QUEUE_BAK_SUFFIX);
-    const which = chooseQueueFile(dest, tmp, bak);
-    let q = null;
-    if (which === "tmp") {
-      q = tmp.data;
-      console.warn(
-        "[cloud-merge-sync] \u4ECE sync-queue.json.tmp \u6062\u590D\u961F\u5217\uFF08dirty",
-        Array.isArray(q == null ? void 0 : q.dirty) ? q.dirty.length : 0,
-        "\uFF09"
-      );
-    } else if (which === "bak") {
-      q = bak.data;
-      console.warn("[cloud-merge-sync] \u4ECE sync-queue.json.bak \u6062\u590D\u961F\u5217");
-    } else if (which === "dest") {
-      q = dest.data;
-    }
-    if (!q || typeof q !== "object") {
-      this.pendingFullReconcile = true;
-      this.lastFullReconcile = Number((_a = this.settings.lastFullRescan) != null ? _a : 0);
-      this.schedulerVersion = 1;
-      await this.persistQueue();
-      return;
-    }
-    this.dirty = new Set(Array.isArray(q.dirty) ? q.dirty : []);
-    this.folderDirty = new Set(Array.isArray(q.folderDirty) ? q.folderDirty : []);
-    this.pendingInferredDeletes = new Set(Array.isArray(q.pendingInferredDeletes) ? q.pendingInferredDeletes : []);
-    this.remoteDeletedDirs = new Set(Array.isArray(q.remoteDeletedDirs) ? q.remoteDeletedDirs.map(String) : []);
-    this.heldLocal = new Set(Array.isArray(q.heldLocal) ? q.heldLocal : []);
-    this.baselineOrphansPending = !!q.baselineOrphansPending;
-    this.pendingFullReconcile = !!q.pendingFullReconcile;
-    this.lastFullReconcile = Number((_b = q.lastFullReconcile) != null ? _b : 0);
-    this.lastFullAttempt = Number((_c = q.lastFullAttempt) != null ? _c : 0);
-    if (q.fullRescan) this.fullRescan = true;
-    this.lastFullFailAt = Number((_d = q.lastFullFailAt) != null ? _d : 0);
-    this.fullFailStreak = Number((_e = q.fullFailStreak) != null ? _e : 0);
-    this.fullBackoffMs = Number((_f = q.fullBackoffMs) != null ? _f : 0);
-    this.schedulerVersion = Number((_g = q.schedulerVersion) != null ? _g : 0);
-    this.readOnlyGate = String((_h = q.readOnlyGate) != null ? _h : "");
-    this.vaultEpoch = String((_i = q.vaultEpoch) != null ? _i : "");
-    this.pendingEpoch = String((_j = q.pendingEpoch) != null ? _j : "");
-    const needRewrite = which === "tmp" || which === "bak" || this.schedulerVersion < 1;
-    if (this.schedulerVersion < 1) {
-      this.schedulerVersion = 1;
-      this.pendingFullReconcile = true;
-    }
-    if (needRewrite) await this.persistQueue();
+    return loadQueue(this);
   }
   /** 原子写队列：完整 tmp + 替换 dest（目标已存在也能成功）；串行化避免并发互相覆盖 */
   persistQueue() {
-    const snapshot = {
-      version: 1,
-      dirty: Array.from(this.dirty),
-      folderDirty: Array.from(this.folderDirty),
-      pendingInferredDeletes: Array.from(this.pendingInferredDeletes),
-      remoteDeletedDirs: Array.from(this.remoteDeletedDirs),
-      heldLocal: Array.from(this.heldLocal),
-      baselineOrphansPending: this.baselineOrphansPending,
-      pendingFullReconcile: this.pendingFullReconcile,
-      lastFullReconcile: this.lastFullReconcile,
-      lastFullAttempt: this.lastFullAttempt,
-      fullRescan: this.fullRescan,
-      lastFullFailAt: this.lastFullFailAt,
-      fullFailStreak: this.fullFailStreak,
-      fullBackoffMs: this.fullBackoffMs,
-      schedulerVersion: this.schedulerVersion,
-      readOnlyGate: this.readOnlyGate,
-      vaultEpoch: this.vaultEpoch,
-      pendingEpoch: this.pendingEpoch
-    };
-    const prev = this.queueChain.catch(() => void 0);
-    this.queueChain = prev.then(async () => {
-      const adapter = this.app.vault.adapter;
-      await atomicWriteText(adapter, this.queuePath(), JSON.stringify(snapshot));
-    });
-    return this.queueChain;
+    return persistQueue(this);
   }
   scheduleQueuePersist() {
     return scheduleQueuePersist(this);
   }
   async flushQueue() {
-    if (this.queuePersistTimer !== null) {
-      globalThis.clearTimeout(this.queuePersistTimer);
-      this.queuePersistTimer = null;
-    }
-    if (this.persistTimer !== null) {
-      globalThis.clearTimeout(this.persistTimer);
-      this.persistTimer = null;
-    }
-    try {
-      await this.persist();
-    } catch (e) {
-      try {
-        await this.persistQueue();
-      } catch (e2) {
-      }
-    }
+    return flushQueue(this);
   }
   dataPath() {
     return dataPath(this);
   }
   /** 读一份 data.json 候选：不存在/损坏 → ok=false */
   async readDataCandidate(adapter, path) {
-    var _a;
-    try {
-      if (!await adapter.exists(path)) return { ok: false, mtime: 0, data: null };
-      let mtime = 0;
-      try {
-        const st = adapter.stat ? await adapter.stat(path) : null;
-        mtime = Number((_a = st == null ? void 0 : st.mtime) != null ? _a : 0) || 0;
-      } catch (e) {
-      }
-      const parsed = parseQueueSnapshot(await adapter.read(path));
-      if (!parsed) return { ok: false, mtime, data: null };
-      return { ok: true, mtime, data: parsed };
-    } catch (e) {
-      console.warn("[cloud-merge-sync] data.json \u8BFB\u53D6\u5931\u8D25:", path, e);
-      return { ok: false, mtime: 0, data: null };
-    }
+    return readDataCandidate(this, adapter, path);
   }
   /**
    * 启动时若 data.json.tmp（或 bak）是更新的合法快照则用它恢复，
    * 与 loadQueue 同策略；回写 dest 以免 Obsidian 下次 saveData 盖回旧内容。
    */
   async recoverDataJson(fromLoad) {
-    var _a, _b;
-    const adapter = this.app.vault.adapter;
-    const p = this.dataPath();
-    const dest = await this.readDataCandidate(adapter, p);
-    const tmp = await this.readDataCandidate(adapter, p + QUEUE_TMP_SUFFIX);
-    const bak = await this.readDataCandidate(adapter, p + QUEUE_BAK_SUFFIX);
-    const which = chooseQueueFile(dest, tmp, bak);
-    if (which !== "tmp" && which !== "bak") return fromLoad;
-    const chosen = which === "tmp" ? tmp.data : bak.data;
-    if (!chosen) return fromLoad;
-    console.warn(
-      `[cloud-merge-sync] \u4ECE data.json.${which === "tmp" ? "tmp" : "bak"} \u6062\u590D\u63D2\u4EF6\u72B6\u6001\uFF08lastRev`,
-      (_b = (_a = chosen.settings) == null ? void 0 : _a.lastRev) != null ? _b : "?",
-      "\uFF09"
-    );
-    try {
-      await atomicWriteText(adapter, p, JSON.stringify(chosen));
-    } catch (e) {
-      console.warn("[cloud-merge-sync] \u6062\u590D\u540E\u56DE\u5199 data.json \u5931\u8D25:", e);
-    }
-    return chosen;
+    return recoverDataJson(this, fromLoad);
   }
   async persist() {
-    const snapshot = {
-      settings: this.settings,
-      files: this.files,
-      conflicts: this.conflicts,
-      logs: this.logs,
-      folders: this.folders,
-      dirtyDeleted: Array.from(this.dirtyDeleted).map((p) => ({
-        path: p,
-        kind: this.folders[p] ? "folder" : "file"
-      })),
-      renames: this.renames,
-      pendingPull: Array.from(this.deferred.values())
-    };
-    const prev = this.persistChain.catch(() => void 0);
-    this.persistChain = prev.then(async () => {
-      try {
-        await this.saveData(snapshot);
-      } catch (e) {
-        if (!isDestExistsError(e)) throw e;
-        const adapter = this.app.vault.adapter;
-        await atomicWriteText(adapter, this.dataPath(), JSON.stringify(snapshot));
-        console.warn("[cloud-merge-sync] saveData \u56E0\u76EE\u6807\u5DF2\u5B58\u5728\u5931\u8D25\uFF0C\u5DF2\u6539\u7528\u539F\u5B50\u5199 data.json");
-      }
-      await this.persistQueue();
-    });
-    return this.persistChain;
+    return persist(this);
   }
   /* ------------------------ 版本历史 ------------------------ */
   async showHistory(file) {

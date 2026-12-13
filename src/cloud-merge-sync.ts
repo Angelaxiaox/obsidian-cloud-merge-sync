@@ -3991,107 +3991,17 @@ export default class CloudMergeSync extends Plugin {
 		adapter: any,
 		path: string
 	): Promise<QueueCandidate & { data: Partial<SyncQueue> | null }> {
-		try {
-			if (!(await adapter.exists(path))) return { ok: false, mtime: 0, data: null };
-			let mtime = 0;
-			try {
-				const st = adapter.stat ? await adapter.stat(path) : null;
-				mtime = Number(st?.mtime ?? 0) || 0;
-			} catch {
-				/* 没有 stat 也能比内容；chooseQueueFile 在 mtime 都为 0 时偏向 tmp */
-			}
-			const parsed = parseQueueSnapshot(await adapter.read(path));
-			if (!parsed) return { ok: false, mtime, data: null };
-			return { ok: true, mtime, data: parsed as Partial<SyncQueue> };
-		} catch (e) {
-			console.warn("[cloud-merge-sync] 队列文件读取失败:", path, e);
-			return { ok: false, mtime: 0, data: null };
-		}
+		return persist.readQueueCandidate(this, adapter, path);
 	}
 
 	/** 读 sync-queue.json；缺失/损坏时用空队列重建，并强制一次全量补回旧版未落盘的 dirty */
 	async loadQueue(): Promise<void> {
-		const adapter: any = this.app.vault.adapter;
-		const p = this.queuePath();
-		const dest = await this.readQueueCandidate(adapter, p);
-		const tmp = await this.readQueueCandidate(adapter, p + QUEUE_TMP_SUFFIX);
-		const bak = await this.readQueueCandidate(adapter, p + QUEUE_BAK_SUFFIX);
-		const which = chooseQueueFile(dest, tmp, bak);
-		let q: Partial<SyncQueue> | null = null;
-		if (which === "tmp") {
-			q = tmp.data;
-			console.warn(
-				"[cloud-merge-sync] 从 sync-queue.json.tmp 恢复队列（dirty",
-				Array.isArray(q?.dirty) ? q.dirty.length : 0,
-				"）"
-			);
-		} else if (which === "bak") {
-			q = bak.data;
-			console.warn("[cloud-merge-sync] 从 sync-queue.json.bak 恢复队列");
-		} else if (which === "dest") {
-			q = dest.data;
-		}
-		if (!q || typeof q !== "object") {
-			// 从旧版本升级：dirty 没落过盘，必须强制一次全量把升级前未上传的编辑补回来（6.3）
-			this.pendingFullReconcile = true;
-			this.lastFullReconcile = Number(this.settings.lastFullRescan ?? 0);
-			this.schedulerVersion = 1;
-			await this.persistQueue();
-			return;
-		}
-		this.dirty = new Set(Array.isArray(q.dirty) ? q.dirty : []);
-		this.folderDirty = new Set(Array.isArray(q.folderDirty) ? q.folderDirty : []);
-		this.pendingInferredDeletes = new Set(Array.isArray(q.pendingInferredDeletes) ? q.pendingInferredDeletes : []);
-		this.remoteDeletedDirs = new Set(Array.isArray(q.remoteDeletedDirs) ? q.remoteDeletedDirs.map(String) : []);
-		this.heldLocal = new Set(Array.isArray(q.heldLocal) ? q.heldLocal : []);
-		this.baselineOrphansPending = !!q.baselineOrphansPending;
-		this.pendingFullReconcile = !!q.pendingFullReconcile;
-		this.lastFullReconcile = Number(q.lastFullReconcile ?? 0);
-		this.lastFullAttempt = Number(q.lastFullAttempt ?? 0);
-		if (q.fullRescan) this.fullRescan = true;
-		this.lastFullFailAt = Number(q.lastFullFailAt ?? 0);
-		this.fullFailStreak = Number(q.fullFailStreak ?? 0);
-		this.fullBackoffMs = Number(q.fullBackoffMs ?? 0);
-		this.schedulerVersion = Number(q.schedulerVersion ?? 0);
-		this.readOnlyGate = String(q.readOnlyGate ?? "");
-		this.vaultEpoch = String(q.vaultEpoch ?? "");
-		this.pendingEpoch = String(q.pendingEpoch ?? "");
-		const needRewrite = which === "tmp" || which === "bak" || this.schedulerVersion < 1;
-		if (this.schedulerVersion < 1) {
-			this.schedulerVersion = 1;
-			this.pendingFullReconcile = true;
-		}
-		if (needRewrite) await this.persistQueue();
+		return persist.loadQueue(this);
 	}
 
 	/** 原子写队列：完整 tmp + 替换 dest（目标已存在也能成功）；串行化避免并发互相覆盖 */
 	persistQueue(): Promise<void> {
-		const snapshot: SyncQueue = {
-			version: 1,
-			dirty: Array.from(this.dirty),
-			folderDirty: Array.from(this.folderDirty),
-			pendingInferredDeletes: Array.from(this.pendingInferredDeletes),
-			remoteDeletedDirs: Array.from(this.remoteDeletedDirs),
-			heldLocal: Array.from(this.heldLocal),
-			baselineOrphansPending: this.baselineOrphansPending,
-			pendingFullReconcile: this.pendingFullReconcile,
-			lastFullReconcile: this.lastFullReconcile,
-			lastFullAttempt: this.lastFullAttempt,
-			fullRescan: this.fullRescan,
-			lastFullFailAt: this.lastFullFailAt,
-			fullFailStreak: this.fullFailStreak,
-			fullBackoffMs: this.fullBackoffMs,
-			schedulerVersion: this.schedulerVersion,
-			readOnlyGate: this.readOnlyGate,
-			vaultEpoch: this.vaultEpoch,
-			pendingEpoch: this.pendingEpoch,
-		};
-		const prev = this.queueChain.catch(() => undefined);
-		this.queueChain = prev.then(async () => {
-			const adapter: any = this.app.vault.adapter;
-			await atomicWriteText(adapter, this.queuePath(), JSON.stringify(snapshot));
-		});
-		return this.queueChain;
+		return persist.persistQueue(this);
 	}
 
 	scheduleQueuePersist() : void {
@@ -4099,24 +4009,7 @@ export default class CloudMergeSync extends Plugin {
 	}
 
 	async flushQueue(): Promise<void> {
-		if (this.queuePersistTimer !== null) {
-			globalThis.clearTimeout(this.queuePersistTimer);
-			this.queuePersistTimer = null;
-		}
-		if (this.persistTimer !== null) {
-			globalThis.clearTimeout(this.persistTimer);
-			this.persistTimer = null;
-		}
-		try {
-			// 切后台时 data.json（游标/files）和 sync-queue 都要落盘，回前台才能从断点续
-			await this.persist();
-		} catch {
-			try {
-				await this.persistQueue();
-			} catch {
-				/* 落盘失败不阻止退出 */
-			}
-		}
+		return persist.flushQueue(this);
 	}
 
 	dataPath() : string {
@@ -4128,22 +4021,7 @@ export default class CloudMergeSync extends Plugin {
 		adapter: any,
 		path: string
 	): Promise<QueueCandidate & { data: Partial<Persisted> | null }> {
-		try {
-			if (!(await adapter.exists(path))) return { ok: false, mtime: 0, data: null };
-			let mtime = 0;
-			try {
-				const st = adapter.stat ? await adapter.stat(path) : null;
-				mtime = Number(st?.mtime ?? 0) || 0;
-			} catch {
-				/* 没有 stat 也能比内容 */
-			}
-			const parsed = parseQueueSnapshot(await adapter.read(path));
-			if (!parsed) return { ok: false, mtime, data: null };
-			return { ok: true, mtime, data: parsed as Partial<Persisted> };
-		} catch (e) {
-			console.warn("[cloud-merge-sync] data.json 读取失败:", path, e);
-			return { ok: false, mtime: 0, data: null };
-		}
+		return persist.readDataCandidate(this, adapter, path);
 	}
 
 	/**
@@ -4151,59 +4029,11 @@ export default class CloudMergeSync extends Plugin {
 	 * 与 loadQueue 同策略；回写 dest 以免 Obsidian 下次 saveData 盖回旧内容。
 	 */
 	async recoverDataJson(fromLoad: Partial<Persisted>): Promise<Partial<Persisted>> {
-		const adapter: any = this.app.vault.adapter;
-		const p = this.dataPath();
-		const dest = await this.readDataCandidate(adapter, p);
-		const tmp = await this.readDataCandidate(adapter, p + QUEUE_TMP_SUFFIX);
-		const bak = await this.readDataCandidate(adapter, p + QUEUE_BAK_SUFFIX);
-		const which = chooseQueueFile(dest, tmp, bak);
-		if (which !== "tmp" && which !== "bak") return fromLoad;
-		const chosen = which === "tmp" ? tmp.data : bak.data;
-		if (!chosen) return fromLoad;
-		console.warn(
-			`[cloud-merge-sync] 从 data.json.${which === "tmp" ? "tmp" : "bak"} 恢复插件状态（lastRev`,
-			(chosen.settings as any)?.lastRev ?? "?",
-			"）"
-		);
-		try {
-			await atomicWriteText(adapter, p, JSON.stringify(chosen));
-		} catch (e) {
-			console.warn("[cloud-merge-sync] 恢复后回写 data.json 失败:", e);
-		}
-		return chosen;
+		return persist.recoverDataJson(this, fromLoad);
 	}
 
 	async persist(): Promise<void> {
-		// 小文件 4 路并发时会有多个落盘请求，串起来写，避免 data.json 互相覆盖
-		const snapshot = {
-			settings: this.settings,
-			files: this.files,
-			conflicts: this.conflicts,
-			logs: this.logs,
-			folders: this.folders,
-			dirtyDeleted: Array.from(this.dirtyDeleted).map((p) => ({
-				path: p,
-				kind: this.folders[p] ? "folder" : "file",
-			})),
-			renames: this.renames,
-			pendingPull: Array.from(this.deferred.values()),
-		};
-		const prev = this.persistChain.catch(() => undefined);
-		// checkpoint 顺序（D4）：先 data.json（确认结果），后 sync-queue.json（清意图）。
-		// 崩溃留下 dirty 会重推，服务端同 hash 幂等；崩溃留下旧 files[] 由 sweep/启动对账补回。
-		this.persistChain = prev.then(async () => {
-			try {
-				await (this.saveData(snapshot) as Promise<void>);
-			} catch (e) {
-				// Obsidian saveData 走 rename/write，iOS 可能抛 Destination file already exists!
-				if (!isDestExistsError(e)) throw e;
-				const adapter: any = this.app.vault.adapter;
-				await atomicWriteText(adapter, this.dataPath(), JSON.stringify(snapshot));
-				console.warn("[cloud-merge-sync] saveData 因目标已存在失败，已改用原子写 data.json");
-			}
-			await this.persistQueue();
-		});
-		return this.persistChain;
+		return persist.persist(this);
 	}
 
 	/* ------------------------ 版本历史 ------------------------ */
