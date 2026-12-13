@@ -32,7 +32,7 @@ __export(main_exports, {
   applyBaselineDecisionState: () => applyBaselineDecisionState,
   candidateInferredDeletes: () => candidateInferredDeletes,
   collectBaselineOrphans: () => collectBaselineOrphans,
-  default: () => CloudMergeSync,
+  default: () => main_default,
   folderDirtyAfterDelete: () => folderDirtyAfterDelete,
   folderShouldSkipDelete: () => folderShouldSkipDelete,
   isLightSyncTrigger: () => isLightSyncTrigger,
@@ -49,7 +49,9 @@ __export(main_exports, {
   shouldRunFull: () => shouldRunFull
 });
 module.exports = __toCommonJS(main_exports);
-var import_obsidian = require("obsidian");
+
+// src/cloud-merge-sync.ts
+var import_obsidian16 = require("obsidian");
 
 // src/changelog.ts
 var CHANGELOG = [
@@ -1176,7 +1178,7 @@ function ensureExplorerSyncStatusEl(host, className = EXPLORER_SYNC_STATUS_CLASS
   }
 }
 
-// src/main.ts
+// src/types.ts
 var DEFAULTS = {
   serverUrl: "",
   token: "",
@@ -1317,7 +1319,1847 @@ function isNewerVersion(a, b) {
   }
   return false;
 }
-var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
+
+// src/ui/search-text.ts
+function clipSearchLine(text, q) {
+  const clean = text.replace(/\t/g, " ").trim();
+  if (clean.length <= 110) return clean;
+  const idx = clean.toLowerCase().indexOf(q.toLowerCase());
+  if (idx < 0) return clean.slice(0, 110) + "\u2026";
+  const start = Math.max(0, idx - 34);
+  const end = Math.min(clean.length, idx + q.length + 48);
+  return (start > 0 ? "\u2026" : "") + clean.slice(start, end) + (end < clean.length ? "\u2026" : "");
+}
+function appendSearchHighlight(parent, text, q) {
+  const ql = q.toLowerCase();
+  if (!ql) {
+    parent.appendChild(document.createTextNode(text));
+    return;
+  }
+  const lower = text.toLowerCase();
+  let i = 0;
+  let guard = 0;
+  while (i < text.length && guard++ < 300) {
+    const j = lower.indexOf(ql, i);
+    if (j < 0) break;
+    if (j > i) parent.appendChild(document.createTextNode(text.slice(i, j)));
+    const mark = document.createElement("mark");
+    mark.textContent = text.slice(j, j + q.length);
+    parent.appendChild(mark);
+    i = j + q.length;
+  }
+  if (i < text.length) parent.appendChild(document.createTextNode(text.slice(i)));
+}
+
+// src/ui/conflict-text.ts
+function alignLines(a, b) {
+  const n = a.length;
+  const m = b.length;
+  const W = m + 1;
+  const dp = new Int32Array((n + 1) * W);
+  for (let i2 = n - 1; i2 >= 0; i2--) {
+    for (let j2 = m - 1; j2 >= 0; j2--) {
+      dp[i2 * W + j2] = a[i2] === b[j2] ? dp[(i2 + 1) * W + j2 + 1] + 1 : Math.max(dp[(i2 + 1) * W + j2], dp[i2 * W + j2 + 1]);
+    }
+  }
+  const out = [];
+  let i = 0;
+  let j = 0;
+  while (i < n && j < m) {
+    if (a[i] === b[j]) {
+      out.push({ l: a[i], r: b[j], kind: "eq" });
+      i++;
+      j++;
+    } else if (dp[(i + 1) * W + j] >= dp[i * W + j + 1]) {
+      out.push({ l: a[i], r: null, kind: "del" });
+      i++;
+    } else {
+      out.push({ l: null, r: b[j], kind: "add" });
+      j++;
+    }
+  }
+  while (i < n) out.push({ l: a[i++], r: null, kind: "del" });
+  while (j < m) out.push({ l: null, r: b[j++], kind: "add" });
+  return out;
+}
+function decodeText(buf) {
+  const bytes = new Uint8Array(buf);
+  const n = Math.min(bytes.length, 8192);
+  for (let i = 0; i < n; i++) {
+    if (bytes[i] === 0) return { ok: false, text: "" };
+  }
+  try {
+    return { ok: true, text: new TextDecoder("utf-8", { fatal: true }).decode(bytes) };
+  } catch (e) {
+    return { ok: false, text: "" };
+  }
+}
+
+// src/ui/bulk-delete-confirm-modal.ts
+var import_obsidian = require("obsidian");
+var BulkDeleteConfirmModal = class extends import_obsidian.Modal {
+  constructor(app, count) {
+    super(app);
+    this.resolve = () => {
+    };
+    this.count = count;
+  }
+  openAndWait() {
+    return new Promise((resolve) => {
+      this.resolve = resolve;
+      this.open();
+    });
+  }
+  onOpen() {
+    var _a, _b;
+    (_b = (_a = this.modalEl) == null ? void 0 : _a.addClass) == null ? void 0 : _b.call(_a, "cms-modal");
+    this.contentEl.createEl("h3", { text: "\u786E\u8BA4\u6279\u91CF\u5220\u9664" });
+    this.contentEl.createEl("p", {
+      text: `\u5373\u5C06\u5220\u9664 ${this.count} \u4E2A\u4E91\u7AEF\u6587\u4EF6\uFF08\u90FD\u662F\u4F60\u672C\u5730\u663E\u5F0F\u5220\u9664\u7684\u610F\u56FE\uFF09\u3002\u670D\u52A1\u7AEF\u6709\u6279\u91CF\u5220\u9664\u4FDD\u62A4\uFF0C\u786E\u8BA4\u540E\u672C\u8F6E\u4F1A\u5E26\u786E\u8BA4\u6807\u8BB0\u7EE7\u7EED\u5220\u9664\uFF0C\u76F4\u5230\u6E05\u7A7A\u3002`
+    });
+    this.contentEl.createEl("p", {
+      text: "\u4E2D\u9014\u5931\u8D25\u4F1A\u4FDD\u7559\u5269\u4F59\u961F\u5217\uFF0C\u4E0D\u4F1A\u91CD\u590D\u5F39\u7A97\u3002\u53D6\u6D88\u5219\u4FDD\u7559\u5168\u90E8\u5F85\u5220\u610F\u56FE\uFF0C\u4E0B\u6B21\u540C\u6B65\u518D\u5904\u7406\u3002",
+      cls: "setting-item-description"
+    });
+    const row = this.contentEl.createDiv({ cls: "modal-button-container" });
+    const cancel = row.createEl("button", { text: "\u53D6\u6D88" });
+    cancel.onclick = () => {
+      this.resolve(false);
+      this.close();
+    };
+    const ok = row.createEl("button", { text: "\u786E\u8BA4\u5220\u9664", cls: "mod-warning" });
+    ok.onclick = () => {
+      this.resolve(true);
+      this.close();
+    };
+  }
+  onClose() {
+    this.contentEl.empty();
+    this.resolve(false);
+  }
+};
+
+// src/ui/baseline-orphan-modal.ts
+var import_obsidian2 = require("obsidian");
+var BaselineOrphanModal = class extends import_obsidian2.Modal {
+  constructor(app, paths) {
+    super(app);
+    this.resolve = () => {
+    };
+    this.decisions = {};
+    this.settled = false;
+    this.paths = paths;
+  }
+  openAndWait() {
+    return new Promise((resolve) => {
+      this.resolve = resolve;
+      this.open();
+    });
+  }
+  finish(all) {
+    var _a;
+    if (this.settled) return;
+    this.settled = true;
+    const out = {};
+    for (const p of this.paths) {
+      out[p] = (_a = all != null ? all : this.decisions[p]) != null ? _a : "keep";
+    }
+    this.resolve(out);
+    this.close();
+  }
+  onOpen() {
+    var _a, _b;
+    (_b = (_a = this.modalEl) == null ? void 0 : _a.addClass) == null ? void 0 : _b.call(_a, "cms-modal");
+    const el = this.contentEl;
+    el.empty();
+    el.createEl("h3", { text: "\u8FD9\u4E9B\u6587\u4EF6\u4E91\u7AEF\u6CA1\u6709" });
+    el.createEl("p", {
+      text: `\u91CD\u5EFA\u57FA\u7EBF\u540E\uFF0C\u53D1\u73B0 ${this.paths.length} \u4E2A\u6587\u4EF6\u5728\u672C\u5730\u6709\u3001\u4F46\u5F53\u524D\u4E91\u7AEF\u5B8C\u6574\u6E05\u5355\u91CC\u6CA1\u6709\uFF08\u5220\u9664\u8BB0\u5F55\u53EF\u80FD\u5DF2\u8FC7\u671F\uFF09\u3002\u8BF7\u9009\u62E9\u600E\u4E48\u5904\u7406\uFF0C\u4E0D\u4F1A\u81EA\u52A8\u4E0A\u4F20\u3002`
+    });
+    el.createEl("p", {
+      text: "\u7559\u672C\u5730\uFF1A\u53EA\u7559\u5728\u8FD9\u53F0\u8BBE\u5907\u3002\u6392\u9664\uFF1A\u52A0\u5165\u4E0D\u540C\u6B65\u5217\u8868\u3002\u4E0A\u4F20\uFF1A\u4F5C\u4E3A\u65B0\u6587\u4EF6\u4F20\u5230\u4E91\u7AEF\u3002\u5173\u6389\u7A97\u53E3\u7B49\u4E8E\u5168\u90E8\u7559\u672C\u5730\u3002",
+      cls: "setting-item-description"
+    });
+    const bulk = el.createDiv({ cls: "modal-button-container" });
+    const keepAll = bulk.createEl("button", { text: "\u5168\u90E8\u7559\u672C\u5730" });
+    keepAll.onclick = () => this.finish("keep");
+    const exclAll = bulk.createEl("button", { text: "\u5168\u90E8\u6392\u9664" });
+    exclAll.onclick = () => this.finish("exclude");
+    const upAll = bulk.createEl("button", { text: "\u5168\u90E8\u4E0A\u4F20", cls: "mod-cta" });
+    upAll.onclick = () => this.finish("upload");
+    const box = el.createDiv();
+    box.style.maxHeight = "min(50vh, 420px)";
+    box.style.overflowY = "auto";
+    box.style.margin = "8px 0 12px";
+    const paintRow = (row2, path) => {
+      const cur = this.decisions[path] || "";
+      row2.empty();
+      row2.style.display = "flex";
+      row2.style.alignItems = "center";
+      row2.style.flexWrap = "wrap";
+      row2.style.gap = "8px";
+      row2.style.padding = "6px 0";
+      row2.style.borderBottom = "1px solid var(--background-modifier-border)";
+      const name = row2.createEl("span", { text: path });
+      name.style.flex = "1 1 180px";
+      name.style.fontSize = "13px";
+      name.style.wordBreak = "break-all";
+      if (cur) {
+        name.style.color = "var(--text-muted)";
+        const mark = row2.createEl("span", {
+          text: cur === "keep" ? "\u7559\u672C\u5730" : cur === "exclude" ? "\u6392\u9664" : "\u4E0A\u4F20"
+        });
+        mark.style.fontSize = "11px";
+        mark.style.color = "var(--text-muted)";
+      }
+      const mk = (label, d, cls) => {
+        var _a2, _b2;
+        const b = row2.createEl("button", { text: label });
+        if (cls) (_a2 = b.addClass) == null ? void 0 : _a2.call(b, cls);
+        if (cur === d) (_b2 = b.setAttribute) == null ? void 0 : _b2.call(b, "disabled", "true");
+        b.onclick = () => {
+          this.decisions[path] = d;
+          paintRow(row2, path);
+        };
+      };
+      mk("\u7559\u672C\u5730", "keep");
+      mk("\u6392\u9664", "exclude");
+      mk("\u4E0A\u4F20", "upload");
+    };
+    for (const p of this.paths) {
+      const row2 = box.createDiv();
+      paintRow(row2, p);
+    }
+    const row = el.createDiv({ cls: "modal-button-container" });
+    const cancel = row.createEl("button", { text: "\u5168\u90E8\u7559\u672C\u5730\u5E76\u5173\u95ED" });
+    cancel.onclick = () => this.finish("keep");
+    const done = row.createEl("button", { text: "\u5B8C\u6210", cls: "mod-cta" });
+    done.onclick = () => this.finish();
+  }
+  onClose() {
+    var _a;
+    this.contentEl.empty();
+    if (this.settled) return;
+    this.settled = true;
+    const out = {};
+    for (const p of this.paths) out[p] = (_a = this.decisions[p]) != null ? _a : "keep";
+    this.resolve(out);
+  }
+};
+
+// src/ui/note-search-modal.ts
+var import_obsidian3 = require("obsidian");
+var NoteSearchModal = class extends import_obsidian3.Modal {
+  constructor(plugin) {
+    super(plugin.app);
+    this.scope = "current";
+    this.hits = [];
+    /** 已经铺到列表里的条数，渐进搜索时只往后追加 */
+    this.rendered = 0;
+    /** 列表里还是上一次的结果，等新结果第一批到达时再整体替换 */
+    this.staleList = false;
+    this.selected = 0;
+    this.truncated = false;
+    this.searching = false;
+    this.composing = false;
+    this.seq = 0;
+    this.query = "";
+    this.timer = null;
+    this.paintTimer = null;
+    this.rememberTimer = null;
+    this.inputEl = null;
+    this.listEl = null;
+    this.statusEl = null;
+    this.scopeBtns = {};
+    this.plugin = plugin;
+    const f = plugin.app.workspace.getActiveFile();
+    this.scope = f && f.extension === "md" ? "current" : "vault";
+  }
+  onOpen() {
+    var _a, _b, _c, _d;
+    (_b = (_a = this.modalEl) == null ? void 0 : _a.addClass) == null ? void 0 : _b.call(_a, "cms-modal");
+    (_d = (_c = this.modalEl) == null ? void 0 : _c.addClass) == null ? void 0 : _d.call(_c, "cms-search-modal");
+    const el = this.contentEl;
+    el.empty();
+    el.createEl("h3", { text: "\u641C\u7D22\u7B14\u8BB0" });
+    const box = el.createDiv({ cls: "cms-search-box" });
+    this.inputEl = box.createEl("input", {
+      type: "text",
+      placeholder: "\u8F93\u5165\u5173\u952E\u8BCD\uFF0C\u8FB9\u6253\u8FB9\u641C\u2026"
+    });
+    this.inputEl.addEventListener("compositionstart", () => {
+      this.composing = true;
+    });
+    this.inputEl.addEventListener("compositionend", () => {
+      this.composing = false;
+      this.schedule(0);
+    });
+    this.inputEl.addEventListener("input", () => {
+      if (!this.composing) this.schedule(120);
+    });
+    this.inputEl.addEventListener("keydown", (e) => this.onKey(e));
+    const scopeBar = el.createDiv({ cls: "cms-search-scope" });
+    const mk = (key, label) => {
+      const b = scopeBar.createEl("button", { text: label });
+      b.tabIndex = -1;
+      b.addEventListener("pointerdown", (e) => e.preventDefault());
+      b.addEventListener("mousedown", (e) => e.preventDefault());
+      b.onclick = () => {
+        if (this.scope === key) return;
+        this.scope = key;
+        this.schedule(0);
+      };
+      this.scopeBtns[key] = b;
+    };
+    mk("current", "\u5F53\u524D\u7B14\u8BB0");
+    mk("vault", "\u5168\u90E8\u7B14\u8BB0");
+    this.statusEl = el.createDiv({ cls: "cms-search-status" });
+    this.listEl = el.createDiv({ cls: "cms-search-list" });
+    this.renderAll();
+    window.setTimeout(() => {
+      var _a2, _b2;
+      return (_b2 = (_a2 = this.inputEl) == null ? void 0 : _a2.focus) == null ? void 0 : _b2.call(_a2);
+    }, 80);
+  }
+  onClose() {
+    if (this.timer) window.clearTimeout(this.timer);
+    if (this.paintTimer) window.clearTimeout(this.paintTimer);
+    if (this.rememberTimer) window.clearTimeout(this.rememberTimer);
+    this.timer = null;
+    this.paintTimer = null;
+    this.rememberTimer = null;
+    this.contentEl.empty();
+  }
+  onKey(e) {
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      this.move(1);
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      this.move(-1);
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      const hit = this.hits[this.selected];
+      if (hit) void this.openHit(hit);
+    }
+  }
+  move(delta) {
+    if (!this.hits.length) return;
+    this.selected = (this.selected + delta + this.hits.length) % this.hits.length;
+    this.paintSelection();
+  }
+  /** 每次按键重置计时器：连续输入只搜最后一次，延迟很短，手感仍是实时 */
+  schedule(delay) {
+    var _a, _b;
+    if (this.timer) window.clearTimeout(this.timer);
+    if (this.rememberTimer) {
+      window.clearTimeout(this.rememberTimer);
+      this.rememberTimer = null;
+    }
+    this.query = ((_b = (_a = this.inputEl) == null ? void 0 : _a.value) != null ? _b : "").trim();
+    this.timer = window.setTimeout(() => void this.search(), delay);
+  }
+  hasCurrentNote() {
+    const f = this.app.workspace.getActiveFile();
+    return !!f && f.extension === "md";
+  }
+  async search() {
+    var _a, _b, _c, _d, _e, _f;
+    const q = this.query.toLowerCase();
+    this.seq++;
+    const seq = this.seq;
+    this.hits = [];
+    this.rendered = 0;
+    this.selected = 0;
+    this.truncated = false;
+    this.paintScope();
+    if (!q) {
+      this.searching = false;
+      this.renderAll();
+      return;
+    }
+    this.searching = true;
+    this.staleList = !!(this.listEl && this.listEl.children.length);
+    this.updateStatus();
+    const active = this.app.workspace.getActiveFile();
+    const files = this.scope === "current" ? active && active.extension === "md" ? [active] : [] : [].concat((_c = (_b = (_a = this.app.vault).getMarkdownFiles) == null ? void 0 : _b.call(_a)) != null ? _c : []);
+    if (!files.length) {
+      this.searching = false;
+      this.updateStatus();
+      return;
+    }
+    files.sort((a, b) => String(a.path).localeCompare(String(b.path)));
+    const maxTotal = 300;
+    const maxPerFile = 20;
+    const batch = 8;
+    for (let i = 0; i < files.length; i += batch) {
+      const slice = files.slice(i, i + batch);
+      const texts = await Promise.all(
+        slice.map(async (f) => {
+          var _a2, _b2, _c2;
+          try {
+            if (this.scope === "current") {
+              const view = (_a2 = this.app.workspace.activeLeaf) == null ? void 0 : _a2.view;
+              if (((_b2 = view == null ? void 0 : view.file) == null ? void 0 : _b2.path) === f.path && ((_c2 = view.editor) == null ? void 0 : _c2.getValue)) {
+                return String(view.editor.getValue());
+              }
+            }
+            return await this.app.vault.cachedRead(f);
+          } catch (e) {
+            return "";
+          }
+        })
+      );
+      if (seq !== this.seq) return;
+      for (let k = 0; k < slice.length && this.hits.length < maxTotal; k++) {
+        const lines = String((_d = texts[k]) != null ? _d : "").split(/\r?\n/);
+        let per = 0;
+        for (let n = 0; n < lines.length && per < maxPerFile && this.hits.length < maxTotal; n++) {
+          if (lines[n] && lines[n].toLowerCase().indexOf(q) >= 0) {
+            this.hits.push({ file: slice[k], line: n, text: lines[n] });
+            per++;
+          }
+        }
+      }
+      if (this.hits.length >= maxTotal) {
+        this.truncated = true;
+        break;
+      }
+      this.schedulePaint();
+    }
+    if (seq !== this.seq) return;
+    this.searching = false;
+    if (!this.hits.length && this.staleList) {
+      (_f = (_e = this.listEl) == null ? void 0 : _e.empty) == null ? void 0 : _f.call(_e);
+      this.staleList = false;
+    }
+    this.paintProgress();
+    this.scheduleRemember();
+  }
+  updateStatus() {
+    if (!this.statusEl) return;
+    if (!this.query) {
+      this.statusEl.setText("\u8F93\u5165\u5173\u952E\u8BCD\uFF0C\u8FB9\u6253\u8FB9\u641C");
+      return;
+    }
+    if (this.scope === "current" && !this.hasCurrentNote()) {
+      this.statusEl.setText("\u5F53\u524D\u6CA1\u6709\u6253\u5F00\u7684\u7B14\u8BB0\uFF0C\u70B9\u300C\u5168\u90E8\u7B14\u8BB0\u300D\u641C\u5168\u5E93");
+      return;
+    }
+    if (this.searching) {
+      this.statusEl.setText(`\u641C\u7D22\u4E2D\u2026\u3000\u5DF2\u627E\u5230 ${this.hits.length} \u6761`);
+      return;
+    }
+    if (!this.hits.length) {
+      this.statusEl.setText(`\u6CA1\u6709\u627E\u5230\u300C${this.query}\u300D`);
+      return;
+    }
+    this.statusEl.setText(
+      `\u5171 ${this.hits.length} \u6761${this.truncated ? "\uFF08\u5DF2\u8FBE\u4E0A\u9650\uFF0C\u53EA\u663E\u793A\u524D 300 \u6761\uFF09" : ""}\u3000\u2191\u2193 \u9009\u62E9\uFF0CEnter \u8DF3\u8F6C`
+    );
+  }
+  paintScope() {
+    for (const key of ["current", "vault"]) {
+      const b = this.scopeBtns[key];
+      if (b) b.classList.toggle("is-active", this.scope === key);
+    }
+  }
+  /** 关键词/范围变化时整表重建；空输入时显示最近搜索 */
+  renderAll() {
+    this.paintScope();
+    this.staleList = false;
+    if (!this.query) {
+      this.updateStatus();
+      this.renderHistory();
+      return;
+    }
+    if (!this.listEl) return;
+    this.listEl.empty();
+    this.rendered = 0;
+    this.listEl.scrollTop = 0;
+    this.appendRows();
+    this.updateStatus();
+  }
+  /** 渐进结果最多 60ms 刷一次，避免每批都重排 */
+  schedulePaint() {
+    if (this.paintTimer) return;
+    this.paintTimer = window.setTimeout(() => {
+      this.paintTimer = null;
+      this.paintProgress();
+    }, 60);
+  }
+  /** 搜索过程中只往后追加，不从头上重建，列表不会跳 */
+  paintProgress() {
+    if (!this.listEl) return;
+    this.appendRows();
+    this.updateStatus();
+  }
+  appendRows() {
+    var _a, _b;
+    if (!this.listEl || !this.hits.length || this.rendered >= this.hits.length) return;
+    if (this.staleList) {
+      this.listEl.empty();
+      this.listEl.scrollTop = 0;
+      this.staleList = false;
+    }
+    const frag = document.createDocumentFragment();
+    for (let idx = this.rendered; idx < this.hits.length; idx++) {
+      const hit = this.hits[idx];
+      const row = document.createElement("div");
+      row.className = "cms-search-hit" + (idx === this.selected ? " is-selected" : "");
+      const meta = document.createElement("div");
+      meta.className = "cms-search-meta";
+      meta.textContent = (this.scope === "current" ? String((_b = (_a = hit.file.basename) != null ? _a : hit.file.name) != null ? _b : "") + " \xB7 " : String(hit.file.path) + " \xB7 ") + `\u7B2C ${hit.line + 1} \u884C`;
+      const line = document.createElement("div");
+      line.className = "cms-search-line";
+      appendSearchHighlight(line, clipSearchLine(hit.text, this.query), this.query);
+      row.appendChild(meta);
+      row.appendChild(line);
+      row.addEventListener("click", () => void this.openHit(hit));
+      row.addEventListener("mouseenter", () => {
+        this.selected = idx;
+        this.paintSelection();
+      });
+      frag.appendChild(row);
+    }
+    this.rendered = this.hits.length;
+    this.listEl.appendChild(frag);
+  }
+  paintSelection() {
+    var _a;
+    if (!this.listEl) return;
+    const rows = this.listEl.children;
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
+      row.classList.toggle("is-selected", i === this.selected);
+    }
+    const cur = rows[this.selected];
+    (_a = cur == null ? void 0 : cur.scrollIntoView) == null ? void 0 : _a.call(cur, { block: "nearest" });
+  }
+  /* ---------- 最近搜索 ---------- */
+  renderHistory() {
+    var _a;
+    if (!this.listEl) return;
+    this.listEl.empty();
+    this.rendered = 0;
+    const list = (_a = this.plugin.settings.searchHistory) != null ? _a : [];
+    if (!list.length) {
+      const empty = document.createElement("div");
+      empty.className = "cms-search-empty";
+      empty.textContent = "\u8FD8\u6CA1\u6709\u641C\u7D22\u8BB0\u5F55";
+      this.listEl.appendChild(empty);
+      return;
+    }
+    const head = document.createElement("div");
+    head.className = "cms-search-history-head";
+    head.textContent = "\u6700\u8FD1\u641C\u7D22";
+    this.listEl.appendChild(head);
+    list.forEach((word) => {
+      const row = document.createElement("div");
+      row.className = "cms-search-history-item";
+      const label = document.createElement("span");
+      label.textContent = word;
+      const del = document.createElement("button");
+      del.className = "cms-search-history-del";
+      del.textContent = "\xD7";
+      del.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this.removeHistory(word);
+      });
+      row.appendChild(label);
+      row.appendChild(del);
+      row.addEventListener("click", () => {
+        var _a2, _b;
+        if (this.inputEl) this.inputEl.value = word;
+        this.query = word;
+        this.schedule(0);
+        (_b = (_a2 = this.inputEl) == null ? void 0 : _a2.focus) == null ? void 0 : _b.call(_a2);
+      });
+      this.listEl.appendChild(row);
+    });
+    const clear = document.createElement("button");
+    clear.className = "cms-search-history-clear";
+    clear.textContent = "\u6E05\u7A7A\u641C\u7D22\u8BB0\u5F55";
+    clear.addEventListener("click", () => this.clearHistory());
+    this.listEl.appendChild(clear);
+  }
+  rememberQuery(word) {
+    var _a;
+    const w = String(word != null ? word : "").trim();
+    if (!w) return;
+    const list = (_a = this.plugin.settings.searchHistory) != null ? _a : [];
+    if (list[0] === w) return;
+    this.plugin.settings.searchHistory = [w, ...list.filter((x) => x !== w)].slice(0, 12);
+    void this.plugin.persist();
+  }
+  removeHistory(word) {
+    var _a;
+    this.plugin.settings.searchHistory = ((_a = this.plugin.settings.searchHistory) != null ? _a : []).filter((x) => x !== word);
+    void this.plugin.persist();
+    this.renderHistory();
+  }
+  clearHistory() {
+    this.plugin.settings.searchHistory = [];
+    void this.plugin.persist();
+    this.renderHistory();
+  }
+  /** 停下来 0.9 秒还没改词，说明这次搜索是认真的，记进历史 */
+  scheduleRemember() {
+    if (this.rememberTimer) window.clearTimeout(this.rememberTimer);
+    const word = this.query;
+    if (!word || !this.hits.length) return;
+    this.rememberTimer = window.setTimeout(() => {
+      this.rememberTimer = null;
+      if (this.query === word) this.rememberQuery(word);
+    }, 900);
+  }
+  async openHit(hit) {
+    var _a, _b, _c, _d;
+    const line = hit.line;
+    this.rememberQuery(this.query);
+    this.close();
+    try {
+      const leaf = this.app.workspace.getLeaf(false);
+      await leaf.openFile(hit.file, { eState: { line } });
+      const view = (_a = this.app.workspace.activeLeaf) == null ? void 0 : _a.view;
+      if (((_b = view == null ? void 0 : view.getMode) == null ? void 0 : _b.call(view)) === "source" && ((_c = view.editor) == null ? void 0 : _c.setCursor)) {
+        try {
+          view.editor.setCursor({ line, ch: 0 });
+          view.editor.scrollIntoView({ from: { line, ch: 0 }, to: { line, ch: 0 } }, true);
+        } catch (e) {
+        }
+      }
+    } catch (e) {
+      new import_obsidian3.Notice("\u6253\u5F00\u5931\u8D25\uFF1A" + ((_d = e == null ? void 0 : e.message) != null ? _d : e));
+    }
+  }
+};
+
+// src/ui/history-modal.ts
+var import_obsidian4 = require("obsidian");
+var HistoryModal = class extends import_obsidian4.Modal {
+  constructor(plugin, path, data) {
+    super(plugin.app);
+    this.plugin = plugin;
+    this.path = path;
+    this.data = data;
+  }
+  onOpen() {
+    var _a, _b, _c, _d, _e;
+    (_b = (_a = this.modalEl) == null ? void 0 : _a.addClass) == null ? void 0 : _b.call(_a, "cms-modal");
+    const el = this.contentEl;
+    el.empty();
+    el.createEl("h3", { text: "\u7248\u672C\u5386\u53F2\uFF1A" + this.path });
+    const head = (_c = this.data) == null ? void 0 : _c.head;
+    const versions = (_e = (_d = this.data) == null ? void 0 : _d.versions) != null ? _e : [];
+    if (!versions.length) {
+      el.createEl("p", { text: "\u8FD9\u4E2A\u6587\u4EF6\u5728\u670D\u52A1\u7AEF\u8FD8\u6CA1\u6709\u5386\u53F2\u7248\u672C\u3002" });
+      return;
+    }
+    const pre = el.createEl("pre");
+    pre.style.whiteSpace = "pre-wrap";
+    pre.style.maxHeight = "300px";
+    pre.style.overflow = "auto";
+    pre.style.fontSize = "12px";
+    pre.style.background = "var(--background-secondary)";
+    pre.style.padding = "8px";
+    pre.setText("\u70B9\u67D0\u4E00\u7248\u672C\u7684\u300C\u770B\u5DEE\u5F02\u300D\uFF0C\u8FD9\u91CC\u663E\u793A\u548C\u5F53\u524D\u7248\u672C\u7684\u5BF9\u6BD4");
+    const list = el.createDiv();
+    versions.forEach((v) => {
+      const row = list.createDiv();
+      row.style.display = "flex";
+      row.style.alignItems = "center";
+      row.style.gap = "8px";
+      row.style.padding = "4px 0";
+      row.style.borderBottom = "1px solid var(--background-modifier-border)";
+      const when = new Date((v.ts || 0) * 1e3).toLocaleString();
+      const label = row.createEl("span", {
+        text: `${when}\u3000${v.op}\u3000${v.device}\u3000${v.size}B${v.missing ? "\u3000\u6B63\u6587\u5DF2\u6E05\u7406" : ""}`
+      });
+      label.style.flex = "1";
+      label.style.fontSize = "12px";
+      if (v.missing) label.style.color = "var(--text-muted)";
+      const diffBtn = row.createEl("button", { text: "\u770B\u5DEE\u5F02" });
+      if (v.missing) diffBtn.disabled = true;
+      diffBtn.onclick = async () => {
+        var _a2;
+        pre.setText("\u52A0\u8F7D\u4E2D\u2026");
+        try {
+          pre.setText(await this.plugin.loadDiff(v.hash, head ? head.hash : v.hash));
+        } catch (e) {
+          pre.setText("\u53D6\u5DEE\u5F02\u5931\u8D25\uFF1A" + ((_a2 = e == null ? void 0 : e.message) != null ? _a2 : e));
+        }
+      };
+      const restoreBtn = row.createEl("button", { text: "\u6062\u590D" });
+      if (!v.hash) {
+        restoreBtn.setText("\u65E0\u6B63\u6587");
+        restoreBtn.disabled = true;
+      } else if (v.missing) {
+        restoreBtn.setText("\u5DF2\u8FC7\u671F");
+        restoreBtn.disabled = true;
+      } else if (head && v.hash === head.hash) {
+        restoreBtn.setText("\u5F53\u524D\u7248\u672C");
+        restoreBtn.disabled = true;
+      }
+      restoreBtn.onclick = async () => {
+        var _a2;
+        restoreBtn.setText("\u6062\u590D\u4E2D\u2026");
+        try {
+          await this.plugin.restoreVersion(this.path, v.hash);
+          this.close();
+        } catch (e) {
+          new import_obsidian4.Notice("\u6062\u590D\u5931\u8D25\uFF1A" + ((_a2 = e == null ? void 0 : e.message) != null ? _a2 : e), 8e3);
+          restoreBtn.setText("\u6062\u590D");
+        }
+      };
+    });
+  }
+  onClose() {
+    this.contentEl.empty();
+  }
+};
+
+// src/ui/conflict-list-modal.ts
+var import_obsidian6 = require("obsidian");
+
+// src/ui/conflict-compare-modal.ts
+var import_obsidian5 = require("obsidian");
+var ConflictCompareModal = class extends import_obsidian5.Modal {
+  constructor(plugin, rec) {
+    super(plugin.app);
+    this.plugin = plugin;
+    this.rec = rec;
+  }
+  async onOpen() {
+    var _a, _b, _c, _d, _e;
+    (_b = (_a = this.modalEl) == null ? void 0 : _a.addClass) == null ? void 0 : _b.call(_a, "cms-modal");
+    const el = this.contentEl;
+    el.empty();
+    el.createEl("h3", { text: "\u51B2\u7A81\u5BF9\u6BD4\uFF1A" + this.rec.path });
+    (_d = (_c = this.modalEl) == null ? void 0 : _c.addClass) == null ? void 0 : _d.call(_c, "mod-conflict-compare");
+    const body = el.createDiv();
+    body.setText("\u52A0\u8F7D\u4E24\u4EFD\u539F\u6587\u2026");
+    try {
+      const [oursBuf, theirsBuf] = await Promise.all([
+        this.plugin.fetchBlob(this.rec.oursHash),
+        this.rec.theirsHash ? this.plugin.fetchBlob(this.rec.theirsHash) : Promise.resolve(new ArrayBuffer(0))
+      ]);
+      body.empty();
+      const ours = decodeText(oursBuf);
+      const theirs = decodeText(theirsBuf);
+      if (!ours.ok || !theirs.ok) {
+        body.createEl("p", {
+          text: `\u4E8C\u8FDB\u5236\u6587\u4EF6\uFF0C\u6CA1\u6CD5\u9010\u884C\u5BF9\u6BD4\u3002\u670D\u52A1\u5668\u90A3\u7248 ${oursBuf.byteLength} \u5B57\u8282\uFF0C\u672C\u5730\u63A8\u4E0A\u53BB\u7684 ${theirsBuf.byteLength} \u5B57\u8282\u3002`
+        });
+      } else {
+        this.renderSideBySide(body, ours.text, theirs.text);
+      }
+    } catch (e) {
+      body.setText("\u53D6\u539F\u6587\u5931\u8D25\uFF1A" + ((_e = e == null ? void 0 : e.message) != null ? _e : e));
+    }
+    const bar = el.createDiv();
+    bar.style.display = "flex";
+    bar.style.gap = "8px";
+    bar.style.marginTop = "12px";
+    bar.style.flexWrap = "wrap";
+    const useServer = bar.createEl("button", { text: "\u6574\u4EFD\u7528\u670D\u52A1\u5668\u90A3\u7248" });
+    useServer.onclick = () => this.take("server");
+    const useMine = bar.createEl("button", { text: "\u6574\u4EFD\u7528\u672C\u5730\u7248" });
+    useMine.onclick = () => this.take("mine");
+    const edit = bar.createEl("button", { text: "\u4FDD\u7559\u5F53\u524D\u4E3B\u6587\u4EF6\uFF0C\u624B\u52A8\u4FEE\u6539" });
+    edit.onclick = async () => {
+      const f = this.plugin.app.vault.getAbstractFileByPath(this.rec.path);
+      const ws = this.plugin.app.workspace;
+      if (f) await ws.getLeaf(false).openFile(f);
+      this.close();
+    };
+  }
+  async take(side) {
+    var _a, _b;
+    const hash = side === "server" ? this.rec.oursHash : this.rec.theirsHash;
+    if (!hash) {
+      new import_obsidian5.Notice("\u6CA1\u6709\u8FD9\u4E00\u7248\u7684\u5185\u5BB9");
+      return;
+    }
+    try {
+      await this.plugin.restoreVersion(this.rec.path, hash, (_a = this.rec.conflictPath) != null ? _a : "");
+      this.close();
+    } catch (e) {
+      new import_obsidian5.Notice("\u64CD\u4F5C\u5931\u8D25\uFF1A" + ((_b = e == null ? void 0 : e.message) != null ? _b : e), 8e3);
+    }
+  }
+  renderSideBySide(el, serverText, myText) {
+    const a = serverText.split("\n");
+    const b = myText.split("\n");
+    const head = el.createDiv({ cls: "cms-conflict-head" });
+    head.style.display = "grid";
+    head.style.gap = "8px";
+    head.style.fontSize = "12px";
+    head.style.fontWeight = "600";
+    head.createEl("div", { text: `\u670D\u52A1\u5668\u90A3\u7248\uFF08${a.length} \u884C\uFF09` });
+    head.createEl("div", { text: `\u672C\u5730\u63A8\u4E0A\u53BB\u7684\uFF08${b.length} \u884C\uFF09` });
+    if (a.length > 800 || b.length > 800) {
+      el.createEl("p", { text: "\u6587\u4EF6\u592A\u957F\uFF08\u8D85\u8FC7 800 \u884C\uFF09\uFF0C\u6539\u7528\u5DEE\u5F02\u6458\u8981\u663E\u793A\u3002" });
+      const pre = el.createEl("pre");
+      pre.style.whiteSpace = "pre-wrap";
+      pre.style.fontSize = "12px";
+      pre.style.maxHeight = "480px";
+      pre.style.overflow = "auto";
+      pre.style.background = "var(--background-secondary)";
+      pre.style.padding = "8px";
+      pre.setText("\u52A0\u8F7D\u4E2D\u2026");
+      this.plugin.loadDiff(this.rec.oursHash, this.rec.theirsHash).then((d) => pre.setText(d || "\uFF08\u6CA1\u6709\u53EF\u89C1\u5DEE\u5F02\uFF09")).catch((e) => {
+        var _a;
+        return pre.setText("\u53D6\u5DEE\u5F02\u5931\u8D25\uFF1A" + ((_a = e == null ? void 0 : e.message) != null ? _a : e));
+      });
+      return;
+    }
+    const rows = alignLines(a, b);
+    const diffCount = rows.filter((r) => r.kind !== "eq").length;
+    const info = el.createEl("p", {
+      text: diffCount ? `\u6709 ${diffCount} \u884C\u4E0D\u4E00\u6837\uFF08\u5DE6\u8FB9\u7EA2\uFF1D\u53EA\u6709\u670D\u52A1\u5668\u6709\uFF0C\u53F3\u8FB9\u7EFF\uFF1D\u53EA\u6709\u672C\u5730\u6709\uFF09` : "\u4E24\u8FB9\u5185\u5BB9\u4E00\u6837"
+    });
+    info.style.fontSize = "12px";
+    info.style.color = "var(--text-muted)";
+    const grid = el.createDiv({ cls: "cms-conflict-cols" });
+    grid.style.display = "grid";
+    grid.style.gap = "0 8px";
+    grid.style.fontFamily = "var(--font-monospace)";
+    grid.style.fontSize = "12px";
+    grid.style.maxHeight = "480px";
+    grid.style.overflow = "auto";
+    grid.style.border = "1px solid var(--background-modifier-border)";
+    grid.style.padding = "6px";
+    rows.forEach((r) => {
+      const left = grid.createDiv({ text: r.l === null ? "" : r.l });
+      const right = grid.createDiv({ text: r.r === null ? "" : r.r });
+      left.style.whiteSpace = "pre-wrap";
+      right.style.whiteSpace = "pre-wrap";
+      if (r.kind === "del") left.style.background = "rgba(255,80,80,0.18)";
+      if (r.kind === "add") right.style.background = "rgba(80,200,120,0.18)";
+    });
+  }
+  onClose() {
+    this.contentEl.empty();
+  }
+};
+
+// src/ui/conflict-list-modal.ts
+var ConflictListModal = class extends import_obsidian6.Modal {
+  constructor(plugin) {
+    super(plugin.app);
+    this.plugin = plugin;
+  }
+  onOpen() {
+    var _a, _b;
+    (_b = (_a = this.modalEl) == null ? void 0 : _a.addClass) == null ? void 0 : _b.call(_a, "cms-modal");
+    const el = this.contentEl;
+    el.empty();
+    el.createEl("h3", { text: "\u672A\u5904\u7406\u7684\u51B2\u7A81" });
+    const list = this.plugin.conflicts;
+    if (list.length) {
+      el.createEl("p", {
+        text: "\u8FD9\u4E9B\u6587\u4EF6\u4E24\u8FB9\u90FD\u6539\u8FC7\u540C\u4E00\u5904\u3002\u4E3B\u6587\u4EF6\u4FDD\u7559\u670D\u52A1\u7AEF\u5E72\u51C0\u7248\uFF0C\u672C\u5730\u6539\u52A8\u5728 (conflict \u2026) \u526F\u672C\u91CC\uFF1B\u70B9\u300C\u5E76\u6392\u5BF9\u6BD4\u300D\u770B\u4E24\u4EFD\u539F\u6587\uFF0C\u518D\u51B3\u5B9A\u7528\u54EA\u4EFD\u3002"
+      });
+      const box = el.createDiv();
+      list.forEach((rec) => {
+        const row = box.createDiv();
+        row.style.display = "flex";
+        row.style.alignItems = "center";
+        row.style.flexWrap = "wrap";
+        row.style.gap = "8px";
+        row.style.padding = "6px 0";
+        row.style.borderBottom = "1px solid var(--background-modifier-border)";
+        const name = row.createEl("span", { text: rec.path });
+        name.style.flex = "1 1 220px";
+        name.style.fontSize = "13px";
+        name.style.wordBreak = "break-all";
+        const when = row.createEl("span", {
+          text: new Date(rec.ts).toLocaleString()
+        });
+        when.style.fontSize = "11px";
+        when.style.color = "var(--text-muted)";
+        const btn = row.createEl("button", { text: "\u5E76\u6392\u5BF9\u6BD4" });
+        btn.onclick = () => {
+          this.close();
+          new ConflictCompareModal(this.plugin, rec).open();
+        };
+        const af = this.plugin.app.vault.getAbstractFileByPath(rec.path);
+        if (af instanceof import_obsidian6.TFile || typeof (af == null ? void 0 : af.extension) === "string") {
+          const fix = row.createEl("button", { text: "\u5904\u7406" });
+          fix.onclick = () => {
+            var _a2;
+            this.close();
+            void this.plugin.openConflictResolver(af, (_a2 = rec.conflictPath) != null ? _a2 : "");
+          };
+        }
+        if (rec.conflictPath) {
+          const del = row.createEl("button", { text: "\u5220\u9664\u526F\u672C" });
+          let delArmed = false;
+          del.onclick = async () => {
+            if (!delArmed) {
+              delArmed = true;
+              del.setText("\u518D\u70B9\u4E00\u6B21\u5220\u9664");
+              globalThis.setTimeout(() => {
+                if (!delArmed) return;
+                delArmed = false;
+                del.setText("\u5220\u9664\u526F\u672C");
+              }, 5e3);
+              return;
+            }
+            delArmed = false;
+            del.setText("\u5220\u9664\u4E2D\u2026");
+            const ok = await this.plugin.deleteConflictCopy(rec);
+            if (ok) {
+              this.close();
+              if (this.plugin.conflicts.length) this.plugin.showConflicts();
+            } else {
+              del.setText("\u5220\u9664\u526F\u672C");
+            }
+          };
+        }
+      });
+    } else {
+      el.createEl("p", { text: "\u6CA1\u6709\u672A\u5904\u7406\u7684\u51B2\u7A81\u8BB0\u5F55\u3002\u4E0B\u9762\u4ECD\u53EF\u6E05\u7406\u9057\u7559\u7684 (conflict \u2026) \u526F\u672C\u3002" });
+    }
+    const clear = el.createEl("button", { text: "\u6E05\u7406\u53EF\u6E05\u8BB0\u5F55\u4E0E\u91CD\u590D\u526F\u672C" });
+    clear.style.marginTop = "12px";
+    let clearArmed = false;
+    clear.onclick = async () => {
+      if (!clearArmed) {
+        clearArmed = true;
+        clear.setText("\u518D\u70B9\u4E00\u6B21\u786E\u8BA4\u6E05\u7406");
+        globalThis.setTimeout(() => {
+          if (!clearArmed) return;
+          clearArmed = false;
+          clear.setText("\u6E05\u7406\u53EF\u6E05\u8BB0\u5F55\u4E0E\u91CD\u590D\u526F\u672C");
+        }, 5e3);
+        return;
+      }
+      clearArmed = false;
+      clear.setText("\u6E05\u7406\u4E2D\u2026");
+      clear.disabled = true;
+      const r = await this.plugin.clearConflictRecords();
+      new import_obsidian6.Notice(
+        `\u5DF2\u6E05\u7406 ${r.removed} \u6761\u8BB0\u5F55/\u526F\u672C\uFF1B${r.kept} \u4E2A\u5185\u5BB9\u4E0D\u540C\u7684\u526F\u672C\u4ECD\u4FDD\u7559\uFF0C\u53EF\u9010\u6761\u5220\u9664`,
+        8e3
+      );
+      this.close();
+      if (this.plugin.conflicts.length) this.plugin.showConflicts();
+    };
+    const archive = el.createEl("button", { text: "\u6E05\u7406\u5B8C\u5168\u91CD\u590D\u7684\u51B2\u7A81\u526F\u672C" });
+    archive.style.marginTop = "12px";
+    archive.style.marginLeft = "8px";
+    let armed = false;
+    archive.onclick = async () => {
+      if (!armed) {
+        armed = true;
+        archive.setText("\u518D\u70B9\u4E00\u6B21\u786E\u8BA4\u5F52\u6863");
+        return;
+      }
+      archive.setText("\u6E05\u7406\u4E2D\u2026");
+      archive.disabled = true;
+      const r = await this.plugin.archiveConflictCopies();
+      new import_obsidian6.Notice(
+        r.removed || r.kept ? `\u5DF2\u6E05\u7406 ${r.removed} \u4E2A\u5B8C\u5168\u91CD\u590D\u7684\u51B2\u7A81\u526F\u672C\uFF1B${r.kept} \u4E2A\u5185\u5BB9\u4E0D\u540C\u6216\u4E3B\u6587\u4EF6\u7F3A\u5931\uFF0C\u5DF2\u4FDD\u7559` : "\u6CA1\u6709\u627E\u5230\u51B2\u7A81\u526F\u672C",
+        8e3
+      );
+      this.close();
+    };
+  }
+  onClose() {
+    this.contentEl.empty();
+  }
+};
+
+// src/ui/conflict-resolve-modal.ts
+var import_obsidian7 = require("obsidian");
+var ConflictResolveModal = class extends import_obsidian7.Modal {
+  constructor(plugin, file, text, hunks, conflictPath = "") {
+    super(plugin.app);
+    this.plugin = plugin;
+    this.file = file;
+    this.text = text;
+    this.hunks = hunks;
+    this.choices = hunks.map(() => "both");
+    this.conflictPath = conflictPath;
+  }
+  onOpen() {
+    var _a, _b, _c, _d;
+    (_b = (_a = this.modalEl) == null ? void 0 : _a.addClass) == null ? void 0 : _b.call(_a, "cms-modal");
+    (_d = (_c = this.modalEl) == null ? void 0 : _c.addClass) == null ? void 0 : _d.call(_c, "cms-conflict-resolve");
+    const el = this.contentEl;
+    el.empty();
+    el.createEl("h3", { text: `\u89E3\u51B3\u51B2\u7A81\uFF1A${this.file.path}` });
+    el.createEl("p", {
+      text: `\u5171 ${this.hunks.length} \u5904\u51B2\u7A81\u3002\u9010\u6BB5\u9009\u62E9\u8981\u4FDD\u7559\u7684\u5185\u5BB9\uFF0C\u70B9\u201C\u5E94\u7528\u201D\u540E\u76F4\u63A5\u6539\u6B63\u6587\u3002`
+    });
+    const list = el.createDiv({ cls: "cms-conflict-list" });
+    this.hunks.forEach((h, i) => {
+      var _a2;
+      const box = list.createDiv({ cls: "cms-conflict-hunk" });
+      const head = box.createDiv({ cls: "cms-conflict-hunk-head" });
+      head.createSpan({ cls: "cms-conflict-hunk-no", text: `\u7B2C ${i + 1} \u5904` });
+      const btns = head.createDiv({ cls: "cms-conflict-hunk-btns" });
+      const mk = (key, text) => {
+        const b = btns.createEl("button", { text });
+        const paint = () => {
+          var _a3, _b2;
+          (_a3 = btns.querySelectorAll) == null ? void 0 : _a3.call(btns, "button").forEach((x) => {
+            var _a4;
+            return (_a4 = x.removeClass) == null ? void 0 : _a4.call(x, "is-on");
+          });
+          (_b2 = b.addClass) == null ? void 0 : _b2.call(b, "is-on");
+        };
+        b.onclick = () => {
+          this.choices[i] = key;
+          paint();
+        };
+        return b;
+      };
+      const bOurs = mk("ours", "\u7528\u670D\u52A1\u5668\u90A3\u7248");
+      const bTheirs = mk("theirs", "\u7528\u672C\u5730");
+      const bBoth = mk("both", "\u4E24\u8FB9\u90FD\u8981");
+      (_a2 = bBoth.addClass) == null ? void 0 : _a2.call(bBoth, "is-on");
+      const cols = box.createDiv({ cls: "cms-conflict-cols" });
+      const side = (title, lines) => {
+        const col = cols.createDiv({ cls: "cms-conflict-col" });
+        col.createDiv({ cls: "cms-conflict-col-title", text: title });
+        const pre = col.createEl("pre", { cls: "cms-conflict-pre" });
+        const body = lines.join("\n");
+        pre.setText(body.length > 600 ? body.slice(0, 600) + "\n\u2026" : body || "\uFF08\u7A7A\uFF09");
+      };
+      side("\u670D\u52A1\u5668\u90A3\u7248", h.ours);
+      side("\u672C\u5730\u63A8\u4E0A\u53BB\u7684", h.theirs);
+    });
+    const bar = el.createDiv({ cls: "cms-conflict-actions" });
+    const apply = bar.createEl("button", { cls: "mod-cta", text: "\u5E94\u7528" });
+    apply.onclick = async () => {
+      var _a2;
+      apply.setText("\u5E94\u7528\u4E2D\u2026");
+      try {
+        const nowText = await this.plugin.app.vault.read(this.file);
+        if (nowText !== this.text) {
+          new import_obsidian7.Notice("\u6587\u4EF6\u5728\u89E3\u51B3\u8FC7\u7A0B\u4E2D\u5DF2\u88AB\u4FEE\u6539\uFF0C\u5DF2\u4E2D\u6B62\uFF1B\u8BF7\u91CD\u65B0\u6253\u5F00\u51B2\u7A81\u89E3\u51B3", 1e4);
+          apply.setText("\u5E94\u7528");
+          return;
+        }
+        const lines = this.text.split("\n");
+        for (let i = this.hunks.length - 1; i >= 0; i--) {
+          const h = this.hunks[i];
+          const pick = this.choices[i];
+          const repl = pick === "ours" ? h.ours : pick === "theirs" ? h.theirs : [...h.ours, ...h.theirs];
+          lines.splice(h.start, h.end - h.start + 1, ...repl);
+        }
+        await this.plugin.app.vault.modify(this.file, lines.join("\n"));
+        const rec = this.plugin.conflicts.find(
+          (c) => this.conflictPath ? c.conflictPath === this.conflictPath : c.path === this.file.path
+        );
+        let copyDeleted = true;
+        if (rec == null ? void 0 : rec.conflictPath) {
+          copyDeleted = await this.plugin.deleteConflictCopy(rec, false);
+        }
+        if (copyDeleted) {
+          const usedCopy = this.conflictPath || (rec == null ? void 0 : rec.conflictPath) || "";
+          this.plugin.conflicts = this.plugin.conflicts.filter((c) => {
+            if (usedCopy) return c.conflictPath !== usedCopy;
+            return c.path !== this.file.path;
+          });
+        }
+        await this.plugin.persist();
+        new import_obsidian7.Notice(
+          copyDeleted ? "\u51B2\u7A81\u5DF2\u89E3\u51B3\uFF0C\u8BB0\u5F97\u7B49\u4E0B\u4E00\u6B21\u540C\u6B65\u628A\u7ED3\u679C\u63A8\u4E0A\u53BB" : "\u6B63\u6587\u5DF2\u4FDD\u5B58\uFF0C\u4F46\u526F\u672C\u5220\u9664\u5931\u8D25\uFF0C\u53EF\u5728\u51B2\u7A81\u5217\u8868\u91CC\u91CD\u8BD5",
+          copyDeleted ? 4e3 : 1e4
+        );
+        this.close();
+      } catch (e) {
+        new import_obsidian7.Notice("\u5E94\u7528\u5931\u8D25\uFF1A" + ((_a2 = e == null ? void 0 : e.message) != null ? _a2 : e), 8e3);
+        apply.setText("\u5E94\u7528");
+      }
+    };
+    const cancel = bar.createEl("button", { text: "\u53D6\u6D88" });
+    cancel.onclick = () => this.close();
+  }
+  onClose() {
+    this.contentEl.empty();
+  }
+};
+
+// src/ui/deleted-modal.ts
+var import_obsidian8 = require("obsidian");
+var DeletedModal = class extends import_obsidian8.Modal {
+  constructor(plugin, list) {
+    super(plugin.app);
+    this.plugin = plugin;
+    this.list = list;
+  }
+  onOpen() {
+    var _a, _b;
+    (_b = (_a = this.modalEl) == null ? void 0 : _a.addClass) == null ? void 0 : _b.call(_a, "cms-modal");
+    const el = this.contentEl;
+    el.empty();
+    el.createEl("h3", { text: "\u6700\u8FD1\u5220\u9664\u7684\u6587\u4EF6 / \u76EE\u5F55" });
+    const files = this.list;
+    if (!files.length) {
+      el.createEl("p", { text: "\u670D\u52A1\u7AEF\u6CA1\u6709\u8FD8\u5728\u4FDD\u7559\u671F\u5185\u7684\u5220\u9664\u8BB0\u5F55\u3002" });
+      return;
+    }
+    el.createEl("p", { text: "\u6062\u590D\u4F1A\u628A\u670D\u52A1\u7AEF\u4E0A\u7684\u65E7\u7248\u672C\u91CD\u65B0\u8BBE\u4E3A\u5F53\u524D\u7248\u672C\uFF0C\u7136\u540E\u540C\u6B65\u5230\u5404\u8BBE\u5907\uFF1B\u76EE\u5F55\u4F1A\u8FDE\u540C\u91CC\u9762\u7684\u6587\u4EF6\u4E00\u8D77\u6062\u590D\uFF0C\u5305\u62EC\u66F4\u65E9\u5355\u72EC\u5220\u9664\u3001\u4F46\u4ECD\u5728\u4FDD\u7559\u671F\u5185\u7684\u5B50\u9879\u3002" });
+    const box = el.createDiv();
+    files.forEach((e) => {
+      var _a2;
+      const row = box.createDiv();
+      row.style.display = "flex";
+      row.style.alignItems = "center";
+      row.style.gap = "8px";
+      row.style.padding = "6px 0";
+      row.style.borderBottom = "1px solid var(--background-modifier-border)";
+      const restoreCount = Number((_a2 = e.restore_count) != null ? _a2 : 0);
+      const label = e.dir ? `${e.path}\uFF08\u76EE\u5F55${restoreCount > 0 ? `\uFF0C\u5C06\u6062\u590D ${restoreCount} \u4E2A\u5B50\u9879` : ""}\uFF09` : e.path;
+      const name = row.createEl("span", { text: label });
+      name.style.flex = "1";
+      name.style.fontSize = "13px";
+      const meta = row.createEl("span", {
+        text: `${new Date((e.updated || 0) * 1e3).toLocaleString()}\u3000${e.device || ""}`
+      });
+      meta.style.fontSize = "11px";
+      meta.style.color = "var(--text-muted)";
+      const btn = row.createEl("button", { text: e.dir ? "\u6062\u590D\u76EE\u5F55" : "\u6062\u590D" });
+      btn.onclick = async () => {
+        var _a3;
+        btn.setText("\u6062\u590D\u4E2D\u2026");
+        try {
+          if (e.dir) await this.plugin.restoreFolder(e.path);
+          else await this.plugin.restoreVersion(e.path, e.hash);
+          this.close();
+        } catch (err) {
+          new import_obsidian8.Notice("\u6062\u590D\u5931\u8D25\uFF1A" + ((_a3 = err == null ? void 0 : err.message) != null ? _a3 : err), 8e3);
+          btn.setText(e.dir ? "\u6062\u590D\u76EE\u5F55" : "\u6062\u590D");
+        }
+      };
+    });
+  }
+  onClose() {
+    this.contentEl.empty();
+  }
+};
+
+// src/ui/failed-paths-modal.ts
+var import_obsidian9 = require("obsidian");
+var FailedPathsModal = class extends import_obsidian9.Modal {
+  constructor(plugin) {
+    super(plugin.app);
+    this.plugin = plugin;
+  }
+  onOpen() {
+    var _a, _b;
+    (_b = (_a = this.modalEl) == null ? void 0 : _a.addClass) == null ? void 0 : _b.call(_a, "cms-modal");
+    const el = this.contentEl;
+    el.empty();
+    el.createEl("h3", { text: "\u540C\u6B65\u5931\u8D25\u7684\u6587\u4EF6" });
+    const paths = Array.from(this.plugin.failedPaths).sort();
+    if (!paths.length) {
+      el.createEl("p", { text: "\u5F53\u524D\u6CA1\u6709\u5931\u8D25\u8BB0\u5F55\u3002\u5931\u8D25\u7684\u6587\u4EF6\u4F1A\u5728\u4E0B\u6B21\u540C\u6B65\u81EA\u52A8\u91CD\u8BD5\u3002" });
+      return;
+    }
+    el.createEl("p", {
+      text: `\u5171 ${paths.length} \u4E2A\u3002\u5931\u8D25\u7684\u6587\u4EF6\u4E0B\u4E00\u8F6E\u4F1A\u81EA\u52A8\u91CD\u8BD5\uFF1B\u5982\u679C\u4E00\u76F4\u5931\u8D25\uFF0C\u5148\u786E\u8BA4\u6587\u4EF6\u662F\u5426\u88AB\u522B\u7684\u7A0B\u5E8F\u5360\u7528\u3001\u662F\u5426\u8D85\u8FC7\u5355\u6587\u4EF6\u4E0A\u9650\u3002`
+    });
+    const pre = el.createEl("pre");
+    pre.style.whiteSpace = "pre-wrap";
+    pre.style.fontSize = "12px";
+    pre.style.maxHeight = "360px";
+    pre.style.overflow = "auto";
+    pre.setText(paths.join("\n"));
+    const btn = el.createEl("button", { text: "\u590D\u5236\u5168\u90E8\u8DEF\u5F84" });
+    btn.onclick = async () => {
+      const text = paths.join("\n");
+      try {
+        await navigator.clipboard.writeText(text);
+        new import_obsidian9.Notice(`\u5DF2\u590D\u5236 ${paths.length} \u4E2A\u8DEF\u5F84`);
+      } catch (e) {
+        try {
+          const ta = document.createElement("textarea");
+          ta.value = text;
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand("copy");
+          ta.remove();
+          new import_obsidian9.Notice(`\u5DF2\u590D\u5236 ${paths.length} \u4E2A\u8DEF\u5F84`);
+        } catch (e2) {
+          new import_obsidian9.Notice("\u590D\u5236\u5931\u8D25\uFF0C\u8BF7\u624B\u52A8\u9009\u4E2D\u4E0A\u9762\u7684\u8DEF\u5F84", 6e3);
+        }
+      }
+    };
+  }
+  onClose() {
+    this.contentEl.empty();
+  }
+};
+
+// src/ui/log-modal.ts
+var import_obsidian10 = require("obsidian");
+var LogModal = class extends import_obsidian10.Modal {
+  constructor(plugin) {
+    super(plugin.app);
+    this.plugin = plugin;
+  }
+  onOpen() {
+    var _a, _b;
+    (_b = (_a = this.modalEl) == null ? void 0 : _a.addClass) == null ? void 0 : _b.call(_a, "cms-modal");
+    const el = this.contentEl;
+    el.empty();
+    el.createEl("h3", { text: "\u6700\u8FD1\u540C\u6B65\u8BB0\u5F55" });
+    if (!this.plugin.logs.length) {
+      el.createEl("p", { text: "\u8FD8\u6CA1\u6709\u8BB0\u5F55\u3002" });
+      return;
+    }
+    const lines = this.plugin.logs.map((l) => {
+      var _a2;
+      const t = new Date(l.ts).toLocaleString();
+      const mark = l.ok ? "\u2713" : "\u2717";
+      return `${t}  ${mark}  rev=${l.rev}  \u4E0A\u4F20${l.push} \u4E0B\u8F7D${l.pull} \u5220\u9664${l.del} \u51B2\u7A81${l.conflict}
+    ${(_a2 = l.msg) != null ? _a2 : ""}`;
+    });
+    const pre = el.createEl("pre");
+    pre.style.whiteSpace = "pre-wrap";
+    pre.style.fontSize = "12px";
+    pre.style.maxHeight = "420px";
+    pre.style.overflow = "auto";
+    pre.setText(lines.join("\n\n"));
+  }
+  onClose() {
+    this.contentEl.empty();
+  }
+};
+
+// src/ui/device-token-modal.ts
+var import_obsidian11 = require("obsidian");
+var DeviceTokenModal = class extends import_obsidian11.Modal {
+  constructor(plugin) {
+    super(plugin.app);
+    this.freshToken = "";
+    this.plugin = plugin;
+  }
+  async onOpen() {
+    var _a, _b, _c, _d;
+    (_b = (_a = this.modalEl) == null ? void 0 : _a.addClass) == null ? void 0 : _b.call(_a, "cms-modal");
+    (_d = (_c = this.modalEl) == null ? void 0 : _c.addClass) == null ? void 0 : _d.call(_c, "cms-tokens");
+    const el = this.contentEl;
+    el.empty();
+    el.createEl("h3", { text: "\u8BBE\u5907\u4EE4\u724C" });
+    el.createEl("p", {
+      cls: "cms-token-intro",
+      text: "\u6BCF\u53F0\u8BBE\u5907\u4E00\u4E2A\u4EE4\u724C\uFF0C\u4E22\u4E86\u5C31\u89E3\u9664\u90A3\u4E00\u53F0\u3002IP \u662F\u670D\u52A1\u5668\u770B\u5230\u7684\u5730\u5740\uFF1BMAC \u5728 iOS \u548C\u6D4F\u89C8\u5668\u91CC\u62FF\u4E0D\u5230\uFF0C\u7528\u63D2\u4EF6\u751F\u6210\u7684\u8BBE\u5907\u6807\u8BC6\u4EE3\u66FF\u3002"
+    });
+    el.createEl("p", {
+      cls: "cms-token-intro",
+      text: "\u7528\u4E3B\u4EE4\u724C\u7684\u8BBE\u5907\u4E5F\u4F1A\u5217\u51FA\u6765\uFF08\u6807\u300C\u4E3B\u4EE4\u724C\u300D\uFF0C\u4E0D\u80FD\u5355\u72EC\u540A\u9500\uFF09\u3002\u60F3\u8BA9\u67D0\u53F0\u8BBE\u5907\u80FD\u88AB\u5355\u72EC\u540A\u9500\uFF0C\u5C31\u7ED9\u5B83\u5EFA\u4E00\u4E2A\u72EC\u7ACB\u4EE4\u724C\u5E76\u5728\u90A3\u53F0\u8BBE\u5907\u4E0A\u66FF\u6362\u3002"
+    });
+    const box = el.createDiv();
+    box.setText("\u8BFB\u53D6\u4E2D\u2026");
+    const fmt = (ts) => {
+      const n = Number(ts != null ? ts : 0);
+      return n > 0 ? new Date(n * 1e3).toLocaleString() : "\u2014";
+    };
+    const refresh = async () => {
+      var _a2;
+      box.setText("\u8BFB\u53D6\u4E2D\u2026");
+      try {
+        const data = await this.plugin.listDevices();
+        box.empty();
+        const addRevoke = (row, id, name) => {
+          const btn = row.createEl("button", { text: "\u89E3\u9664\u6388\u6743" });
+          let armed = false;
+          btn.onclick = async () => {
+            var _a3;
+            if (!armed) {
+              armed = true;
+              btn.setText("\u518D\u70B9\u4E00\u6B21\u786E\u8BA4");
+              globalThis.setTimeout(() => {
+                if (!armed) return;
+                armed = false;
+                try {
+                  btn.setText("\u89E3\u9664\u6388\u6743");
+                } catch (e) {
+                }
+              }, 5e3);
+              return;
+            }
+            armed = false;
+            btn.setText("\u5904\u7406\u4E2D\u2026");
+            try {
+              await this.plugin.revokeToken(id, name);
+              new import_obsidian11.Notice(`\u5DF2\u89E3\u9664\u300C${name}\u300D\u7684\u6388\u6743`);
+              await refresh();
+            } catch (e) {
+              new import_obsidian11.Notice("\u89E3\u9664\u6388\u6743\u5931\u8D25\uFF1A" + ((_a3 = e == null ? void 0 : e.message) != null ? _a3 : e), 8e3);
+              btn.setText("\u89E3\u9664\u6388\u6743");
+            }
+          };
+        };
+        const active = data.tokens.filter((x) => !x.revoked);
+        const history = data.tokens.filter((x) => x.revoked);
+        if (data.supportedDevices) {
+          const devices = data.devices;
+          const used = new Set(devices.map((d) => d.token_id).filter(Boolean));
+          const idle = active.filter((x) => !used.has(x.id));
+          box.createEl("h4", { text: `\u8BBE\u5907\uFF08${devices.length}\uFF09` });
+          if (!devices.length) {
+            box.createEl("p", {
+              cls: "cms-token-empty",
+              text: "\u8FD8\u6CA1\u6709\u8BBE\u5907\u8BB0\u5F55\u3002\u8BBE\u5907\u8FDE\u8FC7\u4E00\u6B21\u670D\u52A1\u5668\u540E\u5C31\u4F1A\u51FA\u73B0\u3002"
+            });
+          }
+          devices.forEach((d) => {
+            const row = box.createDiv({ cls: "cms-token-row" });
+            const info = row.createDiv({ cls: "cms-token-info" });
+            const name = info.createDiv({ cls: "cms-token-name" });
+            name.setText(String(d.name || d.token_name || "\u672A\u547D\u540D\u8BBE\u5907"));
+            if (d.main) name.createSpan({ cls: "cms-token-tag is-main", text: "\u4E3B\u4EE4\u724C" });
+            if (d.device_id && d.device_id === this.plugin.settings.deviceId) {
+              name.createSpan({ cls: "cms-token-tag", text: "\u672C\u673A" });
+            }
+            const meta = info.createDiv({ cls: "cms-token-meta" });
+            const dev = d.device_id ? String(d.device_id).slice(0, 12) : "\u2014";
+            const plat = d.platform ? `\u3000${d.platform}` : "";
+            meta.setText(`IP ${d.ip || "\u2014"}\u3000\u8BBE\u5907 ${dev}${plat}\u3000\u6700\u8FD1 ${fmt(d.last_seen)}`);
+            if (d.main) {
+              row.createEl("span", { cls: "cms-token-note", text: "\u4E3B\u4EE4\u724C\u4E0D\u53EF\u5355\u72EC\u540A\u9500" });
+            } else if (d.token_id) {
+              addRevoke(row, String(d.token_id), String(d.token_name || d.name || ""));
+            }
+          });
+          box.createEl("h4", { text: `\u672A\u4F7F\u7528\u7684\u4EE4\u724C\uFF08${idle.length}\uFF09` });
+          if (!idle.length) {
+            box.createEl("p", { cls: "cms-token-empty", text: "\u6CA1\u6709\u591A\u4F59\u4EE4\u724C\u3002" });
+          }
+          idle.forEach((x) => {
+            var _a3, _b2, _c2, _d2;
+            const row = box.createDiv({ cls: "cms-token-row" });
+            const info = row.createDiv({ cls: "cms-token-info" });
+            const name = info.createDiv({ cls: "cms-token-name" });
+            name.setText(String((_a3 = x.name) != null ? _a3 : ""));
+            const meta = info.createDiv({ cls: "cms-token-meta" });
+            meta.setText(`${(_b2 = x.masked) != null ? _b2 : ""}\u3000\u521B\u5EFA ${fmt(x.created)}\u3000\u53EF\u80FD\u662F\u540C\u4E00\u8BBE\u5907\u7684\u91CD\u590D\u6216\u65E7\u4EE4\u724C`);
+            addRevoke(row, String((_c2 = x.id) != null ? _c2 : ""), String((_d2 = x.name) != null ? _d2 : ""));
+          });
+        } else {
+          box.createEl("p", {
+            cls: "cms-token-warn",
+            text: `\u670D\u52A1\u7AEF ${data.serverVersion || "\u7248\u672C\u672A\u77E5"} \u592A\u65E7\uFF0C\u663E\u793A\u4E0D\u4E86\u4E3B\u4EE4\u724C\u8BBE\u5907\u3002\u5347\u7EA7\u5230 0.11.4 \u540E\uFF0CWindows \u548C\u624B\u673A\u624D\u4F1A\u51FA\u73B0\u5728\u8FD9\u91CC\u3002`
+          });
+          box.createEl("h4", { text: `\u5DF2\u6388\u6743\u8BBE\u5907\u4EE4\u724C\uFF08${active.length}\uFF09` });
+          if (!active.length) {
+            box.createEl("p", { cls: "cms-token-empty", text: "\u8FD8\u6CA1\u6709\u8BBE\u5907\u4EE4\u724C\u3002" });
+          }
+          active.forEach((x) => {
+            var _a3, _b2, _c2, _d2, _e;
+            const row = box.createDiv({ cls: "cms-token-row" });
+            const info = row.createDiv({ cls: "cms-token-info" });
+            const name = info.createDiv({ cls: "cms-token-name" });
+            name.setText(String((_a3 = x.name) != null ? _a3 : ""));
+            if (x.device_id && x.device_id === this.plugin.settings.deviceId) {
+              name.createSpan({ cls: "cms-token-tag", text: "\u672C\u673A" });
+            }
+            const meta = info.createDiv({ cls: "cms-token-meta" });
+            const dev = x.device_id ? String(x.device_id).slice(0, 12) : String((_c2 = (_b2 = x.id) != null ? _b2 : x.masked) != null ? _c2 : "\u2014");
+            meta.setText(`IP ${x.last_ip || "\u2014"}\u3000\u8BBE\u5907 ${dev}\u3000\u6700\u8FD1 ${fmt(x.last_seen)}`);
+            addRevoke(row, String((_d2 = x.id) != null ? _d2 : ""), String((_e = x.name) != null ? _e : ""));
+          });
+          data.mainDevices.forEach((d) => {
+            const row = box.createDiv({ cls: "cms-token-row" });
+            const info = row.createDiv({ cls: "cms-token-info" });
+            const name = info.createDiv({ cls: "cms-token-name" });
+            name.setText(String(d.name || "\u672A\u547D\u540D\u8BBE\u5907"));
+            name.createSpan({ cls: "cms-token-tag is-main", text: "\u4E3B\u4EE4\u724C" });
+            const meta = info.createDiv({ cls: "cms-token-meta" });
+            const dev = d.device_id ? String(d.device_id).slice(0, 12) : "\u2014";
+            meta.setText(`IP ${d.ip || "\u2014"}\u3000\u8BBE\u5907 ${dev}\u3000\u6700\u8FD1 ${fmt(d.last_seen)}`);
+            row.createEl("span", { cls: "cms-token-note", text: "\u4E0D\u53EF\u5355\u72EC\u540A\u9500" });
+          });
+        }
+        const detail = box.createEl("details", { cls: "cms-token-history" });
+        detail.createEl("summary", { text: `\u6388\u6743\u5386\u53F2\uFF08${history.length}\uFF09` });
+        if (!history.length) {
+          detail.createEl("p", { cls: "cms-token-empty", text: "\u6CA1\u6709\u5DF2\u540A\u9500\u7684\u8BB0\u5F55\u3002" });
+        }
+        history.forEach((x) => {
+          var _a3;
+          const row = detail.createDiv({ cls: "cms-token-histrow" });
+          row.setText(`${x.name}\u3000${(_a3 = x.masked) != null ? _a3 : ""}\u3000\u521B\u5EFA ${fmt(x.created)}\u3000\u5DF2\u540A\u9500`);
+        });
+      } catch (e) {
+        box.setText("\u8BFB\u4E0D\u5230\u4EE4\u724C\u5217\u8868\uFF1A" + ((_a2 = e == null ? void 0 : e.message) != null ? _a2 : e) + "\uFF08\u5F53\u524D\u8BBE\u5907\u7528\u7684\u662F\u8BBE\u5907\u4EE4\u724C\uFF1F\u7BA1\u7406\u8981\u7528\u4E3B\u4EE4\u724C\uFF09");
+      }
+    };
+    await refresh();
+    const bar = el.createDiv({ cls: "cms-token-create" });
+    const input = bar.createEl("input", { type: "text" });
+    input.placeholder = "\u8BBE\u5907\u540D\uFF0C\u4F8B\u5982 iphone / ipad";
+    const create = bar.createEl("button", { text: "\u65B0\u589E" });
+    create.onclick = async () => {
+      var _a2;
+      const name = input.value.trim();
+      if (!name) return;
+      create.setText("\u521B\u5EFA\u4E2D\u2026");
+      try {
+        this.freshToken = await this.plugin.createToken(name);
+        input.value = "";
+        await refresh();
+        showFresh();
+      } catch (e) {
+        new import_obsidian11.Notice("\u521B\u5EFA\u5931\u8D25\uFF1A" + ((_a2 = e == null ? void 0 : e.message) != null ? _a2 : e), 8e3);
+      }
+      create.setText("\u65B0\u589E");
+    };
+    const freshBox = el.createDiv();
+    const showFresh = () => {
+      freshBox.empty();
+      if (!this.freshToken) return;
+      const wrap = freshBox.createDiv();
+      wrap.style.marginTop = "12px";
+      wrap.style.padding = "8px";
+      wrap.style.background = "var(--background-secondary)";
+      wrap.createEl("div", { text: "\u65B0\u4EE4\u724C\uFF08\u53EA\u663E\u793A\u8FD9\u4E00\u6B21\uFF0C\u590D\u5236\u5230\u90A3\u53F0\u8BBE\u5907\u7684\u8BBE\u7F6E\u91CC\uFF09\uFF1A" });
+      const code = wrap.createEl("code", { text: this.freshToken });
+      code.style.display = "block";
+      code.style.margin = "6px 0";
+      code.style.userSelect = "all";
+      const copy = wrap.createEl("button", { text: "\u590D\u5236" });
+      copy.onclick = async () => {
+        try {
+          await navigator.clipboard.writeText(this.freshToken);
+          copy.setText("\u5DF2\u590D\u5236");
+        } catch (e) {
+          new import_obsidian11.Notice("\u590D\u5236\u5931\u8D25\uFF0C\u624B\u52A8\u9009\u4E2D\u5427");
+        }
+      };
+    };
+    showFresh();
+  }
+  onClose() {
+    this.contentEl.empty();
+  }
+};
+
+// src/ui/settings-tab.ts
+var import_obsidian15 = require("obsidian");
+
+// src/ui/update-ready-modal.ts
+var import_obsidian12 = require("obsidian");
+var UpdateReadyModal = class extends import_obsidian12.Modal {
+  constructor(plugin, version) {
+    super(plugin.app);
+    this.plugin = plugin;
+    this.version = version;
+  }
+  onOpen() {
+    var _a, _b, _c, _d;
+    (_b = (_a = this.modalEl) == null ? void 0 : _a.addClass) == null ? void 0 : _b.call(_a, "cms-modal");
+    (_d = (_c = this.modalEl) == null ? void 0 : _c.addClass) == null ? void 0 : _d.call(_c, "cms-update");
+    const el = this.contentEl;
+    el.empty();
+    el.createEl("h3", { text: "\u66F4\u65B0\u5DF2\u4E0B\u8F7D" });
+    el.createEl("p", { text: `Cloud Merge Sync ${this.version} \u5DF2\u7ECF\u5199\u597D\u4E86\uFF0C\u91CD\u542F Obsidian \u540E\u751F\u6548\u3002` });
+    el.createEl("p", {
+      cls: "cms-update-hint",
+      text: "\u91CD\u542F\u65B9\u6CD5\uFF1A\u5B8C\u5168\u9000\u51FA Obsidian\uFF08iPad / iPhone \u4ECE\u540E\u53F0\u5212\u6389\uFF09\uFF0C\u518D\u91CD\u65B0\u6253\u5F00\u3002"
+    });
+    const foot = el.createDiv({ cls: "cms-update-foot" });
+    const reload = foot.createEl("button", { text: "\u7ACB\u5373\u91CD\u542F", cls: "mod-cta" });
+    reload.onclick = () => {
+      var _a2, _b2;
+      try {
+        const done = (_b2 = (_a2 = this.app.commands) == null ? void 0 : _a2.executeCommandById) == null ? void 0 : _b2.call(_a2, "app:reload");
+        if (done !== true) throw new Error("reload command unavailable");
+      } catch (e) {
+        new import_obsidian12.Notice("\u81EA\u52A8\u91CD\u542F\u4E0D\u53EF\u7528\uFF1A\u8BF7\u5B8C\u5168\u9000\u51FA Obsidian\uFF08iPad/iPhone \u4ECE\u540E\u53F0\u5212\u6389\uFF09\u518D\u91CD\u65B0\u6253\u5F00", 1e4);
+      }
+    };
+    const ok = foot.createEl("button", { text: "\u7A0D\u540E\u518D\u8BF4" });
+    ok.onclick = () => this.close();
+  }
+  onClose() {
+    this.contentEl.empty();
+  }
+};
+
+// src/ui/about-modal.ts
+var import_obsidian13 = require("obsidian");
+var AboutModal = class extends import_obsidian13.Modal {
+  constructor(plugin) {
+    super(plugin.app);
+    this.plugin = plugin;
+  }
+  onOpen() {
+    var _a, _b, _c, _d;
+    (_b = (_a = this.modalEl) == null ? void 0 : _a.addClass) == null ? void 0 : _b.call(_a, "cms-modal");
+    (_d = (_c = this.modalEl) == null ? void 0 : _c.addClass) == null ? void 0 : _d.call(_c, "cms-about");
+    const el = this.contentEl;
+    el.empty();
+    el.createEl("h2", { text: "Cloud Merge Sync" });
+    el.createEl("div", { cls: "cms-about-ver", text: `v${this.plugin.runningVersion()}` });
+    el.createEl("p", {
+      text: "\u8FD9\u4E2A\u63D2\u4EF6\u628A\u7B14\u8BB0\u540C\u6B65\u5230\u81EA\u5EFA\u7684 obsync \u670D\u52A1\u7AEF\u3002\u6539\u52A8\u5148\u4E0A\u4F20\uFF0C\u5408\u5E76\u7531\u670D\u52A1\u7AEF\u5B8C\u6210\uFF0C\u51B2\u7A81\u7684\u4E24\u4EFD\u90FD\u4F1A\u7559\u7740\u3002"
+    });
+    const ul = el.createEl("ul", { cls: "cms-about-list" });
+    for (const item of [
+      "Windows / iPad / iPhone \u5171\u7528\u4E00\u5957\u7B14\u8BB0",
+      "\u670D\u52A1\u7AEF\u4E09\u65B9\u5408\u5E76\uFF1A\u4E24\u8FB9\u6539\u4E0D\u540C\u884C\u4F1A\u81EA\u52A8\u5408",
+      "\u51B2\u7A81\u65F6\u4E3B\u6587\u4EF6\u4FDD\u7559\u670D\u52A1\u7AEF\u5E72\u51C0\u7248\uFF0C\u672C\u5730\u6539\u52A8\u7559\u72EC\u7ACB\u526F\u672C",
+      "\u5220\u9664\u4FDD\u62A4\uFF1A\u522B\u5904\u6539\u8FC7\u7684\u6587\u4EF6\u4E0D\u4F1A\u88AB\u8BEF\u5220",
+      "\u7248\u672C\u5386\u53F2\u548C\u6700\u8FD1\u5220\u9664\u53EF\u4EE5\u6062\u590D",
+      "\u5927\u6587\u4EF6\u5206\u5757\u4E0A\u4F20\uFF0C\u65AD\u4E86\u80FD\u7EED\u4F20"
+    ]) {
+      ul.createEl("li", { text: item });
+    }
+    el.createEl("div", { cls: "cms-about-meta", text: "\u4F5C\u8005 Angelaxiaox\u3000MIT License" });
+    const foot = el.createDiv({ cls: "cms-about-foot" });
+    const gh = foot.createEl("button", { text: "GitHub", cls: "mod-cta" });
+    gh.onclick = () => window.open("https://github.com/Angelaxiaox/obsidian-cloud-merge-sync", "_blank");
+  }
+  onClose() {
+    this.contentEl.empty();
+  }
+};
+
+// src/ui/changelog-modal.ts
+var import_obsidian14 = require("obsidian");
+var ChangelogModal = class extends import_obsidian14.Modal {
+  constructor(plugin) {
+    super(plugin.app);
+    this.plugin = plugin;
+  }
+  async onOpen() {
+    var _a, _b, _c, _d;
+    (_b = (_a = this.modalEl) == null ? void 0 : _a.addClass) == null ? void 0 : _b.call(_a, "cms-modal");
+    (_d = (_c = this.modalEl) == null ? void 0 : _c.addClass) == null ? void 0 : _d.call(_c, "cms-modal-log");
+    const el = this.contentEl;
+    el.empty();
+    el.addClass("cms-log");
+    const cur = this.plugin.runningVersion();
+    const rem = this.plugin.latestRemote;
+    const head = el.createDiv({ cls: "cms-log-head" });
+    const headText = head.createDiv({ cls: "cms-log-headtext" });
+    const headRow = headText.createDiv({ cls: "cms-log-headrow" });
+    headRow.createDiv({ cls: "cms-log-title", text: "\u66F4\u65B0\u65E5\u5FD7" });
+    headRow.createDiv({ cls: "cms-log-ver", text: "v" + cur });
+    const meta = headText.createDiv({ cls: "cms-log-meta" });
+    if (rem.version) {
+      const newer = isNewerVersion(rem.version, cur);
+      meta.createSpan({ cls: "cms-log-chip" + (newer ? " is-new" : ""), text: newer ? `\u53EF\u66F4\u65B0\u81F3 v${rem.version}` : "\u5DF2\u662F\u6700\u65B0" });
+      if (rem.checkedAt) meta.createSpan({ cls: "cms-log-hint", text: new Date(rem.checkedAt).toLocaleString() + " \u68C0\u67E5" });
+    } else {
+      meta.createSpan({ cls: "cms-log-chip", text: "\u672A\u68C0\u67E5\u66F4\u65B0" });
+      meta.createSpan({ cls: "cms-log-hint", text: "\u53EF\u5728\u8BBE\u7F6E\u9875\u70B9\u201C\u68C0\u67E5\u66F4\u65B0\u201D" });
+    }
+    const list = el.createDiv({ cls: "cms-log-list" });
+    const draw = (e) => {
+      var _a2;
+      const box = list.createEl("section", { cls: "cms-log-entry" });
+      if (e.version === cur) box.addClass("is-current");
+      const h = box.createDiv({ cls: "cms-log-entry-head" });
+      h.createSpan({ cls: "cms-log-tag", text: "v" + e.version });
+      if (e.date) h.createSpan({ cls: "cms-log-date", text: e.date });
+      if (e.version === cur) h.createSpan({ cls: "cms-log-badge", text: "\u5F53\u524D" });
+      else if (isNewerVersion(e.version, cur)) h.createSpan({ cls: "cms-log-badge is-new", text: "\u65B0\u7248" });
+      const ul = box.createEl("ul", { cls: "cms-log-items" });
+      for (const it of e.items) ul.createEl("li", { text: it });
+      if ((_a2 = e.fixes) == null ? void 0 : _a2.length) {
+        box.createDiv({ cls: "cms-log-sub", text: "\u4FEE\u590D" });
+        const fu = box.createEl("ul", { cls: "cms-log-items is-fix" });
+        for (const it of e.fixes) fu.createEl("li", { text: it });
+      }
+    };
+    const all = this.plugin.changelogEntries();
+    for (const e of all) draw(e);
+    list.scrollTop = 0;
+  }
+  onClose() {
+    this.contentEl.empty();
+  }
+};
+
+// src/ui/settings-tab.ts
+var SyncSettingTab = class extends import_obsidian15.PluginSettingTab {
+  constructor(app, plugin) {
+    super(app, plugin);
+    this.plugin = plugin;
+  }
+  display() {
+    const { containerEl } = this;
+    containerEl.empty();
+    containerEl.addClass("cms-settings");
+    if (this.plugin.gateReason()) {
+      const why = this.plugin.gateReason() === "epoch" ? "\u670D\u52A1\u5668\u4ED3\u5E93\u88AB\u91CD\u5EFA\uFF08\u6362\u5E93\uFF09" : this.plugin.gateReason() === "rollback" ? "\u670D\u52A1\u5668\u7248\u672C\u56DE\u9000" : "\u79BB\u7EBF\u8FC7\u4E45\uFF0C\u90E8\u5206\u5220\u9664\u8BB0\u5F55\u5DF2\u8FC7\u671F";
+      new import_obsidian15.Setting(containerEl).setName("\u26A0\uFE0F \u540C\u6B65\u4FDD\u62A4\u4E2D").setDesc(
+        `${why}\u3002\u786E\u8BA4\u524D\u4E0D\u4F1A\u63A8\u9001\u6216\u5220\u9664\u3002\u786E\u8BA4\u540E\u6309\u670D\u52A1\u7AEF\u6E05\u5355\u91CD\u5EFA\u57FA\u7EBF\uFF08\u540C\u5185\u5BB9\u4E0D\u91CD\u4E0B\uFF09\uFF1B\u672C\u5730\u6709\u800C\u4E91\u7AEF\u6CA1\u6709\u7684\u6587\u4EF6\u4F1A\u8BA9\u4F60\u9009\u62E9\u7559\u672C\u5730 / \u6392\u9664 / \u4E0A\u4F20\uFF0C\u4E0D\u4F1A\u9759\u9ED8\u63A8\u56DE\u4E91\u7AEF\u3002`
+      ).addButton(
+        (b) => b.setButtonText("\u786E\u8BA4\u5E76\u91CD\u5EFA\u540C\u6B65\u57FA\u7EBF").setWarning().onClick(async () => {
+          await this.plugin.confirmRebuildBaseline();
+          this.display();
+        })
+      );
+    }
+    document.body.classList.add("cms-settings-open");
+    let serverInput = null;
+    let tokenInput = null;
+    new import_obsidian15.Setting(containerEl).setName("\u4E00\u952E\u914D\u5BF9").setDesc("\u7C98\u8D34\u670D\u52A1\u5668\u7ED9\u7684\u914D\u5BF9\u4E32\uFF0C\u683C\u5F0F \u5730\u5740#\u4EE4\u724C\u3002\u7C98\u5B8C\u81EA\u52A8\u586B\u597D\u4E0B\u9762\u4E24\u9879").addText(
+      (t) => t.setPlaceholder("https://sync.example.com/obsync#\u4EE4\u724C").onChange(async (v) => {
+        const s = v.trim();
+        const i = s.indexOf("#");
+        if (i <= 0) return;
+        this.plugin.settings.serverUrl = s.slice(0, i).replace(/\/+$/, "");
+        this.plugin.settings.token = s.slice(i + 1).trim();
+        await this.plugin.persist();
+        this.plugin.refreshConnectionSettings();
+        serverInput == null ? void 0 : serverInput.setValue(this.plugin.settings.serverUrl);
+        tokenInput == null ? void 0 : tokenInput.setValue(this.plugin.settings.token);
+        new import_obsidian15.Notice("\u914D\u5BF9\u4FE1\u606F\u5DF2\u586B\u5165\uFF0C\u70B9\u300C\u7ACB\u5373\u540C\u6B65\u300D\u5F00\u59CB\u540C\u6B65");
+      })
+    );
+    new import_obsidian15.Setting(containerEl).setName("\u670D\u52A1\u5668\u5730\u5740").setDesc("\u4F8B\u5982 https://sync.example.com \uFF0C\u4E0D\u5E26\u7ED3\u5C3E\u659C\u6760").addText((t) => {
+      serverInput = t;
+      t.setValue(this.plugin.settings.serverUrl).onChange(async (v) => {
+        this.plugin.settings.serverUrl = v.trim();
+        await this.plugin.persist();
+        this.plugin.refreshConnectionSettings();
+      });
+    }).addButton(
+      (b) => b.setButtonText("\u6D4B\u8BD5\u8FDE\u63A5").onClick(async () => {
+        b.setButtonText("\u6D4B\u8BD5\u4E2D\u2026");
+        const msg = await this.plugin.testConnection();
+        new import_obsidian15.Notice(msg, 6e3);
+        b.setButtonText("\u6D4B\u8BD5\u8FDE\u63A5");
+      })
+    );
+    new import_obsidian15.Setting(containerEl).setName("\u8BBF\u95EE\u4EE4\u724C").setDesc("\u4E0E\u670D\u52A1\u7AEF -token \u53C2\u6570\u4E00\u81F4\uFF1B\u7559\u7A7A\u8868\u793A\u670D\u52A1\u7AEF\u672A\u5F00\u542F\u6821\u9A8C").addText((t) => {
+      tokenInput = t;
+      t.setValue(this.plugin.settings.token).onChange(async (v) => {
+        this.plugin.settings.token = v.trim();
+        await this.plugin.persist();
+        this.plugin.refreshConnectionSettings();
+      });
+    });
+    new import_obsidian15.Setting(containerEl).setName("\u4ED3\u5E93 ID").setDesc("\u540C\u4E00\u4E2A vault \u7684\u6240\u6709\u8BBE\u5907\u5FC5\u987B\u586B\u4E00\u6837\u7684\u503C").addText(
+      (t) => t.setValue(this.plugin.settings.vaultId).onChange(async (v) => {
+        this.plugin.settings.vaultId = v.trim() || "main";
+        await this.plugin.persist();
+        this.plugin.refreshConnectionSettings();
+      })
+    );
+    new import_obsidian15.Setting(containerEl).setName("\u8BBE\u5907\u540D").setDesc("\u51B2\u7A81\u526F\u672C\u4F1A\u5E26\u4E0A\u8FD9\u4E2A\u540D\u5B57\uFF0C\u65B9\u4FBF\u8BA4\u9886").addText(
+      (t) => t.setValue(this.plugin.settings.deviceName).onChange(async (v) => {
+        this.plugin.settings.deviceName = v.trim() || "device";
+        await this.plugin.persist();
+      })
+    );
+    new import_obsidian15.Setting(containerEl).setName("\u81EA\u52A8\u68C0\u67E5\u95F4\u9694\uFF08\u4EC5\u589E\u91CF\uFF09").setDesc("\u5206\u949F\u3002\u5FC3\u8DF3\u53EA\u62C9\u670D\u52A1\u7AEF\u589E\u91CF\uFF0B\u63A8\u672C\u5730\u6539\u52A8\u961F\u5217\uFF0C\u4E0D\u626B\u5168\u5E93\uFF1B\u6574\u5E93\u6838\u5BF9\u7531\u4E0B\u9762\u7684\u300C\u6BCF\u65E5\u5168\u91CF\u5BF9\u8D26\u300D\u8D1F\u8D23\u30020 \u8868\u793A\u53EA\u5728\u542F\u52A8\u548C\u624B\u52A8\u89E6\u53D1").addDropdown((d) => {
+      const cur = this.plugin.settings.autoSyncMinutes;
+      const opts = Array.from(/* @__PURE__ */ new Set([0, 5, 15, 30, 60, 120, 360, cur])).sort((a, b) => a - b);
+      const label = (n) => n === 0 ? "\u53EA\u5728\u542F\u52A8\u548C\u624B\u52A8" : n < 60 ? `${n} \u5206\u949F` : `${n / 60} \u5C0F\u65F6`;
+      for (const n of opts) d.addOption(String(n), label(n));
+      d.setValue(String(cur)).onChange(async (v) => {
+        const n = Number(v);
+        if (!Number.isFinite(n) || n < 0) return;
+        this.plugin.settings.autoSyncMinutes = n;
+        await this.plugin.persist();
+        this.plugin.restartTimer();
+      });
+    });
+    new import_obsidian15.Setting(containerEl).setName("\u6BCF\u65E5\u5168\u91CF\u5BF9\u8D26").setDesc("\u9694\u591A\u4E45\u505A\u4E00\u6B21\u6574\u5E93\u6838\u5BF9\uFF08\u626B\u63CF\u672C\u5730\uFF0B\u670D\u52A1\u7AEF\u6E05\u5355\u5BF9\u6BD4\uFF09\u3002\u5230\u671F\u540E\u5728\u6D3B\u8DC3\u65F6\u81EA\u52A8\u6267\u884C\uFF0C\u4E5F\u53EF\u968F\u65F6\u624B\u52A8\u300C\u5168\u91CF\u5BF9\u8D26\u300D").addDropdown(
+      (d) => {
+        var _a;
+        return d.addOption("12", "\u6BCF 12 \u5C0F\u65F6").addOption("24", "\u6BCF 24 \u5C0F\u65F6").addOption("48", "\u6BCF 48 \u5C0F\u65F6").addOption("168", "\u6BCF 7 \u5929").setValue(String((_a = this.plugin.settings.fullReconcileHours) != null ? _a : 24)).onChange(async (v) => {
+          const n = Number(v);
+          if (!Number.isFinite(n) || n <= 0) return;
+          this.plugin.settings.fullReconcileHours = n;
+          await this.plugin.persist();
+        });
+      }
+    );
+    new import_obsidian15.Setting(containerEl).setName("\u8C03\u5EA6\u6A21\u5F0F").setDesc("\u534A\u4E3B\u52A8\uFF1D\u5FC3\u8DF3\u53EA\u8DD1\u589E\u91CF\uFF08\u63A8\u8350\uFF0C\u7701\u7535\u7701\u6D41\u91CF\uFF09\uFF1B\u65E7\u7248\u517C\u5BB9\uFF1D\u56DE\u5230\u6BCF\u6B21\u5B9A\u65F6\u90FD\u5168\u5E93\u626B\u63CF\u7684\u65E7\u884C\u4E3A\uFF0C\u4EC5\u7528\u4E8E\u6392\u67E5\u95EE\u9898").addDropdown(
+      (d) => {
+        var _a;
+        return d.addOption("semi-active", "\u534A\u4E3B\u52A8\uFF08\u63A8\u8350\uFF09").addOption("legacy", "\u65E7\u7248\u517C\u5BB9\uFF08\u5B9A\u65F6\u5168\u91CF\uFF09").setValue((_a = this.plugin.settings.schedulerMode) != null ? _a : "semi-active").onChange(async (v) => {
+          this.plugin.settings.schedulerMode = v === "legacy" ? "legacy" : "semi-active";
+          await this.plugin.persist();
+          this.plugin.restartTimer();
+        });
+      }
+    );
+    new import_obsidian15.Setting(containerEl).setName("\u5207\u56DE\u7A97\u53E3\u5C31\u540C\u6B65").setDesc("\u6253\u5F00 Obsidian \u6216\u5207\u56DE\u524D\u53F0\u65F6\u7ACB\u523B\u540C\u6B65\u4E00\u6B21\uFF0C\u89C2\u611F\u63A5\u8FD1\u5B9E\u65F6").addToggle(
+      (t) => t.setValue(this.plugin.settings.syncOnFocus).onChange(async (v) => {
+        this.plugin.settings.syncOnFocus = v;
+        await this.plugin.persist();
+      })
+    );
+    new import_obsidian15.Setting(containerEl).setName("\u7F16\u8F91\u540E\u81EA\u52A8\u540C\u6B65").setDesc("\u505C\u7B14 4 \u79D2\u540E\u53EA\u628A\u6539\u8FC7\u7684\u6587\u4EF6\u63A8\u4E0A\u53BB\uFF1B\u4E0D\u626B\u5168\u5E93\uFF0C\u624B\u673A\u4E0A\u4E5F\u8F7B").addToggle(
+      (t) => t.setValue(this.plugin.settings.syncOnEdit).onChange(async (v) => {
+        this.plugin.settings.syncOnEdit = v;
+        await this.plugin.persist();
+      })
+    );
+    new import_obsidian15.Setting(containerEl).setName("\u8FD1\u5B9E\u65F6\u76D1\u542C").setDesc("\u7528 25 \u79D2\u957F\u8F6E\u8BE2\u76EF\u7740\u670D\u52A1\u7AEF rev\uFF0C\u522B\u7684\u8BBE\u5907\u4E00\u6539\u5C31\u5C3D\u5FEB\u62C9\uFF1B\u5173\u6389\u5C31\u53EA\u9760\u5B9A\u65F6\u540C\u6B65").addToggle(
+      (t) => t.setValue(this.plugin.settings.realtime).onChange(async (v) => {
+        this.plugin.settings.realtime = v;
+        await this.plugin.persist();
+        this.plugin.startWatch();
+      })
+    );
+    new import_obsidian15.Setting(containerEl).setName("\u51B2\u7A81\u9ED8\u8BA4\u5904\u7406").setDesc(
+      "manual=\u5F39\u7A97\u9010\u6BB5\u9009\uFF1Blocal=\u4FDD\u7559\u672C\u673A\u7248\u672C\uFF1Bremote=\u4FDD\u7559\u670D\u52A1\u7AEF\u7248\u672C\uFF08\u5408\u5E76\u524D\u7684\u5E72\u51C0\u7248\u672C\uFF0C\u4E0D\u5E26\u51B2\u7A81\u6807\u8BB0\uFF09\uFF1Bnewer=\u6309\u6700\u540E\u4FEE\u6539\u65F6\u95F4"
+    ).addDropdown(
+      (d) => {
+        var _a;
+        return d.addOption("manual", "\u6BCF\u6B21\u8BE2\u95EE").addOption("local", "\u4FDD\u7559\u672C\u673A\u7248\u672C").addOption("remote", "\u4FDD\u7559\u670D\u52A1\u7AEF\u7248\u672C\uFF08\u5E72\u51C0\u7248\uFF09").addOption("newer", "\u4FDD\u7559\u8F83\u65B0\u7684\u7248\u672C").setValue((_a = this.plugin.settings.conflictPolicy) != null ? _a : "manual").onChange(async (v) => {
+          this.plugin.settings.conflictPolicy = v;
+          await this.plugin.persist();
+        });
+      }
+    );
+    new import_obsidian15.Setting(containerEl).setName("\u6682\u505C\u81EA\u52A8\u540C\u6B65").setDesc("\u6682\u505C\u540E\u5B9A\u65F6\u540C\u6B65\u548C\u5B9E\u65F6\u76D1\u542C\u90FD\u505C\uFF0C\u624B\u52A8\u300C\u7ACB\u5373\u540C\u6B65\u300D\u4ECD\u7136\u53EF\u7528").addToggle(
+      (t) => t.setValue(this.plugin.settings.paused).onChange(async (v) => {
+        this.plugin.settings.paused = v;
+        await this.plugin.persist();
+        this.plugin.startWatch();
+        this.plugin.restartTimer();
+      })
+    );
+    new import_obsidian15.Setting(containerEl).setName("\u5355\u6587\u4EF6\u4E0A\u9650\uFF08MB\uFF09").setDesc("\u8D85\u8FC7\u5C31\u8DF3\u8FC7\u5E76\u63D0\u793A\uFF1B\u624B\u673A\u7AEF \u22654MB \u7684\u6587\u4EF6\u4F1A\u6574\u4EFD\u8BFB\u5165\u5185\u5B58\uFF0C\u5EFA\u8BAE\u4E0D\u8D85\u8FC7 30MB\uFF1B0 \u8868\u793A\u4E0D\u9650\u5236").addText(
+      (t) => {
+        var _a;
+        return t.setValue(String((_a = this.plugin.settings.maxFileMB) != null ? _a : 50)).onChange(async (v) => {
+          const n = Number(v);
+          this.plugin.settings.maxFileMB = Number.isFinite(n) && n >= 0 ? n : 50;
+          await this.plugin.persist();
+        });
+      }
+    );
+    new import_obsidian15.Setting(containerEl).setName("\u65AD\u7EBF\u81EA\u52A8\u7EED\u4F20").setDesc("\u7F51\u7EDC\u4E2D\u65AD\u540E\u81EA\u52A8\u91CD\u8BD5\u5E76\u63A5\u7740\u4F20\uFF0C\u5DF2\u5B8C\u6210\u7684\u6587\u4EF6\u4E0D\u4F1A\u91CD\u4F20\uFF08\u6700\u591A\u91CD\u8BD5 8 \u6B21\uFF09").addToggle(
+      (t) => t.setValue(this.plugin.settings.autoRetry).onChange(async (v) => {
+        this.plugin.settings.autoRetry = v;
+        await this.plugin.persist();
+      })
+    );
+    new import_obsidian15.Setting(containerEl).setName("\u5141\u8BB8\u6279\u91CF\u5220\u9664\uFF08\u5371\u9669\uFF09").setDesc(
+      "\u9ED8\u8BA4\u5173\u95ED\u3002\u5173\u95ED\u65F6\uFF0C\u5982\u679C\u672C\u5730\u626B\u63CF\u5230\u7684\u6587\u4EF6\u6570\u9AA4\u964D\u3001\u4E00\u6B21\u8981\u5220\u5927\u91CF\u4E91\u7AEF\u6587\u4EF6\u6216\u76EE\u5F55\uFF0C\u63D2\u4EF6\u4F1A\u4E2D\u6B62\u5E76\u63D0\u793A\uFF1B\u53EA\u6709\u786E\u8BA4\u8981\u5728\u4E91\u7AEF\u6279\u91CF\u5220\u9664\u65F6\u624D\u4E34\u65F6\u6253\u5F00\u3002"
+    ).addToggle(
+      (t) => t.setValue(Boolean(this.plugin.settings.allowBulkDelete)).onChange(async (v) => {
+        this.plugin.settings.allowBulkDelete = v;
+        await this.plugin.persist();
+      })
+    );
+    let modeDrop = null;
+    new import_obsidian15.Setting(containerEl).setName("\u81EA\u52A8\u68C0\u67E5\u66F4\u65B0").setDesc("\u542F\u52A8\u540E\u67E5\u4E00\u6B21\uFF0C\u4E4B\u540E\u6BCF 6 \u5C0F\u65F6\u67E5\u4E00\u6B21\uFF1B\u5173\u6389\u5C31\u5B8C\u5168\u4E0D\u8054\u7F51\u95EE\u7248\u672C").addToggle(
+      (t) => t.setValue(this.plugin.updateMode() !== "off").onChange(async (v) => {
+        var _a;
+        const cur = this.plugin.updateMode();
+        this.plugin.settings.updateMode = v ? cur === "notify" ? "notify" : "auto" : "off";
+        this.plugin.settings.autoUpdate = v;
+        await this.plugin.persist();
+        (_a = modeDrop == null ? void 0 : modeDrop.setDisabled) == null ? void 0 : _a.call(modeDrop, !v);
+        if (v) void this.plugin.checkUpdate(true);
+      })
+    );
+    new import_obsidian15.Setting(containerEl).setName("\u53D1\u73B0\u65B0\u7248\u672C\u540E").setDesc("\u81EA\u52A8\u4E0B\u8F7D\u53EA\u5199\u6587\u4EF6\uFF0C\u4E0D\u4F1A\u91CD\u8F7D\u63D2\u4EF6\uFF1B\u4E0B\u5B8C\u91CD\u542F Obsidian \u751F\u6548").addDropdown((d) => {
+      modeDrop = d;
+      d.addOption("auto", "\u81EA\u52A8\u4E0B\u8F7D").addOption("notify", "\u53EA\u63D0\u793A\uFF0C\u4E0D\u4E0B\u8F7D").setValue(this.plugin.updateMode() === "notify" ? "notify" : "auto").setDisabled(this.plugin.updateMode() === "off").onChange(async (v) => {
+        this.plugin.settings.updateMode = v;
+        this.plugin.settings.autoUpdate = true;
+        await this.plugin.persist();
+      });
+    });
+    new import_obsidian15.Setting(containerEl).setName("\u4E0D\u540C\u6B65\u7684\u76EE\u5F55 / \u6587\u4EF6").setDesc("\u8FD9\u4E9B\u5185\u5BB9\u4E0D\u4F1A\u4E0A\u4F20\u4E5F\u4E0D\u4F1A\u4E0B\u8F7D\u3002\u586B\u76EE\u5F55\u4F1A\u8DF3\u8FC7\u6574\u68F5\u5B50\u6811\uFF0C\u4E5F\u53EF\u4EE5\u53F3\u952E\u6587\u4EF6\u9009\u300C\u4E91\u540C\u6B65\uFF1A\u4E0D\u540C\u6B65\u8FD9\u4E2A\u300D");
+    const excludeTip = containerEl.createEl("p", { cls: "cms-exclude-tip" });
+    excludeTip.setText(
+      "\u9ED8\u8BA4\u4E0D\u540C\u6B65 .obsidian\uFF08Obsidian \u7684\u914D\u7F6E\u548C\u5DF2\u88C5\u63D2\u4EF6\uFF09\u3001.trash\uFF08\u56DE\u6536\u7AD9\uFF09\u3001node_modules\uFF08\u4EE3\u7801\u4F9D\u8D56\uFF09\u3002\u8DEF\u5F84\u6309\u4ED3\u5E93\u6839\u76EE\u5F55\u5199\uFF0C\u586B\u76EE\u5F55\u4F1A\u8FDE\u540C\u5B50\u76EE\u5F55\u4E00\u8D77\u8DF3\u8FC7\u3002"
+    );
+    const listBox = containerEl.createDiv();
+    listBox.style.marginBottom = "18px";
+    const renderExcludes = () => {
+      listBox.empty();
+      const list = this.plugin.getExcludeList();
+      if (!list.length) {
+        const empty = listBox.createEl("p", { text: "\uFF08\u8FD8\u6CA1\u6709\u6392\u9664\u9879\uFF09" });
+        empty.style.color = "var(--text-muted)";
+        empty.style.fontSize = "12px";
+        empty.style.margin = "4px 0";
+      }
+      list.forEach((x) => {
+        const row = listBox.createDiv();
+        row.style.display = "flex";
+        row.style.alignItems = "center";
+        row.style.gap = "8px";
+        row.style.padding = "3px 0";
+        const name = row.createEl("span", { text: x });
+        name.style.flex = "1";
+        const del = row.createEl("button", { text: "\u79FB\u9664" });
+        del.onclick = async () => {
+          await this.plugin.setExcludeList(list.filter((y) => y !== x));
+          renderExcludes();
+        };
+      });
+      const addRow = listBox.createDiv();
+      addRow.style.display = "flex";
+      addRow.style.gap = "8px";
+      addRow.style.marginTop = "8px";
+      const input = addRow.createEl("input", { type: "text" });
+      input.placeholder = "\u76EE\u5F55\u6216\u6587\u4EF6\u8DEF\u5F84\uFF0C\u4F8B\u5982 \u9644\u4EF6/\u5F85\u6574\u7406";
+      input.style.flex = "1";
+      const add = addRow.createEl("button", { text: "\u6DFB\u52A0" });
+      const doAdd = async () => {
+        const v = input.value.trim();
+        if (!v) return;
+        await this.plugin.setExcludeList([...this.plugin.getExcludeList(), v]);
+        renderExcludes();
+      };
+      add.onclick = doAdd;
+      input.onkeydown = (ev) => {
+        if (ev.key === "Enter") void doAdd();
+      };
+    };
+    renderExcludes();
+    new import_obsidian15.Setting(containerEl).setName("\u8BBE\u5907\u4EE4\u724C").setDesc("\u6BCF\u53F0\u8BBE\u5907\u5355\u72EC\u4E00\u4E2A\u4EE4\u724C\uFF1A\u4E22\u4E86\u54EA\u53F0\u5C31\u540A\u9500\u54EA\u4E2A\uFF0C\u4E0D\u7528\u5168\u5BB6\u6362\u4EE4\u724C\uFF08\u7BA1\u7406\u9700\u8981\u4E3B\u4EE4\u724C\uFF09").addButton((b) => b.setButtonText("\u7BA1\u7406").onClick(() => this.plugin.showTokens()));
+    new import_obsidian15.Setting(containerEl).setName("\u624B\u52A8\u540C\u6B65").setDesc("\u7ACB\u5373\u540C\u6B65\uFF1D\u589E\u91CF\uFF08\u63A8\u6539\u52A8\u961F\u5217\uFF0B\u62C9\u670D\u52A1\u7AEF\u589E\u91CF\uFF0C\u79D2\u7EA7\uFF09\uFF1B\u5168\u91CF\u5BF9\u8D26\uFF1D\u626B\u63CF\u6574\u4E2A\u4ED3\u5E93\u6838\u5BF9\uFF0C\u8017\u65F6\u957F\uFF0C\u6309\u9700\u4F7F\u7528").addButton((b) => b.setButtonText("\u7ACB\u5373\u540C\u6B65").setCta().onClick(() => this.plugin.sync(false, true, false, "manual"))).addButton((b) => b.setButtonText("\u5168\u91CF\u5BF9\u8D26").onClick(() => this.plugin.sync(true, false, false, "manual-full")));
+    const run = this.plugin.runningVersion();
+    const pendingRestart = this.plugin.installedVersion() !== run;
+    const versionSetting = new import_obsidian15.Setting(containerEl).setName(`\u8FD0\u884C\u7248\u672C v${run}`).setDesc(this.versionDescription(run)).addButton(
+      (b) => b.setButtonText(pendingRestart ? "\u91CD\u542F\u540E\u751F\u6548" : "\u68C0\u67E5\u66F4\u65B0").onClick(async () => {
+        const pending = this.plugin.installedVersion();
+        if (pending !== this.plugin.runningVersion()) {
+          new UpdateReadyModal(this.plugin, pending).open();
+          return;
+        }
+        b.setButtonText("\u68C0\u67E5\u4E2D\u2026");
+        const loading = new import_obsidian15.Notice("\u6B63\u5728\u68C0\u67E5\u66F4\u65B0\u2026", 0);
+        try {
+          await this.plugin.checkUpdate(false, true);
+        } finally {
+          loading.hide();
+          const stillPending = this.plugin.installedVersion() !== this.plugin.runningVersion();
+          b.setButtonText(stillPending ? "\u91CD\u542F\u540E\u751F\u6548" : "\u68C0\u67E5\u66F4\u65B0");
+          versionSetting.setDesc(this.versionDescription(run));
+        }
+      })
+    ).addButton((b) => b.setButtonText("\u66F4\u65B0\u65E5\u5FD7").onClick(() => new ChangelogModal(this.plugin).open()));
+    new import_obsidian15.Setting(containerEl).setName("\u5173\u4E8E").setDesc("\u9879\u76EE\u4ECB\u7ECD\u3001\u7248\u672C\u548C GitHub").addButton((b) => b.setButtonText("\u67E5\u770B").onClick(() => new AboutModal(this.plugin).open()));
+  }
+  hide() {
+    document.body.classList.remove("cms-settings-open");
+    super.hide();
+  }
+  /** 设置页里的版本文案；检查更新后只刷新这一行，不重建整页 */
+  versionDescription(run) {
+    const inst = this.plugin.installedVersion();
+    const rem = this.plugin.latestRemote;
+    return (inst !== run ? `\u5DF2\u5B89\u88C5 v${inst}\uFF0C\u91CD\u542F Obsidian \u540E\u751F\u6548\uFF1B` : "") + (rem.version ? isNewerVersion(rem.version, inst) ? `\u53D1\u73B0\u65B0\u7248\u672C v${rem.version}\uFF0C\u53EF\u4EE5\u66F4\u65B0` + (rem.checkedAt ? `\uFF08${new Date(rem.checkedAt).toLocaleTimeString()} \u68C0\u67E5\uFF09` : "") : "\u5DF2\u662F\u6700\u65B0" : "\u8FD8\u6CA1\u68C0\u67E5\u8FC7\u66F4\u65B0");
+  }
+};
+
+// src/cloud-merge-sync.ts
+var _CloudMergeSync = class _CloudMergeSync extends import_obsidian16.Plugin {
   constructor() {
     super(...arguments);
     this.settings = { ...DEFAULTS };
@@ -1556,7 +3398,7 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
         this.settings.paused = !this.settings.paused;
         await this.persist();
         this.setStatus(this.settings.paused ? "\u4E91\u540C\u6B65 \xB7 \u5DF2\u6682\u505C" : "\u4E91\u540C\u6B65 \xB7 \u5F85\u547D");
-        new import_obsidian.Notice(this.settings.paused ? "\u5DF2\u6682\u505C\u81EA\u52A8\u540C\u6B65\uFF1B\u624B\u52A8\u300C\u7ACB\u5373\u540C\u6B65\u300D\u4ECD\u7136\u53EF\u7528" : "\u5DF2\u6062\u590D\u81EA\u52A8\u540C\u6B65");
+        new import_obsidian16.Notice(this.settings.paused ? "\u5DF2\u6682\u505C\u81EA\u52A8\u540C\u6B65\uFF1B\u624B\u52A8\u300C\u7ACB\u5373\u540C\u6B65\u300D\u4ECD\u7136\u53EF\u7528" : "\u5DF2\u6062\u590D\u81EA\u52A8\u540C\u6B65");
         this.startWatch();
         this.restartTimer();
       }
@@ -1572,10 +3414,10 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
             (item) => item.setTitle(covered ? "\u4E91\u540C\u6B65\uFF1A\u6062\u590D\u540C\u6B65" : "\u4E91\u540C\u6B65\uFF1A\u4E0D\u540C\u6B65\u8FD9\u4E2A").setIcon(covered ? "refresh-cw" : "eye-off").onClick(async () => {
               if (covered) {
                 await this.setExcludeList(list.filter((x) => !(p === x || p.startsWith(x + "/"))));
-                new import_obsidian.Notice(`\u300C${p}\u300D\u5DF2\u6062\u590D\u540C\u6B65`);
+                new import_obsidian16.Notice(`\u300C${p}\u300D\u5DF2\u6062\u590D\u540C\u6B65`);
               } else {
                 await this.setExcludeList([...list, p]);
-                new import_obsidian.Notice(`\u300C${p}\u300D\u5DF2\u6392\u9664\uFF0C\u4E0D\u518D\u4E0A\u4F20\u4E0B\u8F7D`);
+                new import_obsidian16.Notice(`\u300C${p}\u300D\u5DF2\u6392\u9664\uFF0C\u4E0D\u518D\u4E0A\u4F20\u4E0B\u8F7D`);
               }
             })
           );
@@ -1588,7 +3430,7 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
       name: "\u67E5\u770B\u540C\u6B65\u72B6\u6001",
       callback: () => {
         const n = Object.keys(this.files).length;
-        new import_obsidian.Notice(
+        new import_obsidian16.Notice(
           `rev=${this.settings.lastRev}\uFF5C\u8DDF\u8E2A ${n} \u4E2A\u6587\u4EF6\uFF5C\u4E0A\u6B21\u540C\u6B65 ${this.settings.lastSync ? new Date(this.settings.lastSync).toLocaleString() : "\u4ECE\u672A"}`
         );
       }
@@ -1641,7 +3483,7 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
     try {
       this.registerEvent(
         this.app.workspace.on("file-open", (f) => {
-          if (f instanceof import_obsidian.TFile) void this.checkOpenFileConflict(f);
+          if (f instanceof import_obsidian16.TFile) void this.checkOpenFileConflict(f);
         })
       );
     } catch (e) {
@@ -1734,20 +3576,20 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
       }
     };
     watch("modify", (f) => {
-      if (f instanceof import_obsidian.TFile) this.noteChange(f.path);
+      if (f instanceof import_obsidian16.TFile) this.noteChange(f.path);
     });
     watch("create", (f) => {
       var _a;
-      if (f instanceof import_obsidian.TFile) this.noteChange(f.path);
-      else if (f instanceof import_obsidian.TFolder || Array.isArray(f == null ? void 0 : f.children)) this.noteFolderCreate(String((_a = f == null ? void 0 : f.path) != null ? _a : ""));
+      if (f instanceof import_obsidian16.TFile) this.noteChange(f.path);
+      else if (f instanceof import_obsidian16.TFolder || Array.isArray(f == null ? void 0 : f.children)) this.noteFolderCreate(String((_a = f == null ? void 0 : f.path) != null ? _a : ""));
     });
     watch("delete", (f) => {
       if (f == null ? void 0 : f.path) this.noteDeleted(f.path);
     });
     watch("rename", (f, oldPath) => {
       var _a, _b;
-      if (f instanceof import_obsidian.TFolder || Array.isArray(f == null ? void 0 : f.children)) this.noteFolderRename(String((_a = f == null ? void 0 : f.path) != null ? _a : ""), oldPath);
-      else if (f instanceof import_obsidian.TFile || typeof (f == null ? void 0 : f.extension) === "string") this.noteRename(String((_b = f == null ? void 0 : f.path) != null ? _b : ""), oldPath);
+      if (f instanceof import_obsidian16.TFolder || Array.isArray(f == null ? void 0 : f.children)) this.noteFolderRename(String((_a = f == null ? void 0 : f.path) != null ? _a : ""), oldPath);
+      else if (f instanceof import_obsidian16.TFile || typeof (f == null ? void 0 : f.extension) === "string") this.noteRename(String((_b = f == null ? void 0 : f.path) != null ? _b : ""), oldPath);
     });
   }
   isSelfEvent(path) {
@@ -1952,7 +3794,7 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
     const localFiles = this.app.vault.getFiles();
     const localFolders = /* @__PURE__ */ new Set();
     for (const f of this.app.vault.getAllLoadedFiles()) {
-      if (f instanceof import_obsidian.TFolder) localFolders.add(f.path);
+      if (f instanceof import_obsidian16.TFolder) localFolders.add(f.path);
     }
     for (const f of localFiles) {
       if (this.isUnpushablePath(f.path)) continue;
@@ -2009,7 +3851,7 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
       try {
         const a = this.app.vault.getAbstractFileByPath(r.from);
         const b = this.app.vault.getAbstractFileByPath(r.to);
-        if (a instanceof import_obsidian.TFile && b instanceof import_obsidian.TFile && a.stat.size === b.stat.size) {
+        if (a instanceof import_obsidian16.TFile && b instanceof import_obsidian16.TFile && a.stat.size === b.stat.size) {
           const ha = await this.hashOf(await this.app.vault.readBinary(a), a.path);
           const hb = await this.hashOf(await this.app.vault.readBinary(b), b.path);
           same = !!ha && ha === hb;
@@ -2046,7 +3888,7 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
   async settleDeleteIntent(p) {
     const af = this.app.vault.getAbstractFileByPath(p);
     if (!af) return;
-    const isFolder = af instanceof import_obsidian.TFolder || !(af instanceof import_obsidian.TFile) && (Array.isArray(af.children) || !!this.folders[p]);
+    const isFolder = af instanceof import_obsidian16.TFolder || !(af instanceof import_obsidian16.TFile) && (Array.isArray(af.children) || !!this.folders[p]);
     if (isFolder) {
       let counts;
       try {
@@ -2069,7 +3911,7 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
       return;
     }
     this.dirtyDeleted.delete(p);
-    if (af instanceof import_obsidian.TFile) {
+    if (af instanceof import_obsidian16.TFile) {
       const rec = this.files[p];
       let same = false;
       if (rec) {
@@ -2127,7 +3969,7 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
       this.stopWatch();
       this.restartTimer();
       this.setStatus("\u4E91\u540C\u6B65 \xB7 \u5B9E\u65F6\u964D\u7EA7\uFF0C\u6BCF 5 \u5206\u949F\u68C0\u67E5");
-      new import_obsidian.Notice("\u5B9E\u65F6\u540C\u6B65\u8FDE\u7EED\u5931\u8D25\uFF0C\u5DF2\u964D\u7EA7\u4E3A\u6BCF 5 \u5206\u949F\u68C0\u67E5\uFF1B\u6062\u590D\u540E\u81EA\u52A8\u56DE\u5230\u5B9E\u65F6", 8e3);
+      new import_obsidian16.Notice("\u5B9E\u65F6\u540C\u6B65\u8FDE\u7EED\u5931\u8D25\uFF0C\u5DF2\u964D\u7EA7\u4E3A\u6BCF 5 \u5206\u949F\u68C0\u67E5\uFF1B\u6062\u590D\u540E\u81EA\u52A8\u56DE\u5230\u5B9E\u65F6", 8e3);
       return false;
     }
     return true;
@@ -2162,7 +4004,7 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
         } else if (res.status === 401 || res.status === 403) {
           this.stopWatch();
           this.setStatus("\u4E91\u540C\u6B65 \xB7 \u4EE4\u724C\u5931\u6548");
-          new import_obsidian.Notice("\u540C\u6B65\u4EE4\u724C\u5DF2\u5931\u6548\uFF08401/403\uFF09\uFF0C\u5B9E\u65F6\u540C\u6B65\u5DF2\u505C\u6B62\uFF1B\u8BF7\u5230\u63D2\u4EF6\u8BBE\u7F6E\u66F4\u65B0\u4EE4\u724C", 12e3);
+          new import_obsidian16.Notice("\u540C\u6B65\u4EE4\u724C\u5DF2\u5931\u6548\uFF08401/403\uFF09\uFF0C\u5B9E\u65F6\u540C\u6B65\u5DF2\u505C\u6B62\uFF1B\u8BF7\u5230\u63D2\u4EF6\u8BBE\u7F6E\u66F4\u65B0\u4EE4\u724C", 12e3);
           return;
         } else if (isSoftWatchHttpStatus(res.status)) {
           await sleep(1200);
@@ -2227,7 +4069,7 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian.Plugin {
       timer = globalThis.setTimeout(() => reject(new Error("\u7F51\u7EDC\u8D85\u65F6\uFF08\u8FDE\u63A5\u88AB\u6302\u8D77\uFF09")), timeoutMs);
     });
     try {
-      return await Promise.race([(0, import_obsidian.requestUrl)(opt), timeout]);
+      return await Promise.race([(0, import_obsidian16.requestUrl)(opt), timeout]);
     } finally {
       globalThis.clearTimeout(timer);
       this.lastTick = Date.now();
@@ -2544,7 +4386,7 @@ ${this.settings.vaultId}`;
         this.fullRescan = true;
         this.pendingFullReconcile = true;
         await this.persist();
-        new import_obsidian.Notice("\u9996\u6B21\u542F\u7528\u8FDE\u63A5\u6821\u9A8C\uFF0C\u5DF2\u91CD\u7F6E\u540C\u6B65\u6E38\u6807\u5E76\u5168\u91CF\u5BF9\u8D26\u4E00\u6B21", 8e3);
+        new import_obsidian16.Notice("\u9996\u6B21\u542F\u7528\u8FDE\u63A5\u6821\u9A8C\uFF0C\u5DF2\u91CD\u7F6E\u540C\u6B65\u6E38\u6807\u5E76\u5168\u91CF\u5BF9\u8D26\u4E00\u6B21", 8e3);
       }
       return;
     }
@@ -2576,7 +4418,7 @@ ${this.settings.vaultId}`;
     await this.persist();
     await this.persistQueue();
     this.refreshConflictBadge();
-    new import_obsidian.Notice("\u670D\u52A1\u5668\u6216\u4ED3\u5E93\u5DF2\u53D8\u66F4\uFF0C\u5DF2\u91CD\u7F6E\u540C\u6B65\u7D22\u5F15\uFF1B\u672C\u8F6E\u4F1A\u5168\u91CF\u62C9\u53D6", 8e3);
+    new import_obsidian16.Notice("\u670D\u52A1\u5668\u6216\u4ED3\u5E93\u5DF2\u53D8\u66F4\uFF0C\u5DF2\u91CD\u7F6E\u540C\u6B65\u7D22\u5F15\uFF1B\u672C\u8F6E\u4F1A\u5168\u91CF\u62C9\u53D6", 8e3);
   }
   /** 只读闸门（D2）：回滚/换库/墓碑过期时停同步，等用户确认；状态持久化，重启不丢 */
   async setReadOnlyGate(reason, serverEpoch = "") {
@@ -2589,7 +4431,7 @@ ${this.settings.vaultId}`;
     await this.persistQueue();
     this.setStatus("\u4E91\u540C\u6B65 \xB7 \u9700\u786E\u8BA4");
     const why = reason === "epoch" ? "\u670D\u52A1\u5668\u4ED3\u5E93\u88AB\u91CD\u5EFA\uFF08\u6362\u5E93\uFF09" : reason === "rollback" ? "\u670D\u52A1\u5668\u7248\u672C\u56DE\u9000" : "\u79BB\u7EBF\u8FC7\u4E45\uFF0C\u90E8\u5206\u5220\u9664\u8BB0\u5F55\u5DF2\u8FC7\u671F";
-    new import_obsidian.Notice(
+    new import_obsidian16.Notice(
       `\u540C\u6B65\u4FDD\u62A4\uFF1A${why}\u3002\u786E\u8BA4\u524D\u4E0D\u4F1A\u63A8\u9001\u6216\u5220\u9664\u3002\u8BF7\u8FD0\u884C\u547D\u4EE4\u300C\u786E\u8BA4\u5E76\u91CD\u5EFA\u540C\u6B65\u57FA\u7EBF\u300D\u6216\u5728\u8BBE\u7F6E\u91CC\u70B9\u6309\u94AE\u6062\u590D\u3002`,
       15e3
     );
@@ -2597,7 +4439,7 @@ ${this.settings.vaultId}`;
   /** 用户确认后重建基线：采纳新 epoch、游标归零、跑一次全量（保留 files 索引，同 hash 不重下） */
   async confirmRebuildBaseline() {
     if (!this.readOnlyGate) {
-      new import_obsidian.Notice("\u5F53\u524D\u6CA1\u6709\u5F85\u786E\u8BA4\u7684\u540C\u6B65\u4FDD\u62A4");
+      new import_obsidian16.Notice("\u5F53\u524D\u6CA1\u6709\u5F85\u786E\u8BA4\u7684\u540C\u6B65\u4FDD\u62A4");
       return;
     }
     if (this.pendingEpoch) this.vaultEpoch = this.pendingEpoch;
@@ -2653,29 +4495,29 @@ ${this.settings.vaultId}`;
     var _a, _b, _c, _d;
     if (this.readOnlyGate) {
       this.setStatus("\u4E91\u540C\u6B65 \xB7 \u9700\u786E\u8BA4");
-      if (manual) new import_obsidian.Notice("\u540C\u6B65\u4FDD\u62A4\u4E2D\uFF1A\u8BF7\u5148\u8FD0\u884C\u300C\u786E\u8BA4\u5E76\u91CD\u5EFA\u540C\u6B65\u57FA\u7EBF\u300D", 8e3);
+      if (manual) new import_obsidian16.Notice("\u540C\u6B65\u4FDD\u62A4\u4E2D\uFF1A\u8BF7\u5148\u8FD0\u884C\u300C\u786E\u8BA4\u5E76\u91CD\u5EFA\u540C\u6B65\u57FA\u7EBF\u300D", 8e3);
       return;
     }
     if (this.settings.paused && !manual) return;
     if (this.syncing) {
       this.enqueueSync(manual, quiet, trigger || (manual ? "manual" : ""));
-      if (manual) new import_obsidian.Notice("\u6B63\u5728\u540C\u6B65\u4E2D\uFF0C\u5B8C\u6210\u540E\u518D\u8DD1\u4E00\u8F6E");
+      if (manual) new import_obsidian16.Notice("\u6B63\u5728\u540C\u6B65\u4E2D\uFF0C\u5B8C\u6210\u540E\u518D\u8DD1\u4E00\u8F6E");
       return;
     }
     if (!this.settings.serverUrl) {
-      if (manual) new import_obsidian.Notice("\u5148\u5230\u63D2\u4EF6\u8BBE\u7F6E\u91CC\u586B\u670D\u52A1\u5668\u5730\u5740");
+      if (manual) new import_obsidian16.Notice("\u5148\u5230\u63D2\u4EF6\u8BBE\u7F6E\u91CC\u586B\u670D\u52A1\u5668\u5730\u5740");
       return;
     }
     this.cancelRequested = false;
     await this.ensureConnectionState();
     if (this.syncing) {
       this.enqueueSync(manual, quiet, trigger || (manual ? "manual" : ""));
-      if (manual) new import_obsidian.Notice("\u6B63\u5728\u540C\u6B65\u4E2D\uFF0C\u5B8C\u6210\u540E\u518D\u8DD1\u4E00\u8F6E");
+      if (manual) new import_obsidian16.Notice("\u6B63\u5728\u540C\u6B65\u4E2D\uFF0C\u5B8C\u6210\u540E\u518D\u8DD1\u4E00\u8F6E");
       return;
     }
     if (this.cancelRequested) {
       this.cancelRequested = false;
-      if (manual) new import_obsidian.Notice("\u5DF2\u53D6\u6D88\u672C\u8F6E\u540C\u6B65", 4e3);
+      if (manual) new import_obsidian16.Notice("\u5DF2\u53D6\u6D88\u672C\u8F6E\u540C\u6B65", 4e3);
       return;
     }
     const legacy = this.settings.schedulerMode === "legacy";
@@ -2783,7 +4625,7 @@ ${this.settings.vaultId}`;
       if (manual && this.settings.conflictPolicy === "manual" && this.conflicts.length > 0) {
         this.showConflicts();
       } else if (!manual && this.settings.conflictPolicy === "manual" && this.conflicts.length > this.conflictNoticeCount) {
-        new import_obsidian.Notice(
+        new import_obsidian16.Notice(
           `\u6709 ${this.conflicts.length} \u4E2A\u672A\u5904\u7406\u51B2\u7A81\uFF0C\u6253\u5F00\u547D\u4EE4\u9762\u677F\u300C\u67E5\u770B\u672A\u5904\u7406\u7684\u51B2\u7A81\u300D\u5904\u7406`,
           8e3
         );
@@ -3009,27 +4851,27 @@ ${this.settings.vaultId}`;
         this.remoteNotes = (pack == null ? void 0 : pack.source) === "server" && Array.isArray(info == null ? void 0 : info.notes) ? info.notes.map((x) => String(x)) : [];
       }
       if (!remote) {
-        if (!silent || this.updateUserClicked) new import_obsidian.Notice("\u68C0\u67E5\u66F4\u65B0\u5931\u8D25\uFF1A\u670D\u52A1\u5668\u548C GitHub \u90FD\u8FDE\u4E0D\u4E0A", 6e3);
+        if (!silent || this.updateUserClicked) new import_obsidian16.Notice("\u68C0\u67E5\u66F4\u65B0\u5931\u8D25\uFF1A\u670D\u52A1\u5668\u548C GitHub \u90FD\u8FDE\u4E0D\u4E0A", 6e3);
         return;
       }
       const cur = await this.readDiskVersion();
       const done = (_f = this.settings.installedVersion) != null ? _f : "";
       const baseline = isNewerVersion(done, cur) ? done : cur;
       if (!remote || !isNewerVersion(remote, baseline)) {
-        if (!silent || this.updateUserClicked) new import_obsidian.Notice(`\u5DF2\u662F\u6700\u65B0\u7248\u672C ${cur}`);
+        if (!silent || this.updateUserClicked) new import_obsidian16.Notice(`\u5DF2\u662F\u6700\u65B0\u7248\u672C ${cur}`);
         return;
       }
       if (this.updateMode() === "notify" && !manual && !this.updateUserClicked) {
-        new import_obsidian.Notice(`\u53D1\u73B0\u65B0\u7248\u672C ${remote}\uFF0C\u53EF\u5728\u8BBE\u7F6E\u91CC\u624B\u52A8\u66F4\u65B0`, 8e3);
+        new import_obsidian16.Notice(`\u53D1\u73B0\u65B0\u7248\u672C ${remote}\uFF0C\u53EF\u5728\u8BBE\u7F6E\u91CC\u624B\u52A8\u66F4\u65B0`, 8e3);
         return;
       }
       const needApp = String((_h = (_g = pack == null ? void 0 : pack.manifest) == null ? void 0 : _g.minAppVersion) != null ? _h : "");
       const haveApp = String((_i = this.app.appVersion) != null ? _i : "");
       if (needApp && haveApp && isNewerVersion(needApp, haveApp)) {
-        new import_obsidian.Notice(`\u65B0\u7248\u672C\u9700\u8981 Obsidian ${needApp}\uFF0C\u5F53\u524D\u662F ${haveApp}\uFF0C\u5DF2\u8DF3\u8FC7`, 1e4);
+        new import_obsidian16.Notice(`\u65B0\u7248\u672C\u9700\u8981 Obsidian ${needApp}\uFF0C\u5F53\u524D\u662F ${haveApp}\uFF0C\u5DF2\u8DF3\u8FC7`, 1e4);
         return;
       }
-      updNotice = new import_obsidian.Notice(`\u6B63\u5728\u66F4\u65B0\u5230 ${remote}\u2026`, 0);
+      updNotice = new import_obsidian16.Notice(`\u6B63\u5728\u66F4\u65B0\u5230 ${remote}\u2026`, 0);
       const expected = String((_j = pack == null ? void 0 : pack.sha256) != null ? _j : "");
       const expectSize = Number((_k = pack == null ? void 0 : pack.size) != null ? _k : 0);
       const buf = await this.getBin(pack.mainUrl, 18e4);
@@ -3074,14 +4916,14 @@ ${this.settings.vaultId}`;
         try {
           new UpdateReadyModal(this, remote).open();
         } catch (e) {
-          new import_obsidian.Notice(`\u63D2\u4EF6\u5DF2\u66F4\u65B0\u5230 ${remote}\uFF0C\u91CD\u542F Obsidian \u540E\u751F\u6548`, 1e4);
+          new import_obsidian16.Notice(`\u63D2\u4EF6\u5DF2\u66F4\u65B0\u5230 ${remote}\uFF0C\u91CD\u542F Obsidian \u540E\u751F\u6548`, 1e4);
         }
       } else {
-        new import_obsidian.Notice(`\u63D2\u4EF6\u5DF2\u66F4\u65B0\u5230 ${remote}\uFF0C\u91CD\u542F Obsidian \u540E\u751F\u6548`, 1e4);
+        new import_obsidian16.Notice(`\u63D2\u4EF6\u5DF2\u66F4\u65B0\u5230 ${remote}\uFF0C\u91CD\u542F Obsidian \u540E\u751F\u6548`, 1e4);
       }
     } catch (e) {
       if (!silent || this.updateUserClicked) {
-        new import_obsidian.Notice(`\u66F4\u65B0\u5931\u8D25\uFF1A${(_l = e == null ? void 0 : e.message) != null ? _l : e}\uFF1B\u53EF\u4EE5\u5728 BRAT \u91CC\u70B9 Check for updates \u66F4\u65B0`, 12e3);
+        new import_obsidian16.Notice(`\u66F4\u65B0\u5931\u8D25\uFF1A${(_l = e == null ? void 0 : e.message) != null ? _l : e}\uFF1B\u53EF\u4EE5\u5728 BRAT \u91CC\u70B9 Check for updates \u66F4\u65B0`, 12e3);
       }
     } finally {
       try {
@@ -3695,7 +5537,7 @@ ${this.settings.vaultId}`;
     const all = typeof vault.getAllLoadedFiles === "function" ? vault.getAllLoadedFiles() : [];
     const dirs = /* @__PURE__ */ new Set();
     for (const f of all) {
-      if (!(f instanceof import_obsidian.TFolder) && !Array.isArray(f.children)) continue;
+      if (!(f instanceof import_obsidian16.TFolder) && !Array.isArray(f.children)) continue;
       const p = String((_a = f.path) != null ? _a : "");
       if (!p || p === "/" || this.isExcluded(p)) continue;
       dirs.add(p);
@@ -3818,7 +5660,7 @@ ${this.settings.vaultId}`;
       } catch (e) {
         if (this.isBulkDeleteBlocked(e)) {
           this.stats.failed++;
-          new import_obsidian.Notice(`\u670D\u52A1\u7AEF\u62D2\u7EDD\u6279\u91CF\u5220\u9664\uFF1A${this.serverErrorText(e)}`, 1e4);
+          new import_obsidian16.Notice(`\u670D\u52A1\u7AEF\u62D2\u7EDD\u6279\u91CF\u5220\u9664\uFF1A${this.serverErrorText(e)}`, 1e4);
           aborted = true;
           break;
         }
@@ -3835,7 +5677,7 @@ ${this.settings.vaultId}`;
             const err = String(
               (_d = info.error) != null ? _d : "\u76EE\u5F55\u91CC\u8FD8\u6709\u672A\u540C\u6B65\u6216\u5DF2\u88AB\u6539\u52A8\u7684\u6587\u4EF6\uFF0C\u5DF2\u4FDD\u7559\uFF1B\u8BF7\u5148\u5904\u7406\u8FD9\u4E9B\u6587\u4EF6"
             );
-            new import_obsidian.Notice(`\u300C${p}\u300D${err}${childCount > 0 ? `\uFF08\u670D\u52A1\u7AEF\u8FD8\u6709 ${childCount} \u4E2A\u5B58\u6D3B\u5B50\u9879\uFF09` : ""}`, 1e4);
+            new import_obsidian16.Notice(`\u300C${p}\u300D${err}${childCount > 0 ? `\uFF08\u670D\u52A1\u7AEF\u8FD8\u6709 ${childCount} \u4E2A\u5B58\u6D3B\u5B50\u9879\uFF09` : ""}`, 1e4);
           }
           continue;
         }
@@ -4052,7 +5894,7 @@ ${this.settings.vaultId}`;
         continue;
       }
       const af = this.app.vault.getAbstractFileByPath(p);
-      if (!(af instanceof import_obsidian.TFolder) && !Array.isArray(af == null ? void 0 : af.children)) {
+      if (!(af instanceof import_obsidian16.TFolder) && !Array.isArray(af == null ? void 0 : af.children)) {
         this.folderDirty.delete(p);
         continue;
       }
@@ -4131,7 +5973,7 @@ ${this.settings.vaultId}`;
             if (!waitedForWindow && !waited.has(p)) {
               waitedForWindow = true;
               waited.add(p);
-              new import_obsidian.Notice("\u670D\u52A1\u7AEF\u6279\u91CF\u5220\u9664\u4FDD\u62A4\uFF1A\u7B49\u5F85 10 \u79D2\u7A97\u53E3\u540E\u7EE7\u7EED\u5220\u9664\u5269\u4F59\u6761\u76EE\u2026", 8e3);
+              new import_obsidian16.Notice("\u670D\u52A1\u7AEF\u6279\u91CF\u5220\u9664\u4FDD\u62A4\uFF1A\u7B49\u5F85 10 \u79D2\u7A97\u53E3\u540E\u7EE7\u7EED\u5220\u9664\u5269\u4F59\u6761\u76EE\u2026", 8e3);
               await sleep(10500);
               if (token !== this.runToken) throw new Error(SUPERSEDED);
               continue;
@@ -4158,7 +6000,7 @@ ${this.settings.vaultId}`;
       } catch (e) {
         if (this.isBulkDeleteBlocked(e)) {
           this.stats.failed++;
-          new import_obsidian.Notice(`\u670D\u52A1\u7AEF\u62D2\u7EDD\u6279\u91CF\u5220\u9664\uFF1A${this.serverErrorText(e)}`, 1e4);
+          new import_obsidian16.Notice(`\u670D\u52A1\u7AEF\u62D2\u7EDD\u6279\u91CF\u5220\u9664\uFF1A${this.serverErrorText(e)}`, 1e4);
           aborted = true;
           break;
         }
@@ -4242,7 +6084,7 @@ ${this.settings.vaultId}`;
       if (repaired.size) {
         deletes = deletes.filter((p) => !repaired.has(p));
         for (const p of repaired) this.pendingInferredDeletes.delete(p);
-        new import_obsidian.Notice(
+        new import_obsidian16.Notice(
           `\u68C0\u6D4B\u5230 ${repaired.size} \u4E2A\u672C\u5730\u7F3A\u5931\u7684\u670D\u52A1\u7AEF\u6761\u76EE\uFF0C\u5DF2\u6309\u670D\u52A1\u7AEF\u6E05\u5355\u6838\u5BF9\uFF08\u80FD\u62C9\u56DE\u7684\u5DF2\u62C9\u56DE\uFF0C\u672A\u5220\u9664\u4E91\u7AEF\u6587\u4EF6\uFF09`,
           8e3
         );
@@ -4286,7 +6128,7 @@ ${this.settings.vaultId}`;
       } catch (e) {
         if (this.isBulkDeleteBlocked(e)) {
           this.stats.failed++;
-          new import_obsidian.Notice(`\u670D\u52A1\u7AEF\u62D2\u7EDD\u6279\u91CF\u5220\u9664\uFF1A${this.serverErrorText(e)}`, 1e4);
+          new import_obsidian16.Notice(`\u670D\u52A1\u7AEF\u62D2\u7EDD\u6279\u91CF\u5220\u9664\uFF1A${this.serverErrorText(e)}`, 1e4);
           break;
         }
         if (this.isFatal(e)) throw e;
@@ -4315,7 +6157,7 @@ ${this.settings.vaultId}`;
       }
       if (this.pullFailed.has(p)) continue;
       const af = this.app.vault.getAbstractFileByPath(p);
-      if (!(af instanceof import_obsidian.TFile)) {
+      if (!(af instanceof import_obsidian16.TFile)) {
         this.dirty.delete(p);
         if (this.files[p]) this.pendingInferredDeletes.add(p);
         continue;
@@ -4368,7 +6210,7 @@ ${this.settings.vaultId}`;
       const files = this.app.vault.getFiles();
       let loaded = files.length;
       for (const f of this.app.vault.getAllLoadedFiles()) {
-        if (f instanceof import_obsidian.TFolder || Array.isArray(f == null ? void 0 : f.children)) loaded++;
+        if (f instanceof import_obsidian16.TFolder || Array.isArray(f == null ? void 0 : f.children)) loaded++;
       }
       await this.processInferredFileDeletes(Array.from(this.pendingInferredDeletes), files.length, loaded);
     }
@@ -4469,7 +6311,7 @@ ${this.settings.vaultId}`;
         let same = false;
         if (explicit && rec) {
           const af = this.app.vault.getAbstractFileByPath(p);
-          if (af instanceof import_obsidian.TFile) {
+          if (af instanceof import_obsidian16.TFile) {
             try {
               same = await this.localMatchesRecord(af, p, rec);
             } catch (e) {
@@ -4536,7 +6378,7 @@ ${this.settings.vaultId}`;
       if (repaired.size) {
         deletes = deletes.filter((p) => !repaired.has(p));
         folderDeletes = folderDeletes.filter((p) => !repaired.has(p));
-        new import_obsidian.Notice(
+        new import_obsidian16.Notice(
           `\u68C0\u6D4B\u5230 ${repaired.size} \u4E2A\u672C\u5730\u7F3A\u5931\u7684\u670D\u52A1\u7AEF\u6761\u76EE\uFF0C\u5DF2\u6309\u670D\u52A1\u7AEF\u6E05\u5355\u6838\u5BF9\uFF08\u80FD\u62C9\u56DE\u7684\u5DF2\u62C9\u56DE\uFF0C\u672A\u5220\u9664\u4E91\u7AEF\u6587\u4EF6\uFF09`,
           8e3
         );
@@ -4607,7 +6449,7 @@ ${this.settings.vaultId}`;
       } catch (e) {
         if (this.isBulkDeleteBlocked(e)) {
           this.stats.failed++;
-          new import_obsidian.Notice(`\u670D\u52A1\u7AEF\u62D2\u7EDD\u6279\u91CF\u5220\u9664\uFF1A${this.serverErrorText(e)}`, 1e4);
+          new import_obsidian16.Notice(`\u670D\u52A1\u7AEF\u62D2\u7EDD\u6279\u91CF\u5220\u9664\uFF1A${this.serverErrorText(e)}`, 1e4);
           deleteAborted = true;
           break;
         }
@@ -4760,7 +6602,7 @@ ${this.settings.vaultId}`;
     let files = 0;
     let folders = 0;
     for (const c of kids) {
-      if (c instanceof import_obsidian.TFolder || Array.isArray(c == null ? void 0 : c.children)) folders++;
+      if (c instanceof import_obsidian16.TFolder || Array.isArray(c == null ? void 0 : c.children)) folders++;
       else files++;
     }
     return { files, folders };
@@ -4779,7 +6621,7 @@ ${this.settings.vaultId}`;
       if (token !== this.runToken) throw new Error(SUPERSEDED);
       if (!this.remoteDeletedDirs.has(p)) continue;
       const af = this.app.vault.getAbstractFileByPath(p);
-      if (!af || !(af instanceof import_obsidian.TFolder) && !Array.isArray(af.children)) {
+      if (!af || !(af instanceof import_obsidian16.TFolder) && !Array.isArray(af.children)) {
         this.remoteDeletedDirs.delete(p);
         changed = true;
         continue;
@@ -5025,7 +6867,7 @@ ${this.settings.vaultId}`;
       );
       const af2 = this.app.vault.getAbstractFileByPath(e.path);
       const rec2 = this.files[e.path];
-      if (af2 && !(af2 instanceof import_obsidian.TFile)) return this.skipEntry(e);
+      if (af2 && !(af2 instanceof import_obsidian16.TFile)) return this.skipEntry(e);
       let localChanged = false;
       if (af2 && rec2) {
         localChanged = !await this.localMatchesRecord(af2, e.path, rec2);
@@ -5040,9 +6882,9 @@ ${this.settings.vaultId}`;
         return "applied";
       }
       if (af2 && !rec2) {
-        if (!(af2 instanceof import_obsidian.TFile)) return this.skipEntry(e);
+        if (!(af2 instanceof import_obsidian16.TFile)) return this.skipEntry(e);
         let rebuilt = false;
-        if (af2 instanceof import_obsidian.TFile) {
+        if (af2 instanceof import_obsidian16.TFile) {
           try {
             const cur = await this.mtimeOf(e.path);
             rebuilt = cur > Number((_a = e.mtime) != null ? _a : 0) + 5e3;
@@ -5062,7 +6904,7 @@ ${this.settings.vaultId}`;
         this.dirty.delete(e.path);
         return "applied";
       }
-      if (af2 instanceof import_obsidian.TFile) {
+      if (af2 instanceof import_obsidian16.TFile) {
         this.beginRemoteWrite(e.path);
         this.beginRemoteDelete(e.path);
         try {
@@ -5080,7 +6922,7 @@ ${this.settings.vaultId}`;
     }
     const rec = this.files[e.path];
     const af = this.app.vault.getAbstractFileByPath(e.path);
-    if (rec && rec.hash === e.hash && af instanceof import_obsidian.TFile) return "noop";
+    if (rec && rec.hash === e.hash && af instanceof import_obsidian16.TFile) return "noop";
     if (af && rec && !await this.localMatchesRecord(af, e.path, rec)) {
       this.dirty.add(e.path);
       return this.skipEntry(e);
@@ -5166,7 +7008,7 @@ ${this.settings.vaultId}`;
     await this.ensureFolder(path);
     this.beginRemoteWrite(path);
     const af = this.app.vault.getAbstractFileByPath(path);
-    if (af instanceof import_obsidian.TFile) {
+    if (af instanceof import_obsidian16.TFile) {
       await this.app.vault.modifyBinary(af, buf);
     } else {
       try {
@@ -5401,7 +7243,7 @@ ${this.settings.vaultId}`;
       const data = await this.getJson(q);
       new HistoryModal(this, file.path, data).open();
     } catch (e) {
-      new import_obsidian.Notice("\u53D6\u5386\u53F2\u5931\u8D25\uFF1A" + ((_a = e == null ? void 0 : e.message) != null ? _a : e), 6e3);
+      new import_obsidian16.Notice("\u53D6\u5386\u53F2\u5931\u8D25\uFF1A" + ((_a = e == null ? void 0 : e.message) != null ? _a : e), 6e3);
     }
   }
   async loadDiff(fromHash, toHash) {
@@ -5432,7 +7274,7 @@ ${this.settings.vaultId}`;
     }
     await this.persist();
     this.refreshConflictBadge();
-    new import_obsidian.Notice(copyDeleted ? "\u5DF2\u6062\u590D\uFF0C\u6B63\u5728\u62C9\u53D6\u5230\u672C\u5730\u2026" : "\u5DF2\u6062\u590D\u4E3B\u6587\u4EF6\uFF0C\u4F46\u51B2\u7A81\u526F\u672C\u5220\u9664\u5931\u8D25\uFF0C\u53EF\u5728\u51B2\u7A81\u5217\u8868\u91CC\u91CD\u8BD5", 8e3);
+    new import_obsidian16.Notice(copyDeleted ? "\u5DF2\u6062\u590D\uFF0C\u6B63\u5728\u62C9\u53D6\u5230\u672C\u5730\u2026" : "\u5DF2\u6062\u590D\u4E3B\u6587\u4EF6\uFF0C\u4F46\u51B2\u7A81\u526F\u672C\u5220\u9664\u5931\u8D25\uFF0C\u53EF\u5728\u51B2\u7A81\u5217\u8868\u91CC\u91CD\u8BD5", 8e3);
     await this.sync(false, true, true, "restore");
   }
   async restoreFolder(path) {
@@ -5445,7 +7287,7 @@ ${this.settings.vaultId}`;
     });
     await this.persist();
     const n = Number((_a = res == null ? void 0 : res.count) != null ? _a : 0);
-    new import_obsidian.Notice(n > 1 ? `\u5DF2\u6062\u590D\u6574\u76EE\u5F55\uFF08\u542B ${n - 1} \u4E2A\u5B50\u9879\uFF09\uFF0C\u6B63\u5728\u62C9\u53D6\u5230\u672C\u5730\u2026` : "\u5DF2\u6062\u590D\u6574\u76EE\u5F55\uFF0C\u6B63\u5728\u62C9\u53D6\u5230\u672C\u5730\u2026");
+    new import_obsidian16.Notice(n > 1 ? `\u5DF2\u6062\u590D\u6574\u76EE\u5F55\uFF08\u542B ${n - 1} \u4E2A\u5B50\u9879\uFF09\uFF0C\u6B63\u5728\u62C9\u53D6\u5230\u672C\u5730\u2026` : "\u5DF2\u6062\u590D\u6574\u76EE\u5F55\uFF0C\u6B63\u5728\u62C9\u53D6\u5230\u672C\u5730\u2026");
     await this.sync(false, true, true, "restore");
   }
   showConflicts() {
@@ -5460,12 +7302,12 @@ ${this.settings.vaultId}`;
     const copyPath = String((_a = rec.conflictPath) != null ? _a : "");
     if (!copyPath) return true;
     const af = this.app.vault.getAbstractFileByPath(copyPath);
-    if (af && !(af instanceof import_obsidian.TFile)) {
-      new import_obsidian.Notice("\u672C\u5730\u540C\u8DEF\u5F84\u662F\u76EE\u5F55\uFF0C\u4E0D\u80FD\u6309\u51B2\u7A81\u526F\u672C\u5220\u9664\uFF1B\u8BF7\u5148\u786E\u8BA4\u8FD9\u4E2A\u76EE\u5F55\u662F\u4EC0\u4E48", 8e3);
+    if (af && !(af instanceof import_obsidian16.TFile)) {
+      new import_obsidian16.Notice("\u672C\u5730\u540C\u8DEF\u5F84\u662F\u76EE\u5F55\uFF0C\u4E0D\u80FD\u6309\u51B2\u7A81\u526F\u672C\u5220\u9664\uFF1B\u8BF7\u5148\u786E\u8BA4\u8FD9\u4E2A\u76EE\u5F55\u662F\u4EC0\u4E48", 8e3);
       return false;
     }
     let base = (_c = (_b = this.files[copyPath]) == null ? void 0 : _b.hash) != null ? _c : "";
-    if (!base && af instanceof import_obsidian.TFile) {
+    if (!base && af instanceof import_obsidian16.TFile) {
       try {
         base = await hashForCompare(copyPath, await this.app.vault.readBinary(af));
       } catch (e) {
@@ -5488,19 +7330,19 @@ ${this.settings.vaultId}`;
         );
       }
       if ((res == null ? void 0 : res.status) === "conflict") {
-        new import_obsidian.Notice("\u526F\u672C\u5728\u670D\u52A1\u7AEF\u5DF2\u7ECF\u53D8\u4E86\uFF0C\u5148\u540C\u6B65\u4E00\u6B21\u518D\u5220", 6e3);
+        new import_obsidian16.Notice("\u526F\u672C\u5728\u670D\u52A1\u7AEF\u5DF2\u7ECF\u53D8\u4E86\uFF0C\u5148\u540C\u6B65\u4E00\u6B21\u518D\u5220", 6e3);
         return false;
       }
       if ((res == null ? void 0 : res.status) === "need-children") {
-        new import_obsidian.Notice("\u8FD9\u4E2A\u526F\u672C\u8DEF\u5F84\u5728\u670D\u52A1\u7AEF\u662F\u76EE\u5F55\uFF0C\u4E0D\u80FD\u6309\u6587\u4EF6\u5220\u9664", 8e3);
+        new import_obsidian16.Notice("\u8FD9\u4E2A\u526F\u672C\u8DEF\u5F84\u5728\u670D\u52A1\u7AEF\u662F\u76EE\u5F55\uFF0C\u4E0D\u80FD\u6309\u6587\u4EF6\u5220\u9664", 8e3);
         return false;
       }
     } catch (e) {
-      new import_obsidian.Notice("\u5220\u9664\u526F\u672C\u5931\u8D25\uFF1A" + ((_d = e == null ? void 0 : e.message) != null ? _d : e), 8e3);
+      new import_obsidian16.Notice("\u5220\u9664\u526F\u672C\u5931\u8D25\uFF1A" + ((_d = e == null ? void 0 : e.message) != null ? _d : e), 8e3);
       return false;
     }
     let localRemoved = !af;
-    if (af instanceof import_obsidian.TFile) {
+    if (af instanceof import_obsidian16.TFile) {
       try {
         this.beginRemoteWrite(copyPath);
         this.beginRemoteDelete(copyPath);
@@ -5519,7 +7361,7 @@ ${this.settings.vaultId}`;
       if (!localRemoved) {
         await this.persist();
         this.refreshConflictBadge();
-        new import_obsidian.Notice("\u526F\u672C\u5DF2\u4ECE\u4E91\u7AEF\u5220\u9664\uFF0C\u4F46\u672C\u5730\u6587\u4EF6\u5220\u4E0D\u6389\uFF1B\u8BB0\u5F55\u4FDD\u7559\uFF0C\u7A0D\u540E\u53EF\u518D\u8BD5", 8e3);
+        new import_obsidian16.Notice("\u526F\u672C\u5DF2\u4ECE\u4E91\u7AEF\u5220\u9664\uFF0C\u4F46\u672C\u5730\u6587\u4EF6\u5220\u4E0D\u6389\uFF1B\u8BB0\u5F55\u4FDD\u7559\uFF0C\u7A0D\u540E\u53EF\u518D\u8BD5", 8e3);
         return false;
       }
       this.conflicts = this.conflicts.filter((c) => {
@@ -5562,7 +7404,7 @@ ${this.settings.vaultId}`;
     for (const f of copies) {
       const mainPath = this.conflictMainPath(f.path);
       const main = this.app.vault.getAbstractFileByPath(mainPath);
-      if (!(main instanceof import_obsidian.TFile)) {
+      if (!(main instanceof import_obsidian16.TFile)) {
         kept++;
         continue;
       }
@@ -5647,7 +7489,7 @@ ${this.settings.vaultId}`;
       const list = await this.listDeleted();
       new DeletedModal(this, list).open();
     } catch (e) {
-      new import_obsidian.Notice("\u53D6\u6700\u8FD1\u5220\u9664\u5931\u8D25\uFF1A" + ((_a = e == null ? void 0 : e.message) != null ? _a : e), 6e3);
+      new import_obsidian16.Notice("\u53D6\u6700\u8FD1\u5220\u9664\u5931\u8D25\uFF1A" + ((_a = e == null ? void 0 : e.message) != null ? _a : e), 6e3);
     }
   }
   async openConflictResolver(file, conflictPath = "") {
@@ -5656,7 +7498,7 @@ ${this.settings.vaultId}`;
     try {
       text = await this.app.vault.read(file);
     } catch (e) {
-      new import_obsidian.Notice("\u8BFB\u53D6\u6587\u4EF6\u5931\u8D25\uFF1A" + ((_a = e == null ? void 0 : e.message) != null ? _a : e));
+      new import_obsidian16.Notice("\u8BFB\u53D6\u6587\u4EF6\u5931\u8D25\uFF1A" + ((_a = e == null ? void 0 : e.message) != null ? _a : e));
       return;
     }
     const hunks = parseConflictHunks(text);
@@ -5669,7 +7511,7 @@ ${this.settings.vaultId}`;
         new ConflictCompareModal(this, rec).open();
         return;
       }
-      new import_obsidian.Notice("\u8FD9\u4E2A\u6587\u4EF6\u6CA1\u6709\u51B2\u7A81\u6807\u8BB0\uFF0C\u4E5F\u6CA1\u6709\u627E\u5230\u5BF9\u5E94\u7684\u51B2\u7A81\u526F\u672C\u8BB0\u5F55");
+      new import_obsidian16.Notice("\u8FD9\u4E2A\u6587\u4EF6\u6CA1\u6709\u51B2\u7A81\u6807\u8BB0\uFF0C\u4E5F\u6CA1\u6709\u627E\u5230\u5BF9\u5E94\u7684\u51B2\u7A81\u526F\u672C\u8BB0\u5F55");
       return;
     }
     new ConflictResolveModal(this, file, text, hunks, conflictPath || (rec == null ? void 0 : rec.conflictPath) || "").open();
@@ -5685,7 +7527,7 @@ ${this.settings.vaultId}`;
       const rec = this.conflicts.find((c) => c.path === file.path && !!c.conflictPath);
       if (!hasMarkers && !rec) return;
       this.conflictNoticeAt[file.path] = now;
-      new import_obsidian.Notice(
+      new import_obsidian16.Notice(
         hasMarkers ? `\u300C${file.path}\u300D\u6709\u672A\u89E3\u51B3\u7684\u51B2\u7A81\uFF0C\u8FD0\u884C\u547D\u4EE4\u9762\u677F\u91CC\u7684\u300C\u89E3\u51B3\u5F53\u524D\u6587\u4EF6\u7684\u51B2\u7A81\u300D` : `\u300C${file.path}\u300D\u6709\u672A\u5904\u7406\u7684\u51B2\u7A81\uFF0C\u672C\u5730\u7A3F\u5728\u526F\u672C\u91CC\uFF1B\u8FD0\u884C\u300C\u89E3\u51B3\u5F53\u524D\u6587\u4EF6\u7684\u51B2\u7A81\u300D\u53EF\u5E76\u6392\u5BF9\u6BD4`,
         1e4
       );
@@ -5762,1788 +7604,6 @@ ${this.settings.vaultId}`;
 /** 首次同步"先小后大"的分界线：小于这个的先拉，用户能马上开始看笔记 */
 _CloudMergeSync.SMALL_FILE = 256 * 1024;
 var CloudMergeSync = _CloudMergeSync;
-function clipSearchLine(text, q) {
-  const clean = text.replace(/\t/g, " ").trim();
-  if (clean.length <= 110) return clean;
-  const idx = clean.toLowerCase().indexOf(q.toLowerCase());
-  if (idx < 0) return clean.slice(0, 110) + "\u2026";
-  const start = Math.max(0, idx - 34);
-  const end = Math.min(clean.length, idx + q.length + 48);
-  return (start > 0 ? "\u2026" : "") + clean.slice(start, end) + (end < clean.length ? "\u2026" : "");
-}
-function appendSearchHighlight(parent, text, q) {
-  const ql = q.toLowerCase();
-  if (!ql) {
-    parent.appendChild(document.createTextNode(text));
-    return;
-  }
-  const lower = text.toLowerCase();
-  let i = 0;
-  let guard = 0;
-  while (i < text.length && guard++ < 300) {
-    const j = lower.indexOf(ql, i);
-    if (j < 0) break;
-    if (j > i) parent.appendChild(document.createTextNode(text.slice(i, j)));
-    const mark = document.createElement("mark");
-    mark.textContent = text.slice(j, j + q.length);
-    parent.appendChild(mark);
-    i = j + q.length;
-  }
-  if (i < text.length) parent.appendChild(document.createTextNode(text.slice(i)));
-}
-var BulkDeleteConfirmModal = class extends import_obsidian.Modal {
-  constructor(app, count) {
-    super(app);
-    this.resolve = () => {
-    };
-    this.count = count;
-  }
-  openAndWait() {
-    return new Promise((resolve) => {
-      this.resolve = resolve;
-      this.open();
-    });
-  }
-  onOpen() {
-    var _a, _b;
-    (_b = (_a = this.modalEl) == null ? void 0 : _a.addClass) == null ? void 0 : _b.call(_a, "cms-modal");
-    this.contentEl.createEl("h3", { text: "\u786E\u8BA4\u6279\u91CF\u5220\u9664" });
-    this.contentEl.createEl("p", {
-      text: `\u5373\u5C06\u5220\u9664 ${this.count} \u4E2A\u4E91\u7AEF\u6587\u4EF6\uFF08\u90FD\u662F\u4F60\u672C\u5730\u663E\u5F0F\u5220\u9664\u7684\u610F\u56FE\uFF09\u3002\u670D\u52A1\u7AEF\u6709\u6279\u91CF\u5220\u9664\u4FDD\u62A4\uFF0C\u786E\u8BA4\u540E\u672C\u8F6E\u4F1A\u5E26\u786E\u8BA4\u6807\u8BB0\u7EE7\u7EED\u5220\u9664\uFF0C\u76F4\u5230\u6E05\u7A7A\u3002`
-    });
-    this.contentEl.createEl("p", {
-      text: "\u4E2D\u9014\u5931\u8D25\u4F1A\u4FDD\u7559\u5269\u4F59\u961F\u5217\uFF0C\u4E0D\u4F1A\u91CD\u590D\u5F39\u7A97\u3002\u53D6\u6D88\u5219\u4FDD\u7559\u5168\u90E8\u5F85\u5220\u610F\u56FE\uFF0C\u4E0B\u6B21\u540C\u6B65\u518D\u5904\u7406\u3002",
-      cls: "setting-item-description"
-    });
-    const row = this.contentEl.createDiv({ cls: "modal-button-container" });
-    const cancel = row.createEl("button", { text: "\u53D6\u6D88" });
-    cancel.onclick = () => {
-      this.resolve(false);
-      this.close();
-    };
-    const ok = row.createEl("button", { text: "\u786E\u8BA4\u5220\u9664", cls: "mod-warning" });
-    ok.onclick = () => {
-      this.resolve(true);
-      this.close();
-    };
-  }
-  onClose() {
-    this.contentEl.empty();
-    this.resolve(false);
-  }
-};
-var BaselineOrphanModal = class extends import_obsidian.Modal {
-  constructor(app, paths) {
-    super(app);
-    this.resolve = () => {
-    };
-    this.decisions = {};
-    this.settled = false;
-    this.paths = paths;
-  }
-  openAndWait() {
-    return new Promise((resolve) => {
-      this.resolve = resolve;
-      this.open();
-    });
-  }
-  finish(all) {
-    var _a;
-    if (this.settled) return;
-    this.settled = true;
-    const out = {};
-    for (const p of this.paths) {
-      out[p] = (_a = all != null ? all : this.decisions[p]) != null ? _a : "keep";
-    }
-    this.resolve(out);
-    this.close();
-  }
-  onOpen() {
-    var _a, _b;
-    (_b = (_a = this.modalEl) == null ? void 0 : _a.addClass) == null ? void 0 : _b.call(_a, "cms-modal");
-    const el = this.contentEl;
-    el.empty();
-    el.createEl("h3", { text: "\u8FD9\u4E9B\u6587\u4EF6\u4E91\u7AEF\u6CA1\u6709" });
-    el.createEl("p", {
-      text: `\u91CD\u5EFA\u57FA\u7EBF\u540E\uFF0C\u53D1\u73B0 ${this.paths.length} \u4E2A\u6587\u4EF6\u5728\u672C\u5730\u6709\u3001\u4F46\u5F53\u524D\u4E91\u7AEF\u5B8C\u6574\u6E05\u5355\u91CC\u6CA1\u6709\uFF08\u5220\u9664\u8BB0\u5F55\u53EF\u80FD\u5DF2\u8FC7\u671F\uFF09\u3002\u8BF7\u9009\u62E9\u600E\u4E48\u5904\u7406\uFF0C\u4E0D\u4F1A\u81EA\u52A8\u4E0A\u4F20\u3002`
-    });
-    el.createEl("p", {
-      text: "\u7559\u672C\u5730\uFF1A\u53EA\u7559\u5728\u8FD9\u53F0\u8BBE\u5907\u3002\u6392\u9664\uFF1A\u52A0\u5165\u4E0D\u540C\u6B65\u5217\u8868\u3002\u4E0A\u4F20\uFF1A\u4F5C\u4E3A\u65B0\u6587\u4EF6\u4F20\u5230\u4E91\u7AEF\u3002\u5173\u6389\u7A97\u53E3\u7B49\u4E8E\u5168\u90E8\u7559\u672C\u5730\u3002",
-      cls: "setting-item-description"
-    });
-    const bulk = el.createDiv({ cls: "modal-button-container" });
-    const keepAll = bulk.createEl("button", { text: "\u5168\u90E8\u7559\u672C\u5730" });
-    keepAll.onclick = () => this.finish("keep");
-    const exclAll = bulk.createEl("button", { text: "\u5168\u90E8\u6392\u9664" });
-    exclAll.onclick = () => this.finish("exclude");
-    const upAll = bulk.createEl("button", { text: "\u5168\u90E8\u4E0A\u4F20", cls: "mod-cta" });
-    upAll.onclick = () => this.finish("upload");
-    const box = el.createDiv();
-    box.style.maxHeight = "min(50vh, 420px)";
-    box.style.overflowY = "auto";
-    box.style.margin = "8px 0 12px";
-    const paintRow = (row2, path) => {
-      const cur = this.decisions[path] || "";
-      row2.empty();
-      row2.style.display = "flex";
-      row2.style.alignItems = "center";
-      row2.style.flexWrap = "wrap";
-      row2.style.gap = "8px";
-      row2.style.padding = "6px 0";
-      row2.style.borderBottom = "1px solid var(--background-modifier-border)";
-      const name = row2.createEl("span", { text: path });
-      name.style.flex = "1 1 180px";
-      name.style.fontSize = "13px";
-      name.style.wordBreak = "break-all";
-      if (cur) {
-        name.style.color = "var(--text-muted)";
-        const mark = row2.createEl("span", {
-          text: cur === "keep" ? "\u7559\u672C\u5730" : cur === "exclude" ? "\u6392\u9664" : "\u4E0A\u4F20"
-        });
-        mark.style.fontSize = "11px";
-        mark.style.color = "var(--text-muted)";
-      }
-      const mk = (label, d, cls) => {
-        var _a2, _b2;
-        const b = row2.createEl("button", { text: label });
-        if (cls) (_a2 = b.addClass) == null ? void 0 : _a2.call(b, cls);
-        if (cur === d) (_b2 = b.setAttribute) == null ? void 0 : _b2.call(b, "disabled", "true");
-        b.onclick = () => {
-          this.decisions[path] = d;
-          paintRow(row2, path);
-        };
-      };
-      mk("\u7559\u672C\u5730", "keep");
-      mk("\u6392\u9664", "exclude");
-      mk("\u4E0A\u4F20", "upload");
-    };
-    for (const p of this.paths) {
-      const row2 = box.createDiv();
-      paintRow(row2, p);
-    }
-    const row = el.createDiv({ cls: "modal-button-container" });
-    const cancel = row.createEl("button", { text: "\u5168\u90E8\u7559\u672C\u5730\u5E76\u5173\u95ED" });
-    cancel.onclick = () => this.finish("keep");
-    const done = row.createEl("button", { text: "\u5B8C\u6210", cls: "mod-cta" });
-    done.onclick = () => this.finish();
-  }
-  onClose() {
-    var _a;
-    this.contentEl.empty();
-    if (this.settled) return;
-    this.settled = true;
-    const out = {};
-    for (const p of this.paths) out[p] = (_a = this.decisions[p]) != null ? _a : "keep";
-    this.resolve(out);
-  }
-};
-var NoteSearchModal = class extends import_obsidian.Modal {
-  constructor(plugin) {
-    super(plugin.app);
-    this.scope = "current";
-    this.hits = [];
-    /** 已经铺到列表里的条数，渐进搜索时只往后追加 */
-    this.rendered = 0;
-    /** 列表里还是上一次的结果，等新结果第一批到达时再整体替换 */
-    this.staleList = false;
-    this.selected = 0;
-    this.truncated = false;
-    this.searching = false;
-    this.composing = false;
-    this.seq = 0;
-    this.query = "";
-    this.timer = null;
-    this.paintTimer = null;
-    this.rememberTimer = null;
-    this.inputEl = null;
-    this.listEl = null;
-    this.statusEl = null;
-    this.scopeBtns = {};
-    this.plugin = plugin;
-    const f = plugin.app.workspace.getActiveFile();
-    this.scope = f && f.extension === "md" ? "current" : "vault";
-  }
-  onOpen() {
-    var _a, _b, _c, _d;
-    (_b = (_a = this.modalEl) == null ? void 0 : _a.addClass) == null ? void 0 : _b.call(_a, "cms-modal");
-    (_d = (_c = this.modalEl) == null ? void 0 : _c.addClass) == null ? void 0 : _d.call(_c, "cms-search-modal");
-    const el = this.contentEl;
-    el.empty();
-    el.createEl("h3", { text: "\u641C\u7D22\u7B14\u8BB0" });
-    const box = el.createDiv({ cls: "cms-search-box" });
-    this.inputEl = box.createEl("input", {
-      type: "text",
-      placeholder: "\u8F93\u5165\u5173\u952E\u8BCD\uFF0C\u8FB9\u6253\u8FB9\u641C\u2026"
-    });
-    this.inputEl.addEventListener("compositionstart", () => {
-      this.composing = true;
-    });
-    this.inputEl.addEventListener("compositionend", () => {
-      this.composing = false;
-      this.schedule(0);
-    });
-    this.inputEl.addEventListener("input", () => {
-      if (!this.composing) this.schedule(120);
-    });
-    this.inputEl.addEventListener("keydown", (e) => this.onKey(e));
-    const scopeBar = el.createDiv({ cls: "cms-search-scope" });
-    const mk = (key, label) => {
-      const b = scopeBar.createEl("button", { text: label });
-      b.tabIndex = -1;
-      b.addEventListener("pointerdown", (e) => e.preventDefault());
-      b.addEventListener("mousedown", (e) => e.preventDefault());
-      b.onclick = () => {
-        if (this.scope === key) return;
-        this.scope = key;
-        this.schedule(0);
-      };
-      this.scopeBtns[key] = b;
-    };
-    mk("current", "\u5F53\u524D\u7B14\u8BB0");
-    mk("vault", "\u5168\u90E8\u7B14\u8BB0");
-    this.statusEl = el.createDiv({ cls: "cms-search-status" });
-    this.listEl = el.createDiv({ cls: "cms-search-list" });
-    this.renderAll();
-    window.setTimeout(() => {
-      var _a2, _b2;
-      return (_b2 = (_a2 = this.inputEl) == null ? void 0 : _a2.focus) == null ? void 0 : _b2.call(_a2);
-    }, 80);
-  }
-  onClose() {
-    if (this.timer) window.clearTimeout(this.timer);
-    if (this.paintTimer) window.clearTimeout(this.paintTimer);
-    if (this.rememberTimer) window.clearTimeout(this.rememberTimer);
-    this.timer = null;
-    this.paintTimer = null;
-    this.rememberTimer = null;
-    this.contentEl.empty();
-  }
-  onKey(e) {
-    if (e.key === "ArrowDown") {
-      e.preventDefault();
-      this.move(1);
-    } else if (e.key === "ArrowUp") {
-      e.preventDefault();
-      this.move(-1);
-    } else if (e.key === "Enter") {
-      e.preventDefault();
-      const hit = this.hits[this.selected];
-      if (hit) void this.openHit(hit);
-    }
-  }
-  move(delta) {
-    if (!this.hits.length) return;
-    this.selected = (this.selected + delta + this.hits.length) % this.hits.length;
-    this.paintSelection();
-  }
-  /** 每次按键重置计时器：连续输入只搜最后一次，延迟很短，手感仍是实时 */
-  schedule(delay) {
-    var _a, _b;
-    if (this.timer) window.clearTimeout(this.timer);
-    if (this.rememberTimer) {
-      window.clearTimeout(this.rememberTimer);
-      this.rememberTimer = null;
-    }
-    this.query = ((_b = (_a = this.inputEl) == null ? void 0 : _a.value) != null ? _b : "").trim();
-    this.timer = window.setTimeout(() => void this.search(), delay);
-  }
-  hasCurrentNote() {
-    const f = this.app.workspace.getActiveFile();
-    return !!f && f.extension === "md";
-  }
-  async search() {
-    var _a, _b, _c, _d, _e, _f;
-    const q = this.query.toLowerCase();
-    this.seq++;
-    const seq = this.seq;
-    this.hits = [];
-    this.rendered = 0;
-    this.selected = 0;
-    this.truncated = false;
-    this.paintScope();
-    if (!q) {
-      this.searching = false;
-      this.renderAll();
-      return;
-    }
-    this.searching = true;
-    this.staleList = !!(this.listEl && this.listEl.children.length);
-    this.updateStatus();
-    const active = this.app.workspace.getActiveFile();
-    const files = this.scope === "current" ? active && active.extension === "md" ? [active] : [] : [].concat((_c = (_b = (_a = this.app.vault).getMarkdownFiles) == null ? void 0 : _b.call(_a)) != null ? _c : []);
-    if (!files.length) {
-      this.searching = false;
-      this.updateStatus();
-      return;
-    }
-    files.sort((a, b) => String(a.path).localeCompare(String(b.path)));
-    const maxTotal = 300;
-    const maxPerFile = 20;
-    const batch = 8;
-    for (let i = 0; i < files.length; i += batch) {
-      const slice = files.slice(i, i + batch);
-      const texts = await Promise.all(
-        slice.map(async (f) => {
-          var _a2, _b2, _c2;
-          try {
-            if (this.scope === "current") {
-              const view = (_a2 = this.app.workspace.activeLeaf) == null ? void 0 : _a2.view;
-              if (((_b2 = view == null ? void 0 : view.file) == null ? void 0 : _b2.path) === f.path && ((_c2 = view.editor) == null ? void 0 : _c2.getValue)) {
-                return String(view.editor.getValue());
-              }
-            }
-            return await this.app.vault.cachedRead(f);
-          } catch (e) {
-            return "";
-          }
-        })
-      );
-      if (seq !== this.seq) return;
-      for (let k = 0; k < slice.length && this.hits.length < maxTotal; k++) {
-        const lines = String((_d = texts[k]) != null ? _d : "").split(/\r?\n/);
-        let per = 0;
-        for (let n = 0; n < lines.length && per < maxPerFile && this.hits.length < maxTotal; n++) {
-          if (lines[n] && lines[n].toLowerCase().indexOf(q) >= 0) {
-            this.hits.push({ file: slice[k], line: n, text: lines[n] });
-            per++;
-          }
-        }
-      }
-      if (this.hits.length >= maxTotal) {
-        this.truncated = true;
-        break;
-      }
-      this.schedulePaint();
-    }
-    if (seq !== this.seq) return;
-    this.searching = false;
-    if (!this.hits.length && this.staleList) {
-      (_f = (_e = this.listEl) == null ? void 0 : _e.empty) == null ? void 0 : _f.call(_e);
-      this.staleList = false;
-    }
-    this.paintProgress();
-    this.scheduleRemember();
-  }
-  updateStatus() {
-    if (!this.statusEl) return;
-    if (!this.query) {
-      this.statusEl.setText("\u8F93\u5165\u5173\u952E\u8BCD\uFF0C\u8FB9\u6253\u8FB9\u641C");
-      return;
-    }
-    if (this.scope === "current" && !this.hasCurrentNote()) {
-      this.statusEl.setText("\u5F53\u524D\u6CA1\u6709\u6253\u5F00\u7684\u7B14\u8BB0\uFF0C\u70B9\u300C\u5168\u90E8\u7B14\u8BB0\u300D\u641C\u5168\u5E93");
-      return;
-    }
-    if (this.searching) {
-      this.statusEl.setText(`\u641C\u7D22\u4E2D\u2026\u3000\u5DF2\u627E\u5230 ${this.hits.length} \u6761`);
-      return;
-    }
-    if (!this.hits.length) {
-      this.statusEl.setText(`\u6CA1\u6709\u627E\u5230\u300C${this.query}\u300D`);
-      return;
-    }
-    this.statusEl.setText(
-      `\u5171 ${this.hits.length} \u6761${this.truncated ? "\uFF08\u5DF2\u8FBE\u4E0A\u9650\uFF0C\u53EA\u663E\u793A\u524D 300 \u6761\uFF09" : ""}\u3000\u2191\u2193 \u9009\u62E9\uFF0CEnter \u8DF3\u8F6C`
-    );
-  }
-  paintScope() {
-    for (const key of ["current", "vault"]) {
-      const b = this.scopeBtns[key];
-      if (b) b.classList.toggle("is-active", this.scope === key);
-    }
-  }
-  /** 关键词/范围变化时整表重建；空输入时显示最近搜索 */
-  renderAll() {
-    this.paintScope();
-    this.staleList = false;
-    if (!this.query) {
-      this.updateStatus();
-      this.renderHistory();
-      return;
-    }
-    if (!this.listEl) return;
-    this.listEl.empty();
-    this.rendered = 0;
-    this.listEl.scrollTop = 0;
-    this.appendRows();
-    this.updateStatus();
-  }
-  /** 渐进结果最多 60ms 刷一次，避免每批都重排 */
-  schedulePaint() {
-    if (this.paintTimer) return;
-    this.paintTimer = window.setTimeout(() => {
-      this.paintTimer = null;
-      this.paintProgress();
-    }, 60);
-  }
-  /** 搜索过程中只往后追加，不从头上重建，列表不会跳 */
-  paintProgress() {
-    if (!this.listEl) return;
-    this.appendRows();
-    this.updateStatus();
-  }
-  appendRows() {
-    var _a, _b;
-    if (!this.listEl || !this.hits.length || this.rendered >= this.hits.length) return;
-    if (this.staleList) {
-      this.listEl.empty();
-      this.listEl.scrollTop = 0;
-      this.staleList = false;
-    }
-    const frag = document.createDocumentFragment();
-    for (let idx = this.rendered; idx < this.hits.length; idx++) {
-      const hit = this.hits[idx];
-      const row = document.createElement("div");
-      row.className = "cms-search-hit" + (idx === this.selected ? " is-selected" : "");
-      const meta = document.createElement("div");
-      meta.className = "cms-search-meta";
-      meta.textContent = (this.scope === "current" ? String((_b = (_a = hit.file.basename) != null ? _a : hit.file.name) != null ? _b : "") + " \xB7 " : String(hit.file.path) + " \xB7 ") + `\u7B2C ${hit.line + 1} \u884C`;
-      const line = document.createElement("div");
-      line.className = "cms-search-line";
-      appendSearchHighlight(line, clipSearchLine(hit.text, this.query), this.query);
-      row.appendChild(meta);
-      row.appendChild(line);
-      row.addEventListener("click", () => void this.openHit(hit));
-      row.addEventListener("mouseenter", () => {
-        this.selected = idx;
-        this.paintSelection();
-      });
-      frag.appendChild(row);
-    }
-    this.rendered = this.hits.length;
-    this.listEl.appendChild(frag);
-  }
-  paintSelection() {
-    var _a;
-    if (!this.listEl) return;
-    const rows = this.listEl.children;
-    for (let i = 0; i < rows.length; i++) {
-      const row = rows[i];
-      row.classList.toggle("is-selected", i === this.selected);
-    }
-    const cur = rows[this.selected];
-    (_a = cur == null ? void 0 : cur.scrollIntoView) == null ? void 0 : _a.call(cur, { block: "nearest" });
-  }
-  /* ---------- 最近搜索 ---------- */
-  renderHistory() {
-    var _a;
-    if (!this.listEl) return;
-    this.listEl.empty();
-    this.rendered = 0;
-    const list = (_a = this.plugin.settings.searchHistory) != null ? _a : [];
-    if (!list.length) {
-      const empty = document.createElement("div");
-      empty.className = "cms-search-empty";
-      empty.textContent = "\u8FD8\u6CA1\u6709\u641C\u7D22\u8BB0\u5F55";
-      this.listEl.appendChild(empty);
-      return;
-    }
-    const head = document.createElement("div");
-    head.className = "cms-search-history-head";
-    head.textContent = "\u6700\u8FD1\u641C\u7D22";
-    this.listEl.appendChild(head);
-    list.forEach((word) => {
-      const row = document.createElement("div");
-      row.className = "cms-search-history-item";
-      const label = document.createElement("span");
-      label.textContent = word;
-      const del = document.createElement("button");
-      del.className = "cms-search-history-del";
-      del.textContent = "\xD7";
-      del.addEventListener("click", (e) => {
-        e.stopPropagation();
-        this.removeHistory(word);
-      });
-      row.appendChild(label);
-      row.appendChild(del);
-      row.addEventListener("click", () => {
-        var _a2, _b;
-        if (this.inputEl) this.inputEl.value = word;
-        this.query = word;
-        this.schedule(0);
-        (_b = (_a2 = this.inputEl) == null ? void 0 : _a2.focus) == null ? void 0 : _b.call(_a2);
-      });
-      this.listEl.appendChild(row);
-    });
-    const clear = document.createElement("button");
-    clear.className = "cms-search-history-clear";
-    clear.textContent = "\u6E05\u7A7A\u641C\u7D22\u8BB0\u5F55";
-    clear.addEventListener("click", () => this.clearHistory());
-    this.listEl.appendChild(clear);
-  }
-  rememberQuery(word) {
-    var _a;
-    const w = String(word != null ? word : "").trim();
-    if (!w) return;
-    const list = (_a = this.plugin.settings.searchHistory) != null ? _a : [];
-    if (list[0] === w) return;
-    this.plugin.settings.searchHistory = [w, ...list.filter((x) => x !== w)].slice(0, 12);
-    void this.plugin.persist();
-  }
-  removeHistory(word) {
-    var _a;
-    this.plugin.settings.searchHistory = ((_a = this.plugin.settings.searchHistory) != null ? _a : []).filter((x) => x !== word);
-    void this.plugin.persist();
-    this.renderHistory();
-  }
-  clearHistory() {
-    this.plugin.settings.searchHistory = [];
-    void this.plugin.persist();
-    this.renderHistory();
-  }
-  /** 停下来 0.9 秒还没改词，说明这次搜索是认真的，记进历史 */
-  scheduleRemember() {
-    if (this.rememberTimer) window.clearTimeout(this.rememberTimer);
-    const word = this.query;
-    if (!word || !this.hits.length) return;
-    this.rememberTimer = window.setTimeout(() => {
-      this.rememberTimer = null;
-      if (this.query === word) this.rememberQuery(word);
-    }, 900);
-  }
-  async openHit(hit) {
-    var _a, _b, _c, _d;
-    const line = hit.line;
-    this.rememberQuery(this.query);
-    this.close();
-    try {
-      const leaf = this.app.workspace.getLeaf(false);
-      await leaf.openFile(hit.file, { eState: { line } });
-      const view = (_a = this.app.workspace.activeLeaf) == null ? void 0 : _a.view;
-      if (((_b = view == null ? void 0 : view.getMode) == null ? void 0 : _b.call(view)) === "source" && ((_c = view.editor) == null ? void 0 : _c.setCursor)) {
-        try {
-          view.editor.setCursor({ line, ch: 0 });
-          view.editor.scrollIntoView({ from: { line, ch: 0 }, to: { line, ch: 0 } }, true);
-        } catch (e) {
-        }
-      }
-    } catch (e) {
-      new import_obsidian.Notice("\u6253\u5F00\u5931\u8D25\uFF1A" + ((_d = e == null ? void 0 : e.message) != null ? _d : e));
-    }
-  }
-};
-var HistoryModal = class extends import_obsidian.Modal {
-  constructor(plugin, path, data) {
-    super(plugin.app);
-    this.plugin = plugin;
-    this.path = path;
-    this.data = data;
-  }
-  onOpen() {
-    var _a, _b, _c, _d, _e;
-    (_b = (_a = this.modalEl) == null ? void 0 : _a.addClass) == null ? void 0 : _b.call(_a, "cms-modal");
-    const el = this.contentEl;
-    el.empty();
-    el.createEl("h3", { text: "\u7248\u672C\u5386\u53F2\uFF1A" + this.path });
-    const head = (_c = this.data) == null ? void 0 : _c.head;
-    const versions = (_e = (_d = this.data) == null ? void 0 : _d.versions) != null ? _e : [];
-    if (!versions.length) {
-      el.createEl("p", { text: "\u8FD9\u4E2A\u6587\u4EF6\u5728\u670D\u52A1\u7AEF\u8FD8\u6CA1\u6709\u5386\u53F2\u7248\u672C\u3002" });
-      return;
-    }
-    const pre = el.createEl("pre");
-    pre.style.whiteSpace = "pre-wrap";
-    pre.style.maxHeight = "300px";
-    pre.style.overflow = "auto";
-    pre.style.fontSize = "12px";
-    pre.style.background = "var(--background-secondary)";
-    pre.style.padding = "8px";
-    pre.setText("\u70B9\u67D0\u4E00\u7248\u672C\u7684\u300C\u770B\u5DEE\u5F02\u300D\uFF0C\u8FD9\u91CC\u663E\u793A\u548C\u5F53\u524D\u7248\u672C\u7684\u5BF9\u6BD4");
-    const list = el.createDiv();
-    versions.forEach((v) => {
-      const row = list.createDiv();
-      row.style.display = "flex";
-      row.style.alignItems = "center";
-      row.style.gap = "8px";
-      row.style.padding = "4px 0";
-      row.style.borderBottom = "1px solid var(--background-modifier-border)";
-      const when = new Date((v.ts || 0) * 1e3).toLocaleString();
-      const label = row.createEl("span", {
-        text: `${when}\u3000${v.op}\u3000${v.device}\u3000${v.size}B${v.missing ? "\u3000\u6B63\u6587\u5DF2\u6E05\u7406" : ""}`
-      });
-      label.style.flex = "1";
-      label.style.fontSize = "12px";
-      if (v.missing) label.style.color = "var(--text-muted)";
-      const diffBtn = row.createEl("button", { text: "\u770B\u5DEE\u5F02" });
-      if (v.missing) diffBtn.disabled = true;
-      diffBtn.onclick = async () => {
-        var _a2;
-        pre.setText("\u52A0\u8F7D\u4E2D\u2026");
-        try {
-          pre.setText(await this.plugin.loadDiff(v.hash, head ? head.hash : v.hash));
-        } catch (e) {
-          pre.setText("\u53D6\u5DEE\u5F02\u5931\u8D25\uFF1A" + ((_a2 = e == null ? void 0 : e.message) != null ? _a2 : e));
-        }
-      };
-      const restoreBtn = row.createEl("button", { text: "\u6062\u590D" });
-      if (!v.hash) {
-        restoreBtn.setText("\u65E0\u6B63\u6587");
-        restoreBtn.disabled = true;
-      } else if (v.missing) {
-        restoreBtn.setText("\u5DF2\u8FC7\u671F");
-        restoreBtn.disabled = true;
-      } else if (head && v.hash === head.hash) {
-        restoreBtn.setText("\u5F53\u524D\u7248\u672C");
-        restoreBtn.disabled = true;
-      }
-      restoreBtn.onclick = async () => {
-        var _a2;
-        restoreBtn.setText("\u6062\u590D\u4E2D\u2026");
-        try {
-          await this.plugin.restoreVersion(this.path, v.hash);
-          this.close();
-        } catch (e) {
-          new import_obsidian.Notice("\u6062\u590D\u5931\u8D25\uFF1A" + ((_a2 = e == null ? void 0 : e.message) != null ? _a2 : e), 8e3);
-          restoreBtn.setText("\u6062\u590D");
-        }
-      };
-    });
-  }
-  onClose() {
-    this.contentEl.empty();
-  }
-};
-function alignLines(a, b) {
-  const n = a.length;
-  const m = b.length;
-  const W = m + 1;
-  const dp = new Int32Array((n + 1) * W);
-  for (let i2 = n - 1; i2 >= 0; i2--) {
-    for (let j2 = m - 1; j2 >= 0; j2--) {
-      dp[i2 * W + j2] = a[i2] === b[j2] ? dp[(i2 + 1) * W + j2 + 1] + 1 : Math.max(dp[(i2 + 1) * W + j2], dp[i2 * W + j2 + 1]);
-    }
-  }
-  const out = [];
-  let i = 0;
-  let j = 0;
-  while (i < n && j < m) {
-    if (a[i] === b[j]) {
-      out.push({ l: a[i], r: b[j], kind: "eq" });
-      i++;
-      j++;
-    } else if (dp[(i + 1) * W + j] >= dp[i * W + j + 1]) {
-      out.push({ l: a[i], r: null, kind: "del" });
-      i++;
-    } else {
-      out.push({ l: null, r: b[j], kind: "add" });
-      j++;
-    }
-  }
-  while (i < n) out.push({ l: a[i++], r: null, kind: "del" });
-  while (j < m) out.push({ l: null, r: b[j++], kind: "add" });
-  return out;
-}
-function decodeText(buf) {
-  const bytes = new Uint8Array(buf);
-  const n = Math.min(bytes.length, 8192);
-  for (let i = 0; i < n; i++) {
-    if (bytes[i] === 0) return { ok: false, text: "" };
-  }
-  try {
-    return { ok: true, text: new TextDecoder("utf-8", { fatal: true }).decode(bytes) };
-  } catch (e) {
-    return { ok: false, text: "" };
-  }
-}
-var ConflictListModal = class extends import_obsidian.Modal {
-  constructor(plugin) {
-    super(plugin.app);
-    this.plugin = plugin;
-  }
-  onOpen() {
-    var _a, _b;
-    (_b = (_a = this.modalEl) == null ? void 0 : _a.addClass) == null ? void 0 : _b.call(_a, "cms-modal");
-    const el = this.contentEl;
-    el.empty();
-    el.createEl("h3", { text: "\u672A\u5904\u7406\u7684\u51B2\u7A81" });
-    const list = this.plugin.conflicts;
-    if (list.length) {
-      el.createEl("p", {
-        text: "\u8FD9\u4E9B\u6587\u4EF6\u4E24\u8FB9\u90FD\u6539\u8FC7\u540C\u4E00\u5904\u3002\u4E3B\u6587\u4EF6\u4FDD\u7559\u670D\u52A1\u7AEF\u5E72\u51C0\u7248\uFF0C\u672C\u5730\u6539\u52A8\u5728 (conflict \u2026) \u526F\u672C\u91CC\uFF1B\u70B9\u300C\u5E76\u6392\u5BF9\u6BD4\u300D\u770B\u4E24\u4EFD\u539F\u6587\uFF0C\u518D\u51B3\u5B9A\u7528\u54EA\u4EFD\u3002"
-      });
-      const box = el.createDiv();
-      list.forEach((rec) => {
-        const row = box.createDiv();
-        row.style.display = "flex";
-        row.style.alignItems = "center";
-        row.style.flexWrap = "wrap";
-        row.style.gap = "8px";
-        row.style.padding = "6px 0";
-        row.style.borderBottom = "1px solid var(--background-modifier-border)";
-        const name = row.createEl("span", { text: rec.path });
-        name.style.flex = "1 1 220px";
-        name.style.fontSize = "13px";
-        name.style.wordBreak = "break-all";
-        const when = row.createEl("span", {
-          text: new Date(rec.ts).toLocaleString()
-        });
-        when.style.fontSize = "11px";
-        when.style.color = "var(--text-muted)";
-        const btn = row.createEl("button", { text: "\u5E76\u6392\u5BF9\u6BD4" });
-        btn.onclick = () => {
-          this.close();
-          new ConflictCompareModal(this.plugin, rec).open();
-        };
-        const af = this.plugin.app.vault.getAbstractFileByPath(rec.path);
-        if (af instanceof import_obsidian.TFile || typeof (af == null ? void 0 : af.extension) === "string") {
-          const fix = row.createEl("button", { text: "\u5904\u7406" });
-          fix.onclick = () => {
-            var _a2;
-            this.close();
-            void this.plugin.openConflictResolver(af, (_a2 = rec.conflictPath) != null ? _a2 : "");
-          };
-        }
-        if (rec.conflictPath) {
-          const del = row.createEl("button", { text: "\u5220\u9664\u526F\u672C" });
-          let delArmed = false;
-          del.onclick = async () => {
-            if (!delArmed) {
-              delArmed = true;
-              del.setText("\u518D\u70B9\u4E00\u6B21\u5220\u9664");
-              globalThis.setTimeout(() => {
-                if (!delArmed) return;
-                delArmed = false;
-                del.setText("\u5220\u9664\u526F\u672C");
-              }, 5e3);
-              return;
-            }
-            delArmed = false;
-            del.setText("\u5220\u9664\u4E2D\u2026");
-            const ok = await this.plugin.deleteConflictCopy(rec);
-            if (ok) {
-              this.close();
-              if (this.plugin.conflicts.length) this.plugin.showConflicts();
-            } else {
-              del.setText("\u5220\u9664\u526F\u672C");
-            }
-          };
-        }
-      });
-    } else {
-      el.createEl("p", { text: "\u6CA1\u6709\u672A\u5904\u7406\u7684\u51B2\u7A81\u8BB0\u5F55\u3002\u4E0B\u9762\u4ECD\u53EF\u6E05\u7406\u9057\u7559\u7684 (conflict \u2026) \u526F\u672C\u3002" });
-    }
-    const clear = el.createEl("button", { text: "\u6E05\u7406\u53EF\u6E05\u8BB0\u5F55\u4E0E\u91CD\u590D\u526F\u672C" });
-    clear.style.marginTop = "12px";
-    let clearArmed = false;
-    clear.onclick = async () => {
-      if (!clearArmed) {
-        clearArmed = true;
-        clear.setText("\u518D\u70B9\u4E00\u6B21\u786E\u8BA4\u6E05\u7406");
-        globalThis.setTimeout(() => {
-          if (!clearArmed) return;
-          clearArmed = false;
-          clear.setText("\u6E05\u7406\u53EF\u6E05\u8BB0\u5F55\u4E0E\u91CD\u590D\u526F\u672C");
-        }, 5e3);
-        return;
-      }
-      clearArmed = false;
-      clear.setText("\u6E05\u7406\u4E2D\u2026");
-      clear.disabled = true;
-      const r = await this.plugin.clearConflictRecords();
-      new import_obsidian.Notice(
-        `\u5DF2\u6E05\u7406 ${r.removed} \u6761\u8BB0\u5F55/\u526F\u672C\uFF1B${r.kept} \u4E2A\u5185\u5BB9\u4E0D\u540C\u7684\u526F\u672C\u4ECD\u4FDD\u7559\uFF0C\u53EF\u9010\u6761\u5220\u9664`,
-        8e3
-      );
-      this.close();
-      if (this.plugin.conflicts.length) this.plugin.showConflicts();
-    };
-    const archive = el.createEl("button", { text: "\u6E05\u7406\u5B8C\u5168\u91CD\u590D\u7684\u51B2\u7A81\u526F\u672C" });
-    archive.style.marginTop = "12px";
-    archive.style.marginLeft = "8px";
-    let armed = false;
-    archive.onclick = async () => {
-      if (!armed) {
-        armed = true;
-        archive.setText("\u518D\u70B9\u4E00\u6B21\u786E\u8BA4\u5F52\u6863");
-        return;
-      }
-      archive.setText("\u6E05\u7406\u4E2D\u2026");
-      archive.disabled = true;
-      const r = await this.plugin.archiveConflictCopies();
-      new import_obsidian.Notice(
-        r.removed || r.kept ? `\u5DF2\u6E05\u7406 ${r.removed} \u4E2A\u5B8C\u5168\u91CD\u590D\u7684\u51B2\u7A81\u526F\u672C\uFF1B${r.kept} \u4E2A\u5185\u5BB9\u4E0D\u540C\u6216\u4E3B\u6587\u4EF6\u7F3A\u5931\uFF0C\u5DF2\u4FDD\u7559` : "\u6CA1\u6709\u627E\u5230\u51B2\u7A81\u526F\u672C",
-        8e3
-      );
-      this.close();
-    };
-  }
-  onClose() {
-    this.contentEl.empty();
-  }
-};
-var ConflictCompareModal = class extends import_obsidian.Modal {
-  constructor(plugin, rec) {
-    super(plugin.app);
-    this.plugin = plugin;
-    this.rec = rec;
-  }
-  async onOpen() {
-    var _a, _b, _c, _d, _e;
-    (_b = (_a = this.modalEl) == null ? void 0 : _a.addClass) == null ? void 0 : _b.call(_a, "cms-modal");
-    const el = this.contentEl;
-    el.empty();
-    el.createEl("h3", { text: "\u51B2\u7A81\u5BF9\u6BD4\uFF1A" + this.rec.path });
-    (_d = (_c = this.modalEl) == null ? void 0 : _c.addClass) == null ? void 0 : _d.call(_c, "mod-conflict-compare");
-    const body = el.createDiv();
-    body.setText("\u52A0\u8F7D\u4E24\u4EFD\u539F\u6587\u2026");
-    try {
-      const [oursBuf, theirsBuf] = await Promise.all([
-        this.plugin.fetchBlob(this.rec.oursHash),
-        this.rec.theirsHash ? this.plugin.fetchBlob(this.rec.theirsHash) : Promise.resolve(new ArrayBuffer(0))
-      ]);
-      body.empty();
-      const ours = decodeText(oursBuf);
-      const theirs = decodeText(theirsBuf);
-      if (!ours.ok || !theirs.ok) {
-        body.createEl("p", {
-          text: `\u4E8C\u8FDB\u5236\u6587\u4EF6\uFF0C\u6CA1\u6CD5\u9010\u884C\u5BF9\u6BD4\u3002\u670D\u52A1\u5668\u90A3\u7248 ${oursBuf.byteLength} \u5B57\u8282\uFF0C\u672C\u5730\u63A8\u4E0A\u53BB\u7684 ${theirsBuf.byteLength} \u5B57\u8282\u3002`
-        });
-      } else {
-        this.renderSideBySide(body, ours.text, theirs.text);
-      }
-    } catch (e) {
-      body.setText("\u53D6\u539F\u6587\u5931\u8D25\uFF1A" + ((_e = e == null ? void 0 : e.message) != null ? _e : e));
-    }
-    const bar = el.createDiv();
-    bar.style.display = "flex";
-    bar.style.gap = "8px";
-    bar.style.marginTop = "12px";
-    bar.style.flexWrap = "wrap";
-    const useServer = bar.createEl("button", { text: "\u6574\u4EFD\u7528\u670D\u52A1\u5668\u90A3\u7248" });
-    useServer.onclick = () => this.take("server");
-    const useMine = bar.createEl("button", { text: "\u6574\u4EFD\u7528\u672C\u5730\u7248" });
-    useMine.onclick = () => this.take("mine");
-    const edit = bar.createEl("button", { text: "\u4FDD\u7559\u5F53\u524D\u4E3B\u6587\u4EF6\uFF0C\u624B\u52A8\u4FEE\u6539" });
-    edit.onclick = async () => {
-      const f = this.plugin.app.vault.getAbstractFileByPath(this.rec.path);
-      const ws = this.plugin.app.workspace;
-      if (f) await ws.getLeaf(false).openFile(f);
-      this.close();
-    };
-  }
-  async take(side) {
-    var _a, _b;
-    const hash = side === "server" ? this.rec.oursHash : this.rec.theirsHash;
-    if (!hash) {
-      new import_obsidian.Notice("\u6CA1\u6709\u8FD9\u4E00\u7248\u7684\u5185\u5BB9");
-      return;
-    }
-    try {
-      await this.plugin.restoreVersion(this.rec.path, hash, (_a = this.rec.conflictPath) != null ? _a : "");
-      this.close();
-    } catch (e) {
-      new import_obsidian.Notice("\u64CD\u4F5C\u5931\u8D25\uFF1A" + ((_b = e == null ? void 0 : e.message) != null ? _b : e), 8e3);
-    }
-  }
-  renderSideBySide(el, serverText, myText) {
-    const a = serverText.split("\n");
-    const b = myText.split("\n");
-    const head = el.createDiv({ cls: "cms-conflict-head" });
-    head.style.display = "grid";
-    head.style.gap = "8px";
-    head.style.fontSize = "12px";
-    head.style.fontWeight = "600";
-    head.createEl("div", { text: `\u670D\u52A1\u5668\u90A3\u7248\uFF08${a.length} \u884C\uFF09` });
-    head.createEl("div", { text: `\u672C\u5730\u63A8\u4E0A\u53BB\u7684\uFF08${b.length} \u884C\uFF09` });
-    if (a.length > 800 || b.length > 800) {
-      el.createEl("p", { text: "\u6587\u4EF6\u592A\u957F\uFF08\u8D85\u8FC7 800 \u884C\uFF09\uFF0C\u6539\u7528\u5DEE\u5F02\u6458\u8981\u663E\u793A\u3002" });
-      const pre = el.createEl("pre");
-      pre.style.whiteSpace = "pre-wrap";
-      pre.style.fontSize = "12px";
-      pre.style.maxHeight = "480px";
-      pre.style.overflow = "auto";
-      pre.style.background = "var(--background-secondary)";
-      pre.style.padding = "8px";
-      pre.setText("\u52A0\u8F7D\u4E2D\u2026");
-      this.plugin.loadDiff(this.rec.oursHash, this.rec.theirsHash).then((d) => pre.setText(d || "\uFF08\u6CA1\u6709\u53EF\u89C1\u5DEE\u5F02\uFF09")).catch((e) => {
-        var _a;
-        return pre.setText("\u53D6\u5DEE\u5F02\u5931\u8D25\uFF1A" + ((_a = e == null ? void 0 : e.message) != null ? _a : e));
-      });
-      return;
-    }
-    const rows = alignLines(a, b);
-    const diffCount = rows.filter((r) => r.kind !== "eq").length;
-    const info = el.createEl("p", {
-      text: diffCount ? `\u6709 ${diffCount} \u884C\u4E0D\u4E00\u6837\uFF08\u5DE6\u8FB9\u7EA2\uFF1D\u53EA\u6709\u670D\u52A1\u5668\u6709\uFF0C\u53F3\u8FB9\u7EFF\uFF1D\u53EA\u6709\u672C\u5730\u6709\uFF09` : "\u4E24\u8FB9\u5185\u5BB9\u4E00\u6837"
-    });
-    info.style.fontSize = "12px";
-    info.style.color = "var(--text-muted)";
-    const grid = el.createDiv({ cls: "cms-conflict-cols" });
-    grid.style.display = "grid";
-    grid.style.gap = "0 8px";
-    grid.style.fontFamily = "var(--font-monospace)";
-    grid.style.fontSize = "12px";
-    grid.style.maxHeight = "480px";
-    grid.style.overflow = "auto";
-    grid.style.border = "1px solid var(--background-modifier-border)";
-    grid.style.padding = "6px";
-    rows.forEach((r) => {
-      const left = grid.createDiv({ text: r.l === null ? "" : r.l });
-      const right = grid.createDiv({ text: r.r === null ? "" : r.r });
-      left.style.whiteSpace = "pre-wrap";
-      right.style.whiteSpace = "pre-wrap";
-      if (r.kind === "del") left.style.background = "rgba(255,80,80,0.18)";
-      if (r.kind === "add") right.style.background = "rgba(80,200,120,0.18)";
-    });
-  }
-  onClose() {
-    this.contentEl.empty();
-  }
-};
-var ConflictResolveModal = class extends import_obsidian.Modal {
-  constructor(plugin, file, text, hunks, conflictPath = "") {
-    super(plugin.app);
-    this.plugin = plugin;
-    this.file = file;
-    this.text = text;
-    this.hunks = hunks;
-    this.choices = hunks.map(() => "both");
-    this.conflictPath = conflictPath;
-  }
-  onOpen() {
-    var _a, _b, _c, _d;
-    (_b = (_a = this.modalEl) == null ? void 0 : _a.addClass) == null ? void 0 : _b.call(_a, "cms-modal");
-    (_d = (_c = this.modalEl) == null ? void 0 : _c.addClass) == null ? void 0 : _d.call(_c, "cms-conflict-resolve");
-    const el = this.contentEl;
-    el.empty();
-    el.createEl("h3", { text: `\u89E3\u51B3\u51B2\u7A81\uFF1A${this.file.path}` });
-    el.createEl("p", {
-      text: `\u5171 ${this.hunks.length} \u5904\u51B2\u7A81\u3002\u9010\u6BB5\u9009\u62E9\u8981\u4FDD\u7559\u7684\u5185\u5BB9\uFF0C\u70B9\u201C\u5E94\u7528\u201D\u540E\u76F4\u63A5\u6539\u6B63\u6587\u3002`
-    });
-    const list = el.createDiv({ cls: "cms-conflict-list" });
-    this.hunks.forEach((h, i) => {
-      var _a2;
-      const box = list.createDiv({ cls: "cms-conflict-hunk" });
-      const head = box.createDiv({ cls: "cms-conflict-hunk-head" });
-      head.createSpan({ cls: "cms-conflict-hunk-no", text: `\u7B2C ${i + 1} \u5904` });
-      const btns = head.createDiv({ cls: "cms-conflict-hunk-btns" });
-      const mk = (key, text) => {
-        const b = btns.createEl("button", { text });
-        const paint = () => {
-          var _a3, _b2;
-          (_a3 = btns.querySelectorAll) == null ? void 0 : _a3.call(btns, "button").forEach((x) => {
-            var _a4;
-            return (_a4 = x.removeClass) == null ? void 0 : _a4.call(x, "is-on");
-          });
-          (_b2 = b.addClass) == null ? void 0 : _b2.call(b, "is-on");
-        };
-        b.onclick = () => {
-          this.choices[i] = key;
-          paint();
-        };
-        return b;
-      };
-      const bOurs = mk("ours", "\u7528\u670D\u52A1\u5668\u90A3\u7248");
-      const bTheirs = mk("theirs", "\u7528\u672C\u5730");
-      const bBoth = mk("both", "\u4E24\u8FB9\u90FD\u8981");
-      (_a2 = bBoth.addClass) == null ? void 0 : _a2.call(bBoth, "is-on");
-      const cols = box.createDiv({ cls: "cms-conflict-cols" });
-      const side = (title, lines) => {
-        const col = cols.createDiv({ cls: "cms-conflict-col" });
-        col.createDiv({ cls: "cms-conflict-col-title", text: title });
-        const pre = col.createEl("pre", { cls: "cms-conflict-pre" });
-        const body = lines.join("\n");
-        pre.setText(body.length > 600 ? body.slice(0, 600) + "\n\u2026" : body || "\uFF08\u7A7A\uFF09");
-      };
-      side("\u670D\u52A1\u5668\u90A3\u7248", h.ours);
-      side("\u672C\u5730\u63A8\u4E0A\u53BB\u7684", h.theirs);
-    });
-    const bar = el.createDiv({ cls: "cms-conflict-actions" });
-    const apply = bar.createEl("button", { cls: "mod-cta", text: "\u5E94\u7528" });
-    apply.onclick = async () => {
-      var _a2;
-      apply.setText("\u5E94\u7528\u4E2D\u2026");
-      try {
-        const nowText = await this.plugin.app.vault.read(this.file);
-        if (nowText !== this.text) {
-          new import_obsidian.Notice("\u6587\u4EF6\u5728\u89E3\u51B3\u8FC7\u7A0B\u4E2D\u5DF2\u88AB\u4FEE\u6539\uFF0C\u5DF2\u4E2D\u6B62\uFF1B\u8BF7\u91CD\u65B0\u6253\u5F00\u51B2\u7A81\u89E3\u51B3", 1e4);
-          apply.setText("\u5E94\u7528");
-          return;
-        }
-        const lines = this.text.split("\n");
-        for (let i = this.hunks.length - 1; i >= 0; i--) {
-          const h = this.hunks[i];
-          const pick = this.choices[i];
-          const repl = pick === "ours" ? h.ours : pick === "theirs" ? h.theirs : [...h.ours, ...h.theirs];
-          lines.splice(h.start, h.end - h.start + 1, ...repl);
-        }
-        await this.plugin.app.vault.modify(this.file, lines.join("\n"));
-        const rec = this.plugin.conflicts.find(
-          (c) => this.conflictPath ? c.conflictPath === this.conflictPath : c.path === this.file.path
-        );
-        let copyDeleted = true;
-        if (rec == null ? void 0 : rec.conflictPath) {
-          copyDeleted = await this.plugin.deleteConflictCopy(rec, false);
-        }
-        if (copyDeleted) {
-          const usedCopy = this.conflictPath || (rec == null ? void 0 : rec.conflictPath) || "";
-          this.plugin.conflicts = this.plugin.conflicts.filter((c) => {
-            if (usedCopy) return c.conflictPath !== usedCopy;
-            return c.path !== this.file.path;
-          });
-        }
-        await this.plugin.persist();
-        new import_obsidian.Notice(
-          copyDeleted ? "\u51B2\u7A81\u5DF2\u89E3\u51B3\uFF0C\u8BB0\u5F97\u7B49\u4E0B\u4E00\u6B21\u540C\u6B65\u628A\u7ED3\u679C\u63A8\u4E0A\u53BB" : "\u6B63\u6587\u5DF2\u4FDD\u5B58\uFF0C\u4F46\u526F\u672C\u5220\u9664\u5931\u8D25\uFF0C\u53EF\u5728\u51B2\u7A81\u5217\u8868\u91CC\u91CD\u8BD5",
-          copyDeleted ? 4e3 : 1e4
-        );
-        this.close();
-      } catch (e) {
-        new import_obsidian.Notice("\u5E94\u7528\u5931\u8D25\uFF1A" + ((_a2 = e == null ? void 0 : e.message) != null ? _a2 : e), 8e3);
-        apply.setText("\u5E94\u7528");
-      }
-    };
-    const cancel = bar.createEl("button", { text: "\u53D6\u6D88" });
-    cancel.onclick = () => this.close();
-  }
-  onClose() {
-    this.contentEl.empty();
-  }
-};
-var DeletedModal = class extends import_obsidian.Modal {
-  constructor(plugin, list) {
-    super(plugin.app);
-    this.plugin = plugin;
-    this.list = list;
-  }
-  onOpen() {
-    var _a, _b;
-    (_b = (_a = this.modalEl) == null ? void 0 : _a.addClass) == null ? void 0 : _b.call(_a, "cms-modal");
-    const el = this.contentEl;
-    el.empty();
-    el.createEl("h3", { text: "\u6700\u8FD1\u5220\u9664\u7684\u6587\u4EF6 / \u76EE\u5F55" });
-    const files = this.list;
-    if (!files.length) {
-      el.createEl("p", { text: "\u670D\u52A1\u7AEF\u6CA1\u6709\u8FD8\u5728\u4FDD\u7559\u671F\u5185\u7684\u5220\u9664\u8BB0\u5F55\u3002" });
-      return;
-    }
-    el.createEl("p", { text: "\u6062\u590D\u4F1A\u628A\u670D\u52A1\u7AEF\u4E0A\u7684\u65E7\u7248\u672C\u91CD\u65B0\u8BBE\u4E3A\u5F53\u524D\u7248\u672C\uFF0C\u7136\u540E\u540C\u6B65\u5230\u5404\u8BBE\u5907\uFF1B\u76EE\u5F55\u4F1A\u8FDE\u540C\u91CC\u9762\u7684\u6587\u4EF6\u4E00\u8D77\u6062\u590D\uFF0C\u5305\u62EC\u66F4\u65E9\u5355\u72EC\u5220\u9664\u3001\u4F46\u4ECD\u5728\u4FDD\u7559\u671F\u5185\u7684\u5B50\u9879\u3002" });
-    const box = el.createDiv();
-    files.forEach((e) => {
-      var _a2;
-      const row = box.createDiv();
-      row.style.display = "flex";
-      row.style.alignItems = "center";
-      row.style.gap = "8px";
-      row.style.padding = "6px 0";
-      row.style.borderBottom = "1px solid var(--background-modifier-border)";
-      const restoreCount = Number((_a2 = e.restore_count) != null ? _a2 : 0);
-      const label = e.dir ? `${e.path}\uFF08\u76EE\u5F55${restoreCount > 0 ? `\uFF0C\u5C06\u6062\u590D ${restoreCount} \u4E2A\u5B50\u9879` : ""}\uFF09` : e.path;
-      const name = row.createEl("span", { text: label });
-      name.style.flex = "1";
-      name.style.fontSize = "13px";
-      const meta = row.createEl("span", {
-        text: `${new Date((e.updated || 0) * 1e3).toLocaleString()}\u3000${e.device || ""}`
-      });
-      meta.style.fontSize = "11px";
-      meta.style.color = "var(--text-muted)";
-      const btn = row.createEl("button", { text: e.dir ? "\u6062\u590D\u76EE\u5F55" : "\u6062\u590D" });
-      btn.onclick = async () => {
-        var _a3;
-        btn.setText("\u6062\u590D\u4E2D\u2026");
-        try {
-          if (e.dir) await this.plugin.restoreFolder(e.path);
-          else await this.plugin.restoreVersion(e.path, e.hash);
-          this.close();
-        } catch (err) {
-          new import_obsidian.Notice("\u6062\u590D\u5931\u8D25\uFF1A" + ((_a3 = err == null ? void 0 : err.message) != null ? _a3 : err), 8e3);
-          btn.setText(e.dir ? "\u6062\u590D\u76EE\u5F55" : "\u6062\u590D");
-        }
-      };
-    });
-  }
-  onClose() {
-    this.contentEl.empty();
-  }
-};
-var FailedPathsModal = class extends import_obsidian.Modal {
-  constructor(plugin) {
-    super(plugin.app);
-    this.plugin = plugin;
-  }
-  onOpen() {
-    var _a, _b;
-    (_b = (_a = this.modalEl) == null ? void 0 : _a.addClass) == null ? void 0 : _b.call(_a, "cms-modal");
-    const el = this.contentEl;
-    el.empty();
-    el.createEl("h3", { text: "\u540C\u6B65\u5931\u8D25\u7684\u6587\u4EF6" });
-    const paths = Array.from(this.plugin.failedPaths).sort();
-    if (!paths.length) {
-      el.createEl("p", { text: "\u5F53\u524D\u6CA1\u6709\u5931\u8D25\u8BB0\u5F55\u3002\u5931\u8D25\u7684\u6587\u4EF6\u4F1A\u5728\u4E0B\u6B21\u540C\u6B65\u81EA\u52A8\u91CD\u8BD5\u3002" });
-      return;
-    }
-    el.createEl("p", {
-      text: `\u5171 ${paths.length} \u4E2A\u3002\u5931\u8D25\u7684\u6587\u4EF6\u4E0B\u4E00\u8F6E\u4F1A\u81EA\u52A8\u91CD\u8BD5\uFF1B\u5982\u679C\u4E00\u76F4\u5931\u8D25\uFF0C\u5148\u786E\u8BA4\u6587\u4EF6\u662F\u5426\u88AB\u522B\u7684\u7A0B\u5E8F\u5360\u7528\u3001\u662F\u5426\u8D85\u8FC7\u5355\u6587\u4EF6\u4E0A\u9650\u3002`
-    });
-    const pre = el.createEl("pre");
-    pre.style.whiteSpace = "pre-wrap";
-    pre.style.fontSize = "12px";
-    pre.style.maxHeight = "360px";
-    pre.style.overflow = "auto";
-    pre.setText(paths.join("\n"));
-    const btn = el.createEl("button", { text: "\u590D\u5236\u5168\u90E8\u8DEF\u5F84" });
-    btn.onclick = async () => {
-      const text = paths.join("\n");
-      try {
-        await navigator.clipboard.writeText(text);
-        new import_obsidian.Notice(`\u5DF2\u590D\u5236 ${paths.length} \u4E2A\u8DEF\u5F84`);
-      } catch (e) {
-        try {
-          const ta = document.createElement("textarea");
-          ta.value = text;
-          document.body.appendChild(ta);
-          ta.select();
-          document.execCommand("copy");
-          ta.remove();
-          new import_obsidian.Notice(`\u5DF2\u590D\u5236 ${paths.length} \u4E2A\u8DEF\u5F84`);
-        } catch (e2) {
-          new import_obsidian.Notice("\u590D\u5236\u5931\u8D25\uFF0C\u8BF7\u624B\u52A8\u9009\u4E2D\u4E0A\u9762\u7684\u8DEF\u5F84", 6e3);
-        }
-      }
-    };
-  }
-  onClose() {
-    this.contentEl.empty();
-  }
-};
-var LogModal = class extends import_obsidian.Modal {
-  constructor(plugin) {
-    super(plugin.app);
-    this.plugin = plugin;
-  }
-  onOpen() {
-    var _a, _b;
-    (_b = (_a = this.modalEl) == null ? void 0 : _a.addClass) == null ? void 0 : _b.call(_a, "cms-modal");
-    const el = this.contentEl;
-    el.empty();
-    el.createEl("h3", { text: "\u6700\u8FD1\u540C\u6B65\u8BB0\u5F55" });
-    if (!this.plugin.logs.length) {
-      el.createEl("p", { text: "\u8FD8\u6CA1\u6709\u8BB0\u5F55\u3002" });
-      return;
-    }
-    const lines = this.plugin.logs.map((l) => {
-      var _a2;
-      const t = new Date(l.ts).toLocaleString();
-      const mark = l.ok ? "\u2713" : "\u2717";
-      return `${t}  ${mark}  rev=${l.rev}  \u4E0A\u4F20${l.push} \u4E0B\u8F7D${l.pull} \u5220\u9664${l.del} \u51B2\u7A81${l.conflict}
-    ${(_a2 = l.msg) != null ? _a2 : ""}`;
-    });
-    const pre = el.createEl("pre");
-    pre.style.whiteSpace = "pre-wrap";
-    pre.style.fontSize = "12px";
-    pre.style.maxHeight = "420px";
-    pre.style.overflow = "auto";
-    pre.setText(lines.join("\n\n"));
-  }
-  onClose() {
-    this.contentEl.empty();
-  }
-};
-var DeviceTokenModal = class extends import_obsidian.Modal {
-  constructor(plugin) {
-    super(plugin.app);
-    this.freshToken = "";
-    this.plugin = plugin;
-  }
-  async onOpen() {
-    var _a, _b, _c, _d;
-    (_b = (_a = this.modalEl) == null ? void 0 : _a.addClass) == null ? void 0 : _b.call(_a, "cms-modal");
-    (_d = (_c = this.modalEl) == null ? void 0 : _c.addClass) == null ? void 0 : _d.call(_c, "cms-tokens");
-    const el = this.contentEl;
-    el.empty();
-    el.createEl("h3", { text: "\u8BBE\u5907\u4EE4\u724C" });
-    el.createEl("p", {
-      cls: "cms-token-intro",
-      text: "\u6BCF\u53F0\u8BBE\u5907\u4E00\u4E2A\u4EE4\u724C\uFF0C\u4E22\u4E86\u5C31\u89E3\u9664\u90A3\u4E00\u53F0\u3002IP \u662F\u670D\u52A1\u5668\u770B\u5230\u7684\u5730\u5740\uFF1BMAC \u5728 iOS \u548C\u6D4F\u89C8\u5668\u91CC\u62FF\u4E0D\u5230\uFF0C\u7528\u63D2\u4EF6\u751F\u6210\u7684\u8BBE\u5907\u6807\u8BC6\u4EE3\u66FF\u3002"
-    });
-    el.createEl("p", {
-      cls: "cms-token-intro",
-      text: "\u7528\u4E3B\u4EE4\u724C\u7684\u8BBE\u5907\u4E5F\u4F1A\u5217\u51FA\u6765\uFF08\u6807\u300C\u4E3B\u4EE4\u724C\u300D\uFF0C\u4E0D\u80FD\u5355\u72EC\u540A\u9500\uFF09\u3002\u60F3\u8BA9\u67D0\u53F0\u8BBE\u5907\u80FD\u88AB\u5355\u72EC\u540A\u9500\uFF0C\u5C31\u7ED9\u5B83\u5EFA\u4E00\u4E2A\u72EC\u7ACB\u4EE4\u724C\u5E76\u5728\u90A3\u53F0\u8BBE\u5907\u4E0A\u66FF\u6362\u3002"
-    });
-    const box = el.createDiv();
-    box.setText("\u8BFB\u53D6\u4E2D\u2026");
-    const fmt = (ts) => {
-      const n = Number(ts != null ? ts : 0);
-      return n > 0 ? new Date(n * 1e3).toLocaleString() : "\u2014";
-    };
-    const refresh = async () => {
-      var _a2;
-      box.setText("\u8BFB\u53D6\u4E2D\u2026");
-      try {
-        const data = await this.plugin.listDevices();
-        box.empty();
-        const addRevoke = (row, id, name) => {
-          const btn = row.createEl("button", { text: "\u89E3\u9664\u6388\u6743" });
-          let armed = false;
-          btn.onclick = async () => {
-            var _a3;
-            if (!armed) {
-              armed = true;
-              btn.setText("\u518D\u70B9\u4E00\u6B21\u786E\u8BA4");
-              globalThis.setTimeout(() => {
-                if (!armed) return;
-                armed = false;
-                try {
-                  btn.setText("\u89E3\u9664\u6388\u6743");
-                } catch (e) {
-                }
-              }, 5e3);
-              return;
-            }
-            armed = false;
-            btn.setText("\u5904\u7406\u4E2D\u2026");
-            try {
-              await this.plugin.revokeToken(id, name);
-              new import_obsidian.Notice(`\u5DF2\u89E3\u9664\u300C${name}\u300D\u7684\u6388\u6743`);
-              await refresh();
-            } catch (e) {
-              new import_obsidian.Notice("\u89E3\u9664\u6388\u6743\u5931\u8D25\uFF1A" + ((_a3 = e == null ? void 0 : e.message) != null ? _a3 : e), 8e3);
-              btn.setText("\u89E3\u9664\u6388\u6743");
-            }
-          };
-        };
-        const active = data.tokens.filter((x) => !x.revoked);
-        const history = data.tokens.filter((x) => x.revoked);
-        if (data.supportedDevices) {
-          const devices = data.devices;
-          const used = new Set(devices.map((d) => d.token_id).filter(Boolean));
-          const idle = active.filter((x) => !used.has(x.id));
-          box.createEl("h4", { text: `\u8BBE\u5907\uFF08${devices.length}\uFF09` });
-          if (!devices.length) {
-            box.createEl("p", {
-              cls: "cms-token-empty",
-              text: "\u8FD8\u6CA1\u6709\u8BBE\u5907\u8BB0\u5F55\u3002\u8BBE\u5907\u8FDE\u8FC7\u4E00\u6B21\u670D\u52A1\u5668\u540E\u5C31\u4F1A\u51FA\u73B0\u3002"
-            });
-          }
-          devices.forEach((d) => {
-            const row = box.createDiv({ cls: "cms-token-row" });
-            const info = row.createDiv({ cls: "cms-token-info" });
-            const name = info.createDiv({ cls: "cms-token-name" });
-            name.setText(String(d.name || d.token_name || "\u672A\u547D\u540D\u8BBE\u5907"));
-            if (d.main) name.createSpan({ cls: "cms-token-tag is-main", text: "\u4E3B\u4EE4\u724C" });
-            if (d.device_id && d.device_id === this.plugin.settings.deviceId) {
-              name.createSpan({ cls: "cms-token-tag", text: "\u672C\u673A" });
-            }
-            const meta = info.createDiv({ cls: "cms-token-meta" });
-            const dev = d.device_id ? String(d.device_id).slice(0, 12) : "\u2014";
-            const plat = d.platform ? `\u3000${d.platform}` : "";
-            meta.setText(`IP ${d.ip || "\u2014"}\u3000\u8BBE\u5907 ${dev}${plat}\u3000\u6700\u8FD1 ${fmt(d.last_seen)}`);
-            if (d.main) {
-              row.createEl("span", { cls: "cms-token-note", text: "\u4E3B\u4EE4\u724C\u4E0D\u53EF\u5355\u72EC\u540A\u9500" });
-            } else if (d.token_id) {
-              addRevoke(row, String(d.token_id), String(d.token_name || d.name || ""));
-            }
-          });
-          box.createEl("h4", { text: `\u672A\u4F7F\u7528\u7684\u4EE4\u724C\uFF08${idle.length}\uFF09` });
-          if (!idle.length) {
-            box.createEl("p", { cls: "cms-token-empty", text: "\u6CA1\u6709\u591A\u4F59\u4EE4\u724C\u3002" });
-          }
-          idle.forEach((x) => {
-            var _a3, _b2, _c2, _d2;
-            const row = box.createDiv({ cls: "cms-token-row" });
-            const info = row.createDiv({ cls: "cms-token-info" });
-            const name = info.createDiv({ cls: "cms-token-name" });
-            name.setText(String((_a3 = x.name) != null ? _a3 : ""));
-            const meta = info.createDiv({ cls: "cms-token-meta" });
-            meta.setText(`${(_b2 = x.masked) != null ? _b2 : ""}\u3000\u521B\u5EFA ${fmt(x.created)}\u3000\u53EF\u80FD\u662F\u540C\u4E00\u8BBE\u5907\u7684\u91CD\u590D\u6216\u65E7\u4EE4\u724C`);
-            addRevoke(row, String((_c2 = x.id) != null ? _c2 : ""), String((_d2 = x.name) != null ? _d2 : ""));
-          });
-        } else {
-          box.createEl("p", {
-            cls: "cms-token-warn",
-            text: `\u670D\u52A1\u7AEF ${data.serverVersion || "\u7248\u672C\u672A\u77E5"} \u592A\u65E7\uFF0C\u663E\u793A\u4E0D\u4E86\u4E3B\u4EE4\u724C\u8BBE\u5907\u3002\u5347\u7EA7\u5230 0.11.4 \u540E\uFF0CWindows \u548C\u624B\u673A\u624D\u4F1A\u51FA\u73B0\u5728\u8FD9\u91CC\u3002`
-          });
-          box.createEl("h4", { text: `\u5DF2\u6388\u6743\u8BBE\u5907\u4EE4\u724C\uFF08${active.length}\uFF09` });
-          if (!active.length) {
-            box.createEl("p", { cls: "cms-token-empty", text: "\u8FD8\u6CA1\u6709\u8BBE\u5907\u4EE4\u724C\u3002" });
-          }
-          active.forEach((x) => {
-            var _a3, _b2, _c2, _d2, _e;
-            const row = box.createDiv({ cls: "cms-token-row" });
-            const info = row.createDiv({ cls: "cms-token-info" });
-            const name = info.createDiv({ cls: "cms-token-name" });
-            name.setText(String((_a3 = x.name) != null ? _a3 : ""));
-            if (x.device_id && x.device_id === this.plugin.settings.deviceId) {
-              name.createSpan({ cls: "cms-token-tag", text: "\u672C\u673A" });
-            }
-            const meta = info.createDiv({ cls: "cms-token-meta" });
-            const dev = x.device_id ? String(x.device_id).slice(0, 12) : String((_c2 = (_b2 = x.id) != null ? _b2 : x.masked) != null ? _c2 : "\u2014");
-            meta.setText(`IP ${x.last_ip || "\u2014"}\u3000\u8BBE\u5907 ${dev}\u3000\u6700\u8FD1 ${fmt(x.last_seen)}`);
-            addRevoke(row, String((_d2 = x.id) != null ? _d2 : ""), String((_e = x.name) != null ? _e : ""));
-          });
-          data.mainDevices.forEach((d) => {
-            const row = box.createDiv({ cls: "cms-token-row" });
-            const info = row.createDiv({ cls: "cms-token-info" });
-            const name = info.createDiv({ cls: "cms-token-name" });
-            name.setText(String(d.name || "\u672A\u547D\u540D\u8BBE\u5907"));
-            name.createSpan({ cls: "cms-token-tag is-main", text: "\u4E3B\u4EE4\u724C" });
-            const meta = info.createDiv({ cls: "cms-token-meta" });
-            const dev = d.device_id ? String(d.device_id).slice(0, 12) : "\u2014";
-            meta.setText(`IP ${d.ip || "\u2014"}\u3000\u8BBE\u5907 ${dev}\u3000\u6700\u8FD1 ${fmt(d.last_seen)}`);
-            row.createEl("span", { cls: "cms-token-note", text: "\u4E0D\u53EF\u5355\u72EC\u540A\u9500" });
-          });
-        }
-        const detail = box.createEl("details", { cls: "cms-token-history" });
-        detail.createEl("summary", { text: `\u6388\u6743\u5386\u53F2\uFF08${history.length}\uFF09` });
-        if (!history.length) {
-          detail.createEl("p", { cls: "cms-token-empty", text: "\u6CA1\u6709\u5DF2\u540A\u9500\u7684\u8BB0\u5F55\u3002" });
-        }
-        history.forEach((x) => {
-          var _a3;
-          const row = detail.createDiv({ cls: "cms-token-histrow" });
-          row.setText(`${x.name}\u3000${(_a3 = x.masked) != null ? _a3 : ""}\u3000\u521B\u5EFA ${fmt(x.created)}\u3000\u5DF2\u540A\u9500`);
-        });
-      } catch (e) {
-        box.setText("\u8BFB\u4E0D\u5230\u4EE4\u724C\u5217\u8868\uFF1A" + ((_a2 = e == null ? void 0 : e.message) != null ? _a2 : e) + "\uFF08\u5F53\u524D\u8BBE\u5907\u7528\u7684\u662F\u8BBE\u5907\u4EE4\u724C\uFF1F\u7BA1\u7406\u8981\u7528\u4E3B\u4EE4\u724C\uFF09");
-      }
-    };
-    await refresh();
-    const bar = el.createDiv({ cls: "cms-token-create" });
-    const input = bar.createEl("input", { type: "text" });
-    input.placeholder = "\u8BBE\u5907\u540D\uFF0C\u4F8B\u5982 iphone / ipad";
-    const create = bar.createEl("button", { text: "\u65B0\u589E" });
-    create.onclick = async () => {
-      var _a2;
-      const name = input.value.trim();
-      if (!name) return;
-      create.setText("\u521B\u5EFA\u4E2D\u2026");
-      try {
-        this.freshToken = await this.plugin.createToken(name);
-        input.value = "";
-        await refresh();
-        showFresh();
-      } catch (e) {
-        new import_obsidian.Notice("\u521B\u5EFA\u5931\u8D25\uFF1A" + ((_a2 = e == null ? void 0 : e.message) != null ? _a2 : e), 8e3);
-      }
-      create.setText("\u65B0\u589E");
-    };
-    const freshBox = el.createDiv();
-    const showFresh = () => {
-      freshBox.empty();
-      if (!this.freshToken) return;
-      const wrap = freshBox.createDiv();
-      wrap.style.marginTop = "12px";
-      wrap.style.padding = "8px";
-      wrap.style.background = "var(--background-secondary)";
-      wrap.createEl("div", { text: "\u65B0\u4EE4\u724C\uFF08\u53EA\u663E\u793A\u8FD9\u4E00\u6B21\uFF0C\u590D\u5236\u5230\u90A3\u53F0\u8BBE\u5907\u7684\u8BBE\u7F6E\u91CC\uFF09\uFF1A" });
-      const code = wrap.createEl("code", { text: this.freshToken });
-      code.style.display = "block";
-      code.style.margin = "6px 0";
-      code.style.userSelect = "all";
-      const copy = wrap.createEl("button", { text: "\u590D\u5236" });
-      copy.onclick = async () => {
-        try {
-          await navigator.clipboard.writeText(this.freshToken);
-          copy.setText("\u5DF2\u590D\u5236");
-        } catch (e) {
-          new import_obsidian.Notice("\u590D\u5236\u5931\u8D25\uFF0C\u624B\u52A8\u9009\u4E2D\u5427");
-        }
-      };
-    };
-    showFresh();
-  }
-  onClose() {
-    this.contentEl.empty();
-  }
-};
-var SyncSettingTab = class extends import_obsidian.PluginSettingTab {
-  constructor(app, plugin) {
-    super(app, plugin);
-    this.plugin = plugin;
-  }
-  display() {
-    const { containerEl } = this;
-    containerEl.empty();
-    containerEl.addClass("cms-settings");
-    if (this.plugin.gateReason()) {
-      const why = this.plugin.gateReason() === "epoch" ? "\u670D\u52A1\u5668\u4ED3\u5E93\u88AB\u91CD\u5EFA\uFF08\u6362\u5E93\uFF09" : this.plugin.gateReason() === "rollback" ? "\u670D\u52A1\u5668\u7248\u672C\u56DE\u9000" : "\u79BB\u7EBF\u8FC7\u4E45\uFF0C\u90E8\u5206\u5220\u9664\u8BB0\u5F55\u5DF2\u8FC7\u671F";
-      new import_obsidian.Setting(containerEl).setName("\u26A0\uFE0F \u540C\u6B65\u4FDD\u62A4\u4E2D").setDesc(
-        `${why}\u3002\u786E\u8BA4\u524D\u4E0D\u4F1A\u63A8\u9001\u6216\u5220\u9664\u3002\u786E\u8BA4\u540E\u6309\u670D\u52A1\u7AEF\u6E05\u5355\u91CD\u5EFA\u57FA\u7EBF\uFF08\u540C\u5185\u5BB9\u4E0D\u91CD\u4E0B\uFF09\uFF1B\u672C\u5730\u6709\u800C\u4E91\u7AEF\u6CA1\u6709\u7684\u6587\u4EF6\u4F1A\u8BA9\u4F60\u9009\u62E9\u7559\u672C\u5730 / \u6392\u9664 / \u4E0A\u4F20\uFF0C\u4E0D\u4F1A\u9759\u9ED8\u63A8\u56DE\u4E91\u7AEF\u3002`
-      ).addButton(
-        (b) => b.setButtonText("\u786E\u8BA4\u5E76\u91CD\u5EFA\u540C\u6B65\u57FA\u7EBF").setWarning().onClick(async () => {
-          await this.plugin.confirmRebuildBaseline();
-          this.display();
-        })
-      );
-    }
-    document.body.classList.add("cms-settings-open");
-    let serverInput = null;
-    let tokenInput = null;
-    new import_obsidian.Setting(containerEl).setName("\u4E00\u952E\u914D\u5BF9").setDesc("\u7C98\u8D34\u670D\u52A1\u5668\u7ED9\u7684\u914D\u5BF9\u4E32\uFF0C\u683C\u5F0F \u5730\u5740#\u4EE4\u724C\u3002\u7C98\u5B8C\u81EA\u52A8\u586B\u597D\u4E0B\u9762\u4E24\u9879").addText(
-      (t) => t.setPlaceholder("https://sync.example.com/obsync#\u4EE4\u724C").onChange(async (v) => {
-        const s = v.trim();
-        const i = s.indexOf("#");
-        if (i <= 0) return;
-        this.plugin.settings.serverUrl = s.slice(0, i).replace(/\/+$/, "");
-        this.plugin.settings.token = s.slice(i + 1).trim();
-        await this.plugin.persist();
-        this.plugin.refreshConnectionSettings();
-        serverInput == null ? void 0 : serverInput.setValue(this.plugin.settings.serverUrl);
-        tokenInput == null ? void 0 : tokenInput.setValue(this.plugin.settings.token);
-        new import_obsidian.Notice("\u914D\u5BF9\u4FE1\u606F\u5DF2\u586B\u5165\uFF0C\u70B9\u300C\u7ACB\u5373\u540C\u6B65\u300D\u5F00\u59CB\u540C\u6B65");
-      })
-    );
-    new import_obsidian.Setting(containerEl).setName("\u670D\u52A1\u5668\u5730\u5740").setDesc("\u4F8B\u5982 https://sync.example.com \uFF0C\u4E0D\u5E26\u7ED3\u5C3E\u659C\u6760").addText((t) => {
-      serverInput = t;
-      t.setValue(this.plugin.settings.serverUrl).onChange(async (v) => {
-        this.plugin.settings.serverUrl = v.trim();
-        await this.plugin.persist();
-        this.plugin.refreshConnectionSettings();
-      });
-    }).addButton(
-      (b) => b.setButtonText("\u6D4B\u8BD5\u8FDE\u63A5").onClick(async () => {
-        b.setButtonText("\u6D4B\u8BD5\u4E2D\u2026");
-        const msg = await this.plugin.testConnection();
-        new import_obsidian.Notice(msg, 6e3);
-        b.setButtonText("\u6D4B\u8BD5\u8FDE\u63A5");
-      })
-    );
-    new import_obsidian.Setting(containerEl).setName("\u8BBF\u95EE\u4EE4\u724C").setDesc("\u4E0E\u670D\u52A1\u7AEF -token \u53C2\u6570\u4E00\u81F4\uFF1B\u7559\u7A7A\u8868\u793A\u670D\u52A1\u7AEF\u672A\u5F00\u542F\u6821\u9A8C").addText((t) => {
-      tokenInput = t;
-      t.setValue(this.plugin.settings.token).onChange(async (v) => {
-        this.plugin.settings.token = v.trim();
-        await this.plugin.persist();
-        this.plugin.refreshConnectionSettings();
-      });
-    });
-    new import_obsidian.Setting(containerEl).setName("\u4ED3\u5E93 ID").setDesc("\u540C\u4E00\u4E2A vault \u7684\u6240\u6709\u8BBE\u5907\u5FC5\u987B\u586B\u4E00\u6837\u7684\u503C").addText(
-      (t) => t.setValue(this.plugin.settings.vaultId).onChange(async (v) => {
-        this.plugin.settings.vaultId = v.trim() || "main";
-        await this.plugin.persist();
-        this.plugin.refreshConnectionSettings();
-      })
-    );
-    new import_obsidian.Setting(containerEl).setName("\u8BBE\u5907\u540D").setDesc("\u51B2\u7A81\u526F\u672C\u4F1A\u5E26\u4E0A\u8FD9\u4E2A\u540D\u5B57\uFF0C\u65B9\u4FBF\u8BA4\u9886").addText(
-      (t) => t.setValue(this.plugin.settings.deviceName).onChange(async (v) => {
-        this.plugin.settings.deviceName = v.trim() || "device";
-        await this.plugin.persist();
-      })
-    );
-    new import_obsidian.Setting(containerEl).setName("\u81EA\u52A8\u68C0\u67E5\u95F4\u9694\uFF08\u4EC5\u589E\u91CF\uFF09").setDesc("\u5206\u949F\u3002\u5FC3\u8DF3\u53EA\u62C9\u670D\u52A1\u7AEF\u589E\u91CF\uFF0B\u63A8\u672C\u5730\u6539\u52A8\u961F\u5217\uFF0C\u4E0D\u626B\u5168\u5E93\uFF1B\u6574\u5E93\u6838\u5BF9\u7531\u4E0B\u9762\u7684\u300C\u6BCF\u65E5\u5168\u91CF\u5BF9\u8D26\u300D\u8D1F\u8D23\u30020 \u8868\u793A\u53EA\u5728\u542F\u52A8\u548C\u624B\u52A8\u89E6\u53D1").addDropdown((d) => {
-      const cur = this.plugin.settings.autoSyncMinutes;
-      const opts = Array.from(/* @__PURE__ */ new Set([0, 5, 15, 30, 60, 120, 360, cur])).sort((a, b) => a - b);
-      const label = (n) => n === 0 ? "\u53EA\u5728\u542F\u52A8\u548C\u624B\u52A8" : n < 60 ? `${n} \u5206\u949F` : `${n / 60} \u5C0F\u65F6`;
-      for (const n of opts) d.addOption(String(n), label(n));
-      d.setValue(String(cur)).onChange(async (v) => {
-        const n = Number(v);
-        if (!Number.isFinite(n) || n < 0) return;
-        this.plugin.settings.autoSyncMinutes = n;
-        await this.plugin.persist();
-        this.plugin.restartTimer();
-      });
-    });
-    new import_obsidian.Setting(containerEl).setName("\u6BCF\u65E5\u5168\u91CF\u5BF9\u8D26").setDesc("\u9694\u591A\u4E45\u505A\u4E00\u6B21\u6574\u5E93\u6838\u5BF9\uFF08\u626B\u63CF\u672C\u5730\uFF0B\u670D\u52A1\u7AEF\u6E05\u5355\u5BF9\u6BD4\uFF09\u3002\u5230\u671F\u540E\u5728\u6D3B\u8DC3\u65F6\u81EA\u52A8\u6267\u884C\uFF0C\u4E5F\u53EF\u968F\u65F6\u624B\u52A8\u300C\u5168\u91CF\u5BF9\u8D26\u300D").addDropdown(
-      (d) => {
-        var _a;
-        return d.addOption("12", "\u6BCF 12 \u5C0F\u65F6").addOption("24", "\u6BCF 24 \u5C0F\u65F6").addOption("48", "\u6BCF 48 \u5C0F\u65F6").addOption("168", "\u6BCF 7 \u5929").setValue(String((_a = this.plugin.settings.fullReconcileHours) != null ? _a : 24)).onChange(async (v) => {
-          const n = Number(v);
-          if (!Number.isFinite(n) || n <= 0) return;
-          this.plugin.settings.fullReconcileHours = n;
-          await this.plugin.persist();
-        });
-      }
-    );
-    new import_obsidian.Setting(containerEl).setName("\u8C03\u5EA6\u6A21\u5F0F").setDesc("\u534A\u4E3B\u52A8\uFF1D\u5FC3\u8DF3\u53EA\u8DD1\u589E\u91CF\uFF08\u63A8\u8350\uFF0C\u7701\u7535\u7701\u6D41\u91CF\uFF09\uFF1B\u65E7\u7248\u517C\u5BB9\uFF1D\u56DE\u5230\u6BCF\u6B21\u5B9A\u65F6\u90FD\u5168\u5E93\u626B\u63CF\u7684\u65E7\u884C\u4E3A\uFF0C\u4EC5\u7528\u4E8E\u6392\u67E5\u95EE\u9898").addDropdown(
-      (d) => {
-        var _a;
-        return d.addOption("semi-active", "\u534A\u4E3B\u52A8\uFF08\u63A8\u8350\uFF09").addOption("legacy", "\u65E7\u7248\u517C\u5BB9\uFF08\u5B9A\u65F6\u5168\u91CF\uFF09").setValue((_a = this.plugin.settings.schedulerMode) != null ? _a : "semi-active").onChange(async (v) => {
-          this.plugin.settings.schedulerMode = v === "legacy" ? "legacy" : "semi-active";
-          await this.plugin.persist();
-          this.plugin.restartTimer();
-        });
-      }
-    );
-    new import_obsidian.Setting(containerEl).setName("\u5207\u56DE\u7A97\u53E3\u5C31\u540C\u6B65").setDesc("\u6253\u5F00 Obsidian \u6216\u5207\u56DE\u524D\u53F0\u65F6\u7ACB\u523B\u540C\u6B65\u4E00\u6B21\uFF0C\u89C2\u611F\u63A5\u8FD1\u5B9E\u65F6").addToggle(
-      (t) => t.setValue(this.plugin.settings.syncOnFocus).onChange(async (v) => {
-        this.plugin.settings.syncOnFocus = v;
-        await this.plugin.persist();
-      })
-    );
-    new import_obsidian.Setting(containerEl).setName("\u7F16\u8F91\u540E\u81EA\u52A8\u540C\u6B65").setDesc("\u505C\u7B14 4 \u79D2\u540E\u53EA\u628A\u6539\u8FC7\u7684\u6587\u4EF6\u63A8\u4E0A\u53BB\uFF1B\u4E0D\u626B\u5168\u5E93\uFF0C\u624B\u673A\u4E0A\u4E5F\u8F7B").addToggle(
-      (t) => t.setValue(this.plugin.settings.syncOnEdit).onChange(async (v) => {
-        this.plugin.settings.syncOnEdit = v;
-        await this.plugin.persist();
-      })
-    );
-    new import_obsidian.Setting(containerEl).setName("\u8FD1\u5B9E\u65F6\u76D1\u542C").setDesc("\u7528 25 \u79D2\u957F\u8F6E\u8BE2\u76EF\u7740\u670D\u52A1\u7AEF rev\uFF0C\u522B\u7684\u8BBE\u5907\u4E00\u6539\u5C31\u5C3D\u5FEB\u62C9\uFF1B\u5173\u6389\u5C31\u53EA\u9760\u5B9A\u65F6\u540C\u6B65").addToggle(
-      (t) => t.setValue(this.plugin.settings.realtime).onChange(async (v) => {
-        this.plugin.settings.realtime = v;
-        await this.plugin.persist();
-        this.plugin.startWatch();
-      })
-    );
-    new import_obsidian.Setting(containerEl).setName("\u51B2\u7A81\u9ED8\u8BA4\u5904\u7406").setDesc(
-      "manual=\u5F39\u7A97\u9010\u6BB5\u9009\uFF1Blocal=\u4FDD\u7559\u672C\u673A\u7248\u672C\uFF1Bremote=\u4FDD\u7559\u670D\u52A1\u7AEF\u7248\u672C\uFF08\u5408\u5E76\u524D\u7684\u5E72\u51C0\u7248\u672C\uFF0C\u4E0D\u5E26\u51B2\u7A81\u6807\u8BB0\uFF09\uFF1Bnewer=\u6309\u6700\u540E\u4FEE\u6539\u65F6\u95F4"
-    ).addDropdown(
-      (d) => {
-        var _a;
-        return d.addOption("manual", "\u6BCF\u6B21\u8BE2\u95EE").addOption("local", "\u4FDD\u7559\u672C\u673A\u7248\u672C").addOption("remote", "\u4FDD\u7559\u670D\u52A1\u7AEF\u7248\u672C\uFF08\u5E72\u51C0\u7248\uFF09").addOption("newer", "\u4FDD\u7559\u8F83\u65B0\u7684\u7248\u672C").setValue((_a = this.plugin.settings.conflictPolicy) != null ? _a : "manual").onChange(async (v) => {
-          this.plugin.settings.conflictPolicy = v;
-          await this.plugin.persist();
-        });
-      }
-    );
-    new import_obsidian.Setting(containerEl).setName("\u6682\u505C\u81EA\u52A8\u540C\u6B65").setDesc("\u6682\u505C\u540E\u5B9A\u65F6\u540C\u6B65\u548C\u5B9E\u65F6\u76D1\u542C\u90FD\u505C\uFF0C\u624B\u52A8\u300C\u7ACB\u5373\u540C\u6B65\u300D\u4ECD\u7136\u53EF\u7528").addToggle(
-      (t) => t.setValue(this.plugin.settings.paused).onChange(async (v) => {
-        this.plugin.settings.paused = v;
-        await this.plugin.persist();
-        this.plugin.startWatch();
-        this.plugin.restartTimer();
-      })
-    );
-    new import_obsidian.Setting(containerEl).setName("\u5355\u6587\u4EF6\u4E0A\u9650\uFF08MB\uFF09").setDesc("\u8D85\u8FC7\u5C31\u8DF3\u8FC7\u5E76\u63D0\u793A\uFF1B\u624B\u673A\u7AEF \u22654MB \u7684\u6587\u4EF6\u4F1A\u6574\u4EFD\u8BFB\u5165\u5185\u5B58\uFF0C\u5EFA\u8BAE\u4E0D\u8D85\u8FC7 30MB\uFF1B0 \u8868\u793A\u4E0D\u9650\u5236").addText(
-      (t) => {
-        var _a;
-        return t.setValue(String((_a = this.plugin.settings.maxFileMB) != null ? _a : 50)).onChange(async (v) => {
-          const n = Number(v);
-          this.plugin.settings.maxFileMB = Number.isFinite(n) && n >= 0 ? n : 50;
-          await this.plugin.persist();
-        });
-      }
-    );
-    new import_obsidian.Setting(containerEl).setName("\u65AD\u7EBF\u81EA\u52A8\u7EED\u4F20").setDesc("\u7F51\u7EDC\u4E2D\u65AD\u540E\u81EA\u52A8\u91CD\u8BD5\u5E76\u63A5\u7740\u4F20\uFF0C\u5DF2\u5B8C\u6210\u7684\u6587\u4EF6\u4E0D\u4F1A\u91CD\u4F20\uFF08\u6700\u591A\u91CD\u8BD5 8 \u6B21\uFF09").addToggle(
-      (t) => t.setValue(this.plugin.settings.autoRetry).onChange(async (v) => {
-        this.plugin.settings.autoRetry = v;
-        await this.plugin.persist();
-      })
-    );
-    new import_obsidian.Setting(containerEl).setName("\u5141\u8BB8\u6279\u91CF\u5220\u9664\uFF08\u5371\u9669\uFF09").setDesc(
-      "\u9ED8\u8BA4\u5173\u95ED\u3002\u5173\u95ED\u65F6\uFF0C\u5982\u679C\u672C\u5730\u626B\u63CF\u5230\u7684\u6587\u4EF6\u6570\u9AA4\u964D\u3001\u4E00\u6B21\u8981\u5220\u5927\u91CF\u4E91\u7AEF\u6587\u4EF6\u6216\u76EE\u5F55\uFF0C\u63D2\u4EF6\u4F1A\u4E2D\u6B62\u5E76\u63D0\u793A\uFF1B\u53EA\u6709\u786E\u8BA4\u8981\u5728\u4E91\u7AEF\u6279\u91CF\u5220\u9664\u65F6\u624D\u4E34\u65F6\u6253\u5F00\u3002"
-    ).addToggle(
-      (t) => t.setValue(Boolean(this.plugin.settings.allowBulkDelete)).onChange(async (v) => {
-        this.plugin.settings.allowBulkDelete = v;
-        await this.plugin.persist();
-      })
-    );
-    let modeDrop = null;
-    new import_obsidian.Setting(containerEl).setName("\u81EA\u52A8\u68C0\u67E5\u66F4\u65B0").setDesc("\u542F\u52A8\u540E\u67E5\u4E00\u6B21\uFF0C\u4E4B\u540E\u6BCF 6 \u5C0F\u65F6\u67E5\u4E00\u6B21\uFF1B\u5173\u6389\u5C31\u5B8C\u5168\u4E0D\u8054\u7F51\u95EE\u7248\u672C").addToggle(
-      (t) => t.setValue(this.plugin.updateMode() !== "off").onChange(async (v) => {
-        var _a;
-        const cur = this.plugin.updateMode();
-        this.plugin.settings.updateMode = v ? cur === "notify" ? "notify" : "auto" : "off";
-        this.plugin.settings.autoUpdate = v;
-        await this.plugin.persist();
-        (_a = modeDrop == null ? void 0 : modeDrop.setDisabled) == null ? void 0 : _a.call(modeDrop, !v);
-        if (v) void this.plugin.checkUpdate(true);
-      })
-    );
-    new import_obsidian.Setting(containerEl).setName("\u53D1\u73B0\u65B0\u7248\u672C\u540E").setDesc("\u81EA\u52A8\u4E0B\u8F7D\u53EA\u5199\u6587\u4EF6\uFF0C\u4E0D\u4F1A\u91CD\u8F7D\u63D2\u4EF6\uFF1B\u4E0B\u5B8C\u91CD\u542F Obsidian \u751F\u6548").addDropdown((d) => {
-      modeDrop = d;
-      d.addOption("auto", "\u81EA\u52A8\u4E0B\u8F7D").addOption("notify", "\u53EA\u63D0\u793A\uFF0C\u4E0D\u4E0B\u8F7D").setValue(this.plugin.updateMode() === "notify" ? "notify" : "auto").setDisabled(this.plugin.updateMode() === "off").onChange(async (v) => {
-        this.plugin.settings.updateMode = v;
-        this.plugin.settings.autoUpdate = true;
-        await this.plugin.persist();
-      });
-    });
-    new import_obsidian.Setting(containerEl).setName("\u4E0D\u540C\u6B65\u7684\u76EE\u5F55 / \u6587\u4EF6").setDesc("\u8FD9\u4E9B\u5185\u5BB9\u4E0D\u4F1A\u4E0A\u4F20\u4E5F\u4E0D\u4F1A\u4E0B\u8F7D\u3002\u586B\u76EE\u5F55\u4F1A\u8DF3\u8FC7\u6574\u68F5\u5B50\u6811\uFF0C\u4E5F\u53EF\u4EE5\u53F3\u952E\u6587\u4EF6\u9009\u300C\u4E91\u540C\u6B65\uFF1A\u4E0D\u540C\u6B65\u8FD9\u4E2A\u300D");
-    const excludeTip = containerEl.createEl("p", { cls: "cms-exclude-tip" });
-    excludeTip.setText(
-      "\u9ED8\u8BA4\u4E0D\u540C\u6B65 .obsidian\uFF08Obsidian \u7684\u914D\u7F6E\u548C\u5DF2\u88C5\u63D2\u4EF6\uFF09\u3001.trash\uFF08\u56DE\u6536\u7AD9\uFF09\u3001node_modules\uFF08\u4EE3\u7801\u4F9D\u8D56\uFF09\u3002\u8DEF\u5F84\u6309\u4ED3\u5E93\u6839\u76EE\u5F55\u5199\uFF0C\u586B\u76EE\u5F55\u4F1A\u8FDE\u540C\u5B50\u76EE\u5F55\u4E00\u8D77\u8DF3\u8FC7\u3002"
-    );
-    const listBox = containerEl.createDiv();
-    listBox.style.marginBottom = "18px";
-    const renderExcludes = () => {
-      listBox.empty();
-      const list = this.plugin.getExcludeList();
-      if (!list.length) {
-        const empty = listBox.createEl("p", { text: "\uFF08\u8FD8\u6CA1\u6709\u6392\u9664\u9879\uFF09" });
-        empty.style.color = "var(--text-muted)";
-        empty.style.fontSize = "12px";
-        empty.style.margin = "4px 0";
-      }
-      list.forEach((x) => {
-        const row = listBox.createDiv();
-        row.style.display = "flex";
-        row.style.alignItems = "center";
-        row.style.gap = "8px";
-        row.style.padding = "3px 0";
-        const name = row.createEl("span", { text: x });
-        name.style.flex = "1";
-        const del = row.createEl("button", { text: "\u79FB\u9664" });
-        del.onclick = async () => {
-          await this.plugin.setExcludeList(list.filter((y) => y !== x));
-          renderExcludes();
-        };
-      });
-      const addRow = listBox.createDiv();
-      addRow.style.display = "flex";
-      addRow.style.gap = "8px";
-      addRow.style.marginTop = "8px";
-      const input = addRow.createEl("input", { type: "text" });
-      input.placeholder = "\u76EE\u5F55\u6216\u6587\u4EF6\u8DEF\u5F84\uFF0C\u4F8B\u5982 \u9644\u4EF6/\u5F85\u6574\u7406";
-      input.style.flex = "1";
-      const add = addRow.createEl("button", { text: "\u6DFB\u52A0" });
-      const doAdd = async () => {
-        const v = input.value.trim();
-        if (!v) return;
-        await this.plugin.setExcludeList([...this.plugin.getExcludeList(), v]);
-        renderExcludes();
-      };
-      add.onclick = doAdd;
-      input.onkeydown = (ev) => {
-        if (ev.key === "Enter") void doAdd();
-      };
-    };
-    renderExcludes();
-    new import_obsidian.Setting(containerEl).setName("\u8BBE\u5907\u4EE4\u724C").setDesc("\u6BCF\u53F0\u8BBE\u5907\u5355\u72EC\u4E00\u4E2A\u4EE4\u724C\uFF1A\u4E22\u4E86\u54EA\u53F0\u5C31\u540A\u9500\u54EA\u4E2A\uFF0C\u4E0D\u7528\u5168\u5BB6\u6362\u4EE4\u724C\uFF08\u7BA1\u7406\u9700\u8981\u4E3B\u4EE4\u724C\uFF09").addButton((b) => b.setButtonText("\u7BA1\u7406").onClick(() => this.plugin.showTokens()));
-    new import_obsidian.Setting(containerEl).setName("\u624B\u52A8\u540C\u6B65").setDesc("\u7ACB\u5373\u540C\u6B65\uFF1D\u589E\u91CF\uFF08\u63A8\u6539\u52A8\u961F\u5217\uFF0B\u62C9\u670D\u52A1\u7AEF\u589E\u91CF\uFF0C\u79D2\u7EA7\uFF09\uFF1B\u5168\u91CF\u5BF9\u8D26\uFF1D\u626B\u63CF\u6574\u4E2A\u4ED3\u5E93\u6838\u5BF9\uFF0C\u8017\u65F6\u957F\uFF0C\u6309\u9700\u4F7F\u7528").addButton((b) => b.setButtonText("\u7ACB\u5373\u540C\u6B65").setCta().onClick(() => this.plugin.sync(false, true, false, "manual"))).addButton((b) => b.setButtonText("\u5168\u91CF\u5BF9\u8D26").onClick(() => this.plugin.sync(true, false, false, "manual-full")));
-    const run = this.plugin.runningVersion();
-    const pendingRestart = this.plugin.installedVersion() !== run;
-    const versionSetting = new import_obsidian.Setting(containerEl).setName(`\u8FD0\u884C\u7248\u672C v${run}`).setDesc(this.versionDescription(run)).addButton(
-      (b) => b.setButtonText(pendingRestart ? "\u91CD\u542F\u540E\u751F\u6548" : "\u68C0\u67E5\u66F4\u65B0").onClick(async () => {
-        const pending = this.plugin.installedVersion();
-        if (pending !== this.plugin.runningVersion()) {
-          new UpdateReadyModal(this.plugin, pending).open();
-          return;
-        }
-        b.setButtonText("\u68C0\u67E5\u4E2D\u2026");
-        const loading = new import_obsidian.Notice("\u6B63\u5728\u68C0\u67E5\u66F4\u65B0\u2026", 0);
-        try {
-          await this.plugin.checkUpdate(false, true);
-        } finally {
-          loading.hide();
-          const stillPending = this.plugin.installedVersion() !== this.plugin.runningVersion();
-          b.setButtonText(stillPending ? "\u91CD\u542F\u540E\u751F\u6548" : "\u68C0\u67E5\u66F4\u65B0");
-          versionSetting.setDesc(this.versionDescription(run));
-        }
-      })
-    ).addButton((b) => b.setButtonText("\u66F4\u65B0\u65E5\u5FD7").onClick(() => new ChangelogModal(this.plugin).open()));
-    new import_obsidian.Setting(containerEl).setName("\u5173\u4E8E").setDesc("\u9879\u76EE\u4ECB\u7ECD\u3001\u7248\u672C\u548C GitHub").addButton((b) => b.setButtonText("\u67E5\u770B").onClick(() => new AboutModal(this.plugin).open()));
-  }
-  hide() {
-    document.body.classList.remove("cms-settings-open");
-    super.hide();
-  }
-  /** 设置页里的版本文案；检查更新后只刷新这一行，不重建整页 */
-  versionDescription(run) {
-    const inst = this.plugin.installedVersion();
-    const rem = this.plugin.latestRemote;
-    return (inst !== run ? `\u5DF2\u5B89\u88C5 v${inst}\uFF0C\u91CD\u542F Obsidian \u540E\u751F\u6548\uFF1B` : "") + (rem.version ? isNewerVersion(rem.version, inst) ? `\u53D1\u73B0\u65B0\u7248\u672C v${rem.version}\uFF0C\u53EF\u4EE5\u66F4\u65B0` + (rem.checkedAt ? `\uFF08${new Date(rem.checkedAt).toLocaleTimeString()} \u68C0\u67E5\uFF09` : "") : "\u5DF2\u662F\u6700\u65B0" : "\u8FD8\u6CA1\u68C0\u67E5\u8FC7\u66F4\u65B0");
-  }
-};
-var UpdateReadyModal = class extends import_obsidian.Modal {
-  constructor(plugin, version) {
-    super(plugin.app);
-    this.plugin = plugin;
-    this.version = version;
-  }
-  onOpen() {
-    var _a, _b, _c, _d;
-    (_b = (_a = this.modalEl) == null ? void 0 : _a.addClass) == null ? void 0 : _b.call(_a, "cms-modal");
-    (_d = (_c = this.modalEl) == null ? void 0 : _c.addClass) == null ? void 0 : _d.call(_c, "cms-update");
-    const el = this.contentEl;
-    el.empty();
-    el.createEl("h3", { text: "\u66F4\u65B0\u5DF2\u4E0B\u8F7D" });
-    el.createEl("p", { text: `Cloud Merge Sync ${this.version} \u5DF2\u7ECF\u5199\u597D\u4E86\uFF0C\u91CD\u542F Obsidian \u540E\u751F\u6548\u3002` });
-    el.createEl("p", {
-      cls: "cms-update-hint",
-      text: "\u91CD\u542F\u65B9\u6CD5\uFF1A\u5B8C\u5168\u9000\u51FA Obsidian\uFF08iPad / iPhone \u4ECE\u540E\u53F0\u5212\u6389\uFF09\uFF0C\u518D\u91CD\u65B0\u6253\u5F00\u3002"
-    });
-    const foot = el.createDiv({ cls: "cms-update-foot" });
-    const reload = foot.createEl("button", { text: "\u7ACB\u5373\u91CD\u542F", cls: "mod-cta" });
-    reload.onclick = () => {
-      var _a2, _b2;
-      try {
-        const done = (_b2 = (_a2 = this.app.commands) == null ? void 0 : _a2.executeCommandById) == null ? void 0 : _b2.call(_a2, "app:reload");
-        if (done !== true) throw new Error("reload command unavailable");
-      } catch (e) {
-        new import_obsidian.Notice("\u81EA\u52A8\u91CD\u542F\u4E0D\u53EF\u7528\uFF1A\u8BF7\u5B8C\u5168\u9000\u51FA Obsidian\uFF08iPad/iPhone \u4ECE\u540E\u53F0\u5212\u6389\uFF09\u518D\u91CD\u65B0\u6253\u5F00", 1e4);
-      }
-    };
-    const ok = foot.createEl("button", { text: "\u7A0D\u540E\u518D\u8BF4" });
-    ok.onclick = () => this.close();
-  }
-  onClose() {
-    this.contentEl.empty();
-  }
-};
-var AboutModal = class extends import_obsidian.Modal {
-  constructor(plugin) {
-    super(plugin.app);
-    this.plugin = plugin;
-  }
-  onOpen() {
-    var _a, _b, _c, _d;
-    (_b = (_a = this.modalEl) == null ? void 0 : _a.addClass) == null ? void 0 : _b.call(_a, "cms-modal");
-    (_d = (_c = this.modalEl) == null ? void 0 : _c.addClass) == null ? void 0 : _d.call(_c, "cms-about");
-    const el = this.contentEl;
-    el.empty();
-    el.createEl("h2", { text: "Cloud Merge Sync" });
-    el.createEl("div", { cls: "cms-about-ver", text: `v${this.plugin.runningVersion()}` });
-    el.createEl("p", {
-      text: "\u8FD9\u4E2A\u63D2\u4EF6\u628A\u7B14\u8BB0\u540C\u6B65\u5230\u81EA\u5EFA\u7684 obsync \u670D\u52A1\u7AEF\u3002\u6539\u52A8\u5148\u4E0A\u4F20\uFF0C\u5408\u5E76\u7531\u670D\u52A1\u7AEF\u5B8C\u6210\uFF0C\u51B2\u7A81\u7684\u4E24\u4EFD\u90FD\u4F1A\u7559\u7740\u3002"
-    });
-    const ul = el.createEl("ul", { cls: "cms-about-list" });
-    for (const item of [
-      "Windows / iPad / iPhone \u5171\u7528\u4E00\u5957\u7B14\u8BB0",
-      "\u670D\u52A1\u7AEF\u4E09\u65B9\u5408\u5E76\uFF1A\u4E24\u8FB9\u6539\u4E0D\u540C\u884C\u4F1A\u81EA\u52A8\u5408",
-      "\u51B2\u7A81\u65F6\u4E3B\u6587\u4EF6\u4FDD\u7559\u670D\u52A1\u7AEF\u5E72\u51C0\u7248\uFF0C\u672C\u5730\u6539\u52A8\u7559\u72EC\u7ACB\u526F\u672C",
-      "\u5220\u9664\u4FDD\u62A4\uFF1A\u522B\u5904\u6539\u8FC7\u7684\u6587\u4EF6\u4E0D\u4F1A\u88AB\u8BEF\u5220",
-      "\u7248\u672C\u5386\u53F2\u548C\u6700\u8FD1\u5220\u9664\u53EF\u4EE5\u6062\u590D",
-      "\u5927\u6587\u4EF6\u5206\u5757\u4E0A\u4F20\uFF0C\u65AD\u4E86\u80FD\u7EED\u4F20"
-    ]) {
-      ul.createEl("li", { text: item });
-    }
-    el.createEl("div", { cls: "cms-about-meta", text: "\u4F5C\u8005 Angelaxiaox\u3000MIT License" });
-    const foot = el.createDiv({ cls: "cms-about-foot" });
-    const gh = foot.createEl("button", { text: "GitHub", cls: "mod-cta" });
-    gh.onclick = () => window.open("https://github.com/Angelaxiaox/obsidian-cloud-merge-sync", "_blank");
-  }
-  onClose() {
-    this.contentEl.empty();
-  }
-};
-var ChangelogModal = class extends import_obsidian.Modal {
-  constructor(plugin) {
-    super(plugin.app);
-    this.plugin = plugin;
-  }
-  async onOpen() {
-    var _a, _b, _c, _d;
-    (_b = (_a = this.modalEl) == null ? void 0 : _a.addClass) == null ? void 0 : _b.call(_a, "cms-modal");
-    (_d = (_c = this.modalEl) == null ? void 0 : _c.addClass) == null ? void 0 : _d.call(_c, "cms-modal-log");
-    const el = this.contentEl;
-    el.empty();
-    el.addClass("cms-log");
-    const cur = this.plugin.runningVersion();
-    const rem = this.plugin.latestRemote;
-    const head = el.createDiv({ cls: "cms-log-head" });
-    const headText = head.createDiv({ cls: "cms-log-headtext" });
-    const headRow = headText.createDiv({ cls: "cms-log-headrow" });
-    headRow.createDiv({ cls: "cms-log-title", text: "\u66F4\u65B0\u65E5\u5FD7" });
-    headRow.createDiv({ cls: "cms-log-ver", text: "v" + cur });
-    const meta = headText.createDiv({ cls: "cms-log-meta" });
-    if (rem.version) {
-      const newer = isNewerVersion(rem.version, cur);
-      meta.createSpan({ cls: "cms-log-chip" + (newer ? " is-new" : ""), text: newer ? `\u53EF\u66F4\u65B0\u81F3 v${rem.version}` : "\u5DF2\u662F\u6700\u65B0" });
-      if (rem.checkedAt) meta.createSpan({ cls: "cms-log-hint", text: new Date(rem.checkedAt).toLocaleString() + " \u68C0\u67E5" });
-    } else {
-      meta.createSpan({ cls: "cms-log-chip", text: "\u672A\u68C0\u67E5\u66F4\u65B0" });
-      meta.createSpan({ cls: "cms-log-hint", text: "\u53EF\u5728\u8BBE\u7F6E\u9875\u70B9\u201C\u68C0\u67E5\u66F4\u65B0\u201D" });
-    }
-    const list = el.createDiv({ cls: "cms-log-list" });
-    const draw = (e) => {
-      var _a2;
-      const box = list.createEl("section", { cls: "cms-log-entry" });
-      if (e.version === cur) box.addClass("is-current");
-      const h = box.createDiv({ cls: "cms-log-entry-head" });
-      h.createSpan({ cls: "cms-log-tag", text: "v" + e.version });
-      if (e.date) h.createSpan({ cls: "cms-log-date", text: e.date });
-      if (e.version === cur) h.createSpan({ cls: "cms-log-badge", text: "\u5F53\u524D" });
-      else if (isNewerVersion(e.version, cur)) h.createSpan({ cls: "cms-log-badge is-new", text: "\u65B0\u7248" });
-      const ul = box.createEl("ul", { cls: "cms-log-items" });
-      for (const it of e.items) ul.createEl("li", { text: it });
-      if ((_a2 = e.fixes) == null ? void 0 : _a2.length) {
-        box.createDiv({ cls: "cms-log-sub", text: "\u4FEE\u590D" });
-        const fu = box.createEl("ul", { cls: "cms-log-items is-fix" });
-        for (const it of e.fixes) fu.createEl("li", { text: it });
-      }
-    };
-    const all = this.plugin.changelogEntries();
-    for (const e of all) draw(e);
-    list.scrollTop = 0;
-  }
-  onClose() {
-    this.contentEl.empty();
-  }
-};
+
+// src/main.ts
+var main_default = CloudMergeSync;
