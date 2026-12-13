@@ -86,6 +86,9 @@ BulkDeleteConfirmModal,
 	SyncSettingTab,
 	UpdateReadyModal,
 } from "./ui";
+import * as network from "./plugin/network";
+import * as status from "./plugin/status";
+import * as persist from "./plugin/persist";
 
 export default class CloudMergeSync extends Plugin {
 	settings: SyncSettings = { ...DEFAULTS };
@@ -95,10 +98,10 @@ export default class CloudMergeSync extends Plugin {
 	/** 每次同步自增；老的一轮发现变了就自己退出，避免两轮同时改文件 */
 	runToken = 0;
 	/** 用户点了取消：等旧轮真正退出后再放开 syncing，避免新旧两轮同时写 */
-	private cancelRequested = false;
+	cancelRequested = false;
 	/** 当前轮 / 被取消轮的 token，防止旧轮 finally 误伤新轮 */
-	private currentToken = 0;
-	private cancelToken = 0;
+	currentToken = 0;
+	cancelToken = 0;
 	/** 服务器上的最新版本，设置页和更新日志用 */
 	latestRemote: { version: string; checkedAt: number } = { version: "", checkedAt: 0 };
 	/** 服务器给的新版本说明，用于本地还没有这版时显示改了什么 */
@@ -108,77 +111,77 @@ export default class CloudMergeSync extends Plugin {
 	logs: SyncLogEntry[] = [];
 	folders: Record<string, true> = {};
 	/** 编辑后待推送的路径；增量同步只处理它们 */
-	private dirty = new Set<string>();
-	private dirtyDeleted = new Set<string>();
+	dirty = new Set<string>();
+	dirtyDeleted = new Set<string>();
 	/** 新建的空目录待服务端确认；增量轮逐个创建，不做全树扫描 */
-	private folderDirty = new Set<string>();
+	folderDirty = new Set<string>();
 	/** 启动/resume 对账发现的本地缺失路径：不直接删，交给删除核对与闸门（A3） */
-	private pendingInferredDeletes = new Set<string>();
+	pendingInferredDeletes = new Set<string>();
 	/** D3：留本地、不上传；用户再编辑则从集合拿掉并按普通 dirty 推 */
-	private heldLocal = new Set<string>();
+	heldLocal = new Set<string>();
 	/** D3：确认重建基线后，首轮（及中断后的续跑）要把本地独有文件交给用户决策 */
-	private baselineOrphansPending = false;
+	baselineOrphansPending = false;
 	/** 最近一次 since=0/forceFull 清单里的 live 文件路径，供 D3 决策用 */
-	private lastFullManifestLive = new Set<string>();
+	lastFullManifestLive = new Set<string>();
 	/** 需要一次全量对账；持久化，成功才清（I5） */
-	private pendingFullReconcile = false;
-	private lastFullReconcile = 0;
-	private lastFullAttempt = 0;
+	pendingFullReconcile = false;
+	lastFullReconcile = 0;
+	lastFullAttempt = 0;
 	/** 全量失败退避：避免 iOS 被 watch 立刻再打 since=0 */
-	private lastFullFailAt = 0;
-	private fullFailStreak = 0;
-	private fullBackoffMs = 0;
+	lastFullFailAt = 0;
+	fullFailStreak = 0;
+	fullBackoffMs = 0;
 	/** watch/清单见到的服务端 rev，用来判断「只落后一小段，先增量」 */
-	private lastKnownServerRev = 0;
-	private schedulerVersion = 0;
+	lastKnownServerRev = 0;
+	schedulerVersion = 0;
 	/** 只读闸门：rollback/epoch/tombstone-gap；用户确认前不推送不删除（D2） */
-	private readOnlyGate = "";
-	private vaultEpoch = "";
-	private pendingEpoch = "";
-	private queuePersistTimer: number | null = null;
-	private queueChain: Promise<void> = Promise.resolve();
+	readOnlyGate = "";
+	vaultEpoch = "";
+	pendingEpoch = "";
+	queuePersistTimer: number | null = null;
+	queueChain: Promise<void> = Promise.resolve();
 	/** 显式删除 >100 条的会话级确认：确认后带确认头续删，不重复弹窗（D6） */
-	private bulkDeleteConfirmed = false;
-	private lastLocalScanAt = 0;
-	private renames: { from: string; to: string }[] = [];
-	private editTimer: number | null = null;
+	bulkDeleteConfirmed = false;
+	lastLocalScanAt = 0;
+	renames: { from: string; to: string }[] = [];
+	editTimer: number | null = null;
 	/** 同步中又被要求同步一次：结束后自动再跑一轮 */
-	private pendingSync = false;
+	pendingSync = false;
 	/** 排队的那一轮是否是手动同步；手动排队要跑全量，不能降级成增量 */
-	private pendingManual = false;
+	pendingManual = false;
 	/** 补跑是否沿用 quiet（D9：watch 排队不得变成弹窗） */
-	private pendingQuiet = true;
+	pendingQuiet = true;
 	/** 补跑沿用原来的 trigger，避免 watch 被改成 edit 后误升级/弹窗 */
-	private pendingTrigger = "";
+	pendingTrigger = "";
 	/** 本轮拉取里因本地脏/读不到而跳过的文件数；有跳过就不前移 lastRev */
-	private pullSkipped = 0;
+	pullSkipped = 0;
 	/** 本轮拉取失败（非致命）的路径：这些路径先不要上传，避免拿旧 base 盲目合并 */
-	private pullFailed = new Set<string>();
+	pullFailed = new Set<string>();
 	/** 补跑那一轮的 600ms 定时器，卸载时要能清掉 */
-	private pendingSyncTimer: number | null = null;
+	pendingSyncTimer: number | null = null;
 	/** 排除项改了要重扫一遍：pull since=0 + 全量 push；不碰 lastRev，避免误走“首次同步”把本地删掉的文件拉回来。持久化，杀进程不丢。 */
-	private fullRescan = false;
+	fullRescan = false;
 	/** 本会话里反复失败的文件；换服务器/令牌后清空，别一直躲着它们 */
 	failedPaths = new Set<string>();
 	/** 收到 409 need-children 的目录：同一轮只提示一次，避免刷屏 */
-	private folderNeedChildrenNotified = new Set<string>();
+	folderNeedChildrenNotified = new Set<string>();
 	/** 正在把远端内容写回本地时，忽略自己触发的事件 */
-	private suppressEventsUntil = 0;
+	suppressEventsUntil = 0;
 	/** 按路径的写盘抑制：大文件写盘可能超过全局窗口，不能让它变成“用户编辑” */
-	private remoteWriteUntil = new Map<string, number>();
+	remoteWriteUntil = new Map<string, number>();
 	/** 插件主动 trash/rmdir 的路径：只抑制这些删除事件，不能吞掉 5 秒内用户对同一路径的真删除 */
-	private remoteDeleteUntil = new Map<string, number>();
+	remoteDeleteUntil = new Map<string, number>();
 	/** 本轮因本地脏/读不到而跳过的 manifest 项；下一轮只重放这些，不再重放整段 */
-	private deferred = new Map<string, any>();
-	private skippedEntries: any[] = [];
+	deferred = new Map<string, any>();
+	skippedEntries: any[] = [];
 	/** 本轮问题计数：冲突/备份/拒绝删除/超限，结束时合并成一条提示 */
-	private runIssues = { conflict: 0, backup: 0, deleteRefused: 0, oversize: 0, sample: [] as string[] };
-	private persistTimer: number | null = null;
-	private conflictNoticeAt: Record<string, number> = {};
-	private conflictNoticeCount = 0;
-	private watchStopped = true;
-	private watchGen = 0;
-	private watchTimer: number | null = null;
+	runIssues = { conflict: 0, backup: 0, deleteRefused: 0, oversize: 0, sample: [] as string[] };
+	persistTimer: number | null = null;
+	conflictNoticeAt: Record<string, number> = {};
+	conflictNoticeCount = 0;
+	watchStopped = true;
+	watchGen = 0;
+	watchTimer: number | null = null;
 
 	async onload() {
 		let data: Partial<Persisted> = (await this.loadData()) ?? {};
@@ -432,7 +435,7 @@ export default class CloudMergeSync extends Plugin {
 	}
 
 	/** 给每个笔记视图的操作栏挂一个放大镜；编辑页和阅读页都有 */
-	private attachSearchAction(): void {
+	attachSearchAction(): void {
 		const workspace: any = this.app.workspace;
 		const leaves: any[] = workspace?.getLeavesOfType?.("markdown") ?? [];
 		for (const leaf of leaves) {
@@ -502,7 +505,7 @@ export default class CloudMergeSync extends Plugin {
 	}
 
 	/** 监听仓库改动：停笔 4 秒后只把改动过的文件推上去 */
-	private registerVaultEvents(): void {
+	registerVaultEvents(): void {
 		const vault: any = this.app.vault;
 		const watch = (evt: string, fn: (...args: any[]) => void) => {
 			try {
@@ -529,7 +532,7 @@ export default class CloudMergeSync extends Plugin {
 		});
 	}
 
-	private isSelfEvent(path?: string): boolean {
+	isSelfEvent(path?: string): boolean {
 		// 没有路径的事件（极少）才用全局窗口兜底；有路径时必须按路径判断，
 		// 否则同步大文件期间用户改别的笔记，modify 事件会被一起吞掉。
 		if (!path) return Date.now() < this.suppressEventsUntil;
@@ -541,7 +544,7 @@ export default class CloudMergeSync extends Plugin {
 	}
 
 	/** 远端写盘会触发 modify/create，别把它当成用户编辑；path 精确到文件，避免大文件写盘超时后自激 */
-	private beginRemoteWrite(path?: string): void {
+	beginRemoteWrite(path?: string): void {
 		this.suppressEventsUntil = Date.now() + 1500;
 		if (path) {
 			const until = Date.now() + 5000;
@@ -563,7 +566,7 @@ export default class CloudMergeSync extends Plugin {
 	}
 
 	/** 只判断这次删除是不是插件自己 trash/rmdir 触发的；不能用写盘抑制窗口代替 */
-	private isSelfDelete(path?: string): boolean {
+	isSelfDelete(path?: string): boolean {
 		if (!path) return false;
 		const now = Date.now();
 		let p = path;
@@ -581,7 +584,7 @@ export default class CloudMergeSync extends Plugin {
 	}
 
 	/** 插件主动 trash/rmdir 前调用：只抑制这条路径（及其子项）的 delete 事件 */
-	private beginRemoteDelete(path?: string): void {
+	beginRemoteDelete(path?: string): void {
 		if (!path) return;
 		const until = Date.now() + 5000;
 		this.remoteDeleteUntil.set(path, until);
@@ -598,7 +601,7 @@ export default class CloudMergeSync extends Plugin {
 		}
 	}
 
-	private noteChange(path: string): void {
+	noteChange(path: string): void {
 		if (
 			shouldIgnoreNoteEvent({
 				selfEvent: this.isSelfEvent(path),
@@ -632,7 +635,7 @@ export default class CloudMergeSync extends Plugin {
 		if (restoredDir) this.scheduleQueuePersist();
 	}
 
-	private noteDeleted(path: string): void {
+	noteDeleted(path: string): void {
 		if (
 			shouldIgnoreNoteEvent({
 				selfEvent: this.isSelfDelete(path),
@@ -652,7 +655,7 @@ export default class CloudMergeSync extends Plugin {
 		this.scheduleQueuePersist();
 	}
 
-	private noteRename(to: string, from: string): void {
+	noteRename(to: string, from: string): void {
 		if (this.isSelfEvent(to) || this.isSelfEvent(from) || !to || !from) return;
 		if (this.isExcluded(to) || this.isExcluded(from)) return;
 		this.remoteDeletedDirs.delete(to);
@@ -666,7 +669,7 @@ export default class CloudMergeSync extends Plugin {
 	}
 
 	/** 目录改名：复用 /v1/rename，服务端会递归迁移子路径和历史；文件/目录前缀的记录由 pushRenames 搬 */
-	private noteFolderRename(to: string, from: string): void {
+	noteFolderRename(to: string, from: string): void {
 		if (this.isSelfEvent(to) || this.isSelfEvent(from) || !to || !from) return;
 		if (this.isExcluded(to) || this.isExcluded(from)) return;
 		this.remoteDeletedDirs.delete(to);
@@ -678,7 +681,7 @@ export default class CloudMergeSync extends Plugin {
 		this.schedulePersist();
 	}
 
-	private scheduleEditSync(): void {
+	scheduleEditSync(): void {
 		if (!this.settings.syncOnEdit || !this.settings.serverUrl) return;
 		if (this.editTimer !== null) globalThis.clearTimeout(this.editTimer);
 		this.editTimer = globalThis.setTimeout(() => {
@@ -689,7 +692,7 @@ export default class CloudMergeSync extends Plugin {
 	}
 
 	/** 新建空目录：入队等增量轮创建，不再依赖 localFolders() 全树扫描（A5） */
-	private noteFolderCreate(path: string): void {
+	noteFolderCreate(path: string): void {
 		if (!path || this.isSelfEvent(path) || this.isExcluded(path)) return;
 		const restored = this.remoteDeletedDirs.delete(path);
 		if (restored) this.scheduleQueuePersist();
@@ -700,7 +703,7 @@ export default class CloudMergeSync extends Plugin {
 	}
 
 	/** 永不参与上传的路径：排除项/冲突副本/本地备份/D3 留本地 */
-	private isUnpushablePath(p: string): boolean {
+	isUnpushablePath(p: string): boolean {
 		return (
 			this.isExcluded(p) ||
 			this.isConflictCopyPath(p) ||
@@ -710,7 +713,7 @@ export default class CloudMergeSync extends Plugin {
 	}
 
 	/** 哈希确认的观测口径：hash_calls / hashed_bytes（B4 验收用） */
-	private async hashOf(buf: ArrayBuffer, path: string): Promise<string> {
+	async hashOf(buf: ArrayBuffer, path: string): Promise<string> {
 		this.stats.hashCalls++;
 		this.stats.hashedBytes += buf.byteLength;
 		return hashForCompare(path, buf);
@@ -720,7 +723,7 @@ export default class CloudMergeSync extends Plugin {
 	 * 元数据 sweep：纯内存 mtime+size 比对，不读文件内容、不做目录树 IO（A11）。
 	 * 命中差异才进 dirty，哈希确认留到上传前。外部工具改盘会更新 Obsidian 索引，因此能被捕获。
 	 */
-	private statSweep(): number {
+	statSweep(): number {
 		const t0 = Date.now();
 		let added = 0;
 		for (const f of this.app.vault.getFiles()) {
@@ -751,7 +754,7 @@ export default class CloudMergeSync extends Plugin {
 	 * 启动/resume 本地对账（A3/A12）：补回关闭期间的外部改动、校验队列。
 	 * 只补记 dirty，不做删除推断；离线可执行；哈希确认带 3 秒/200 文件预算（C5）。
 	 */
-	private async localReconcile(mode: "startup" | "resume"): Promise<void> {
+	async localReconcile(mode: "startup" | "resume"): Promise<void> {
 		if (this.settings.schedulerMode === "legacy") return;
 		// 1 分钟内刚扫过：只做元数据 sweep 的快速返回，不是正确性依赖
 		if (mode === "resume" && Date.now() - this.lastLocalScanAt < 60_000) {
@@ -867,7 +870,7 @@ export default class CloudMergeSync extends Plugin {
 	}
 
 	/** 启动对账第 3 步：处理一条待删意图。文件夹和文件分开，避免把空壳当成用户重建。 */
-	private async settleDeleteIntent(p: string): Promise<void> {
+	async settleDeleteIntent(p: string): Promise<void> {
 		const af: any = this.app.vault.getAbstractFileByPath(p);
 		if (!af) return;
 		const isFolder =
@@ -914,13 +917,13 @@ export default class CloudMergeSync extends Plugin {
 
 	/* -------------------------- 定时器 -------------------------- */
 
-	private timer: number | null = null;
+	timer: number | null = null;
 
 	/** watch 连续失败 ≥3 次降级为 5 分钟轮询；成功一轮后自动恢复实时（Phase 2） */
-	private watchFailures = 0;
-	private watchDegraded = false;
+	watchFailures = 0;
+	watchDegraded = false;
 	/** 本会话确认服务端没有 /v1/path-status（404 后不再打，直接 since=0） */
-	private pathStatusMissing = false;
+	pathStatusMissing = false;
 
 	restartTimer() {
 		this.stopTimer();
@@ -966,7 +969,7 @@ export default class CloudMergeSync extends Plugin {
 	}
 
 	/** watch 失败计数；连续 3 次失败降级为 5 分钟轮询，返回 false 表示应退出循环 */
-	private watchBackoff(): boolean {
+	watchBackoff(): boolean {
 		this.watchFailures++;
 		if (this.watchFailures >= 3) {
 			this.watchDegraded = true;
@@ -979,7 +982,7 @@ export default class CloudMergeSync extends Plugin {
 		return true;
 	}
 
-	private async watchLoop(gen: number): Promise<void> {
+	async watchLoop(gen: number): Promise<void> {
 		const alive = () => !this.watchStopped && gen === this.watchGen;
 		while (alive()) {
 			let changed = false;
@@ -1041,38 +1044,22 @@ export default class CloudMergeSync extends Plugin {
 
 	/* --------------------------- 请求 --------------------------- */
 
-	private url(p: string): string {
-		// 更新包可能来自 GitHub 的绝对地址
-		if (/^https?:\/\//i.test(p)) return p;
-		return this.settings.serverUrl.replace(/\/+$/, "") + p;
+	url(p: string) : string {
+		return network.url(this, p);
 	}
 
-	private headers(): Record<string, string> {
-		const h: Record<string, string> = {};
-		if (this.settings.token) h["X-Sync-Token"] = this.settings.token;
-		if (this.settings.deviceId) h["X-Device-Id"] = this.settings.deviceId;
-		if (this.settings.deviceName) h["X-Device-Name"] = this.settings.deviceName;
-		const platform = this.platformName();
-		if (platform) h["X-Device-Platform"] = platform;
-		return h;
+	headers() : Record<string, string> {
+		return network.headers(this);
 	}
 
 	/** 服务器用来显示“什么设备”，不追求精确 */
-	private platformName(): string {
-		const ua = String((globalThis as any).navigator?.userAgent ?? "");
-		if (/iPad/i.test(ua)) return "iPadOS";
-		if (/iPhone|iPod/i.test(ua)) return "iOS";
-		if (/Android/i.test(ua)) return "Android";
-		if (/Macintosh|Mac OS X/i.test(ua)) return "macOS";
-		if (/Windows/i.test(ua)) return "Windows";
-		if (/Linux/i.test(ua)) return "Linux";
-		return "";
+	platformName() : string {
+		return network.platformName(this);
 	}
 
 	/** 绝对地址（GitHub）不带同步令牌，避免把令牌发给第三方 */
-	private headersFor(p: string): Record<string, string> {
-		if (/^https?:\/\//i.test(p)) return {};
-		return this.headers();
+	headersFor(p: string) : Record<string, string> {
+		return network.headersFor(this, p);
 	}
 
 	/** 最近一次有网络活动的时刻：判活用，iOS 挂起后靠它识别“假死” */
@@ -1082,21 +1069,12 @@ export default class CloudMergeSync extends Plugin {
 	 * 带超时的请求。iOS 切后台会把 JS 冻住，请求既不返回也不报错，
 	 * 没有超时的话 syncing 会永远卡在 true，回前台就再也不同步了。
 	 */
-	private async req(opt: any, timeoutMs: number): Promise<any> {
-		let timer: any = null;
-		const timeout = new Promise<never>((_, reject) => {
-			timer = globalThis.setTimeout(() => reject(new Error("网络超时（连接被挂起）")), timeoutMs);
-		});
-		try {
-			return await Promise.race([requestUrl(opt), timeout]);
-		} finally {
-			globalThis.clearTimeout(timer);
-			this.lastTick = Date.now();
-		}
+	async req(opt: any, timeoutMs: number) : Promise<any> {
+		return network.req(this, opt, timeoutMs);
 	}
 
 	/** 网络抖动重试 3 次；4xx 是逻辑错误，重试没意义，直接抛。429 例外：它是限流，等一会儿再来。 */
-	private async withRetry<T>(fn: () => Promise<T>): Promise<T> {
+	async withRetry<T>(fn: () => Promise<T>): Promise<T> {
 		let last: any = null;
 		for (let i = 0; i < 3; i++) {
 			try {
@@ -1121,7 +1099,7 @@ export default class CloudMergeSync extends Plugin {
 		throw last;
 	}
 
-	private async post(
+	async post(
 		p: string,
 		payload: any,
 		timeoutMs = 120000,
@@ -1153,7 +1131,7 @@ export default class CloudMergeSync extends Plugin {
 	}
 
 	/** 不重试的一次性 GET；更新检查用，失败就失败，不能拖住一轮 */
-	private async getJsonOnce(p: string, timeoutMs: number): Promise<any | null> {
+	async getJsonOnce(p: string, timeoutMs: number): Promise<any | null> {
 		try {
 			const res = await this.req(
 				{ url: this.url(p), method: "GET", headers: this.headersFor(p), throw: false },
@@ -1166,28 +1144,16 @@ export default class CloudMergeSync extends Plugin {
 		}
 	}
 
-	private async getJson(p: string, timeoutMs = 30000): Promise<any> {
-		return this.withRetry(async () => {
-			const res = await this.req({ url: this.url(p), method: "GET", headers: this.headersFor(p), throw: false }, timeoutMs);
-			if (res.status >= 400) throw new Error(`${p} -> HTTP ${res.status}`);
-			return res.json;
-		});
+	async getJson(p: string, timeoutMs = 30000) : Promise<any> {
+		return network.getJson(this, p, timeoutMs);
 	}
 
-	private async getBin(p: string, timeoutMs = 120000): Promise<ArrayBuffer> {
-		return this.withRetry(async () => {
-			const res = await this.req({ url: this.url(p), method: "GET", headers: this.headersFor(p), throw: false }, timeoutMs);
-			if (res.status >= 400) throw new Error(`${p} -> HTTP ${res.status}`);
-			return res.arrayBuffer;
-		});
+	async getBin(p: string, timeoutMs = 120000) : Promise<ArrayBuffer> {
+		return network.getBin(this, p, timeoutMs);
 	}
 
-	private async getText(p: string, timeoutMs = 60000): Promise<string> {
-		return this.withRetry(async () => {
-			const res = await this.req({ url: this.url(p), method: "GET", headers: this.headersFor(p), throw: false }, timeoutMs);
-			if (res.status >= 400) throw new Error(`${p} -> HTTP ${res.status}`);
-			return String(res.text ?? "");
-		});
+	async getText(p: string, timeoutMs = 60000) : Promise<string> {
+		return network.getText(this, p, timeoutMs);
 	}
 
 	/* --------------------------- 同步 --------------------------- */
@@ -1196,224 +1162,95 @@ export default class CloudMergeSync extends Plugin {
 
 	/** 当前同步进度：阶段、已完成/总数、已完成字节/总字节 */
 	progress = { phase: "" as "" | "scan" | "push" | "pull", done: 0, total: 0, bytesDone: 0, bytesTotal: 0 };
-	private lastPaint = 0;
-	private progressNotice: any = null;
-	private progressTextEl: HTMLElement | null = null;
+	lastPaint = 0;
+	progressNotice: any = null;
+	progressTextEl: HTMLElement | null = null;
 	/** 手机抽屉文件数旁的同步状态节点 */
-	private explorerStatusEl: HTMLElement | null = null;
-	private explorerStatusObserver: MutationObserver | null = null;
-	private speedSamples: SpeedSample[] = [];
+	explorerStatusEl: HTMLElement | null = null;
+	explorerStatusObserver: MutationObserver | null = null;
+	speedSamples: SpeedSample[] = [];
 	/** 0.11.7：上一次算出的有效网速；这一刻算不出新速度时继续显示它，避免底栏网速时有时无 */
-	private lastSpeedBps: number | null = null;
-	private lastStatusText = "";
+	lastSpeedBps: number | null = null;
+	lastStatusText = "";
 	/** 手机底栏的紧凑进度分段（只在进度刷新时有值）；其他状态为 null，底栏照旧显示纯文本 */
-	private explorerProgressParts: CompactProgressPart[] | null = null;
-	private backgroundPaused = false;
+	explorerProgressParts: CompactProgressPart[] | null = null;
+	backgroundPaused = false;
 
 	/**
 	 * 0.11.7：分块上传的「文件名 百分比」只写桌面状态栏。
 	 * 手机底栏若正在显示紧凑进度（↓/↑ ✓ ○ 网速），保留紧凑进度，不让它被文件名百分比整行替换。
 	 */
-	private showChunkStatus(text: string): void {
-		if (this.progress.phase && this.progress.phase !== "scan") {
-			// 先按当前传输字节重算紧凑进度（含网速），再把桌面状态栏换成文件名百分比
-			this.paint(true);
-			this.statusEl?.setText?.(text);
-			return;
-		}
-		this.setStatus(text);
+	showChunkStatus(text: string) : void {
+		return status.showChunkStatus(this, text);
 	}
 
 	/** 新速度算得出就更新并返回；算不出（窗口内没有新字节）就返回上一次的速度 */
-	private displaySpeedBps(): number | null {
-		const sp = computeSpeedBps(this.speedSamples);
-		if (sp != null && Number.isFinite(sp) && sp > 0) this.lastSpeedBps = sp;
-		return this.lastSpeedBps;
+	displaySpeedBps() : number | null {
+		return status.displaySpeedBps(this);
 	}
 
-	private fmtBytes(n: number): string {
-		if (n >= 1048576) return (n / 1048576).toFixed(1) + "MB";
-		if (n >= 1024) return Math.round(n / 1024) + "KB";
-		return Math.max(0, Math.round(n)) + "B";
+	fmtBytes(n: number) : string {
+		return status.fmtBytes(this, n);
 	}
 
 	/** 「同步中 · 下载 已同步 1234 / 待同步 614 · 120KB/s」 */
-	progressText(): string {
-		const p = this.progress;
-		if (!p.phase) return "";
-		const speedBps = p.phase === "scan" ? null : this.displaySpeedBps();
-		return formatProgressStatus({
-			phase: p.phase,
-			done: p.done,
-			total: p.total,
-			speedBps,
-		});
+	progressText() : string {
+		return status.progressText(this);
 	}
 
 	/** 本轮同步真正经网络传输的字节（下载 blob、上传成功的内容），只用来算速度 */
-	private transferBytes = 0;
+	transferBytes = 0;
 
-	private noteTransferBytes(n: number): void {
-		if (!this.syncing) return;
-		if (!Number.isFinite(n) || n <= 0) return;
-		this.transferBytes += n;
+	noteTransferBytes(n: number) : void {
+		return status.noteTransferBytes(this, n);
 	}
 
 	/** 同步结束后的底栏短句：「已同步 10:52 · 上传 2 / 下载 5」；有失败则「部分完成，N 个失败」 */
-	syncResultStatus(s: { push: number; pull: number; del: number; conflict: number; failed: number }, issues = ""): string {
-		const time = new Date(this.settings.lastSync || Date.now()).toLocaleTimeString().slice(0, 5);
-		const parts: string[] = [];
-		if (s.push) parts.push(`上传 ${s.push}`);
-		if (s.pull) parts.push(`下载 ${s.pull}`);
-		if (s.del) parts.push(`删除 ${s.del}`);
-		if (s.conflict) parts.push(`冲突 ${s.conflict}`);
-		const tail = parts.length ? " · " + parts.join(" / ") : "";
-		if (s.failed) return `云同步 · 部分完成，${s.failed} 个失败${tail}`;
-		if (issues) return `云同步 · 已同步 ${time}${tail} · ${issues}`;
-		return `云同步 · 已同步 ${time}${tail}`;
+	syncResultStatus(s: { push: number; pull: number; del: number; conflict: number; failed: number }, issues = "") : string {
+		return status.syncResultStatus(this, s, issues);
 	}
 
 	/** 状态栏 + 手机文件数底栏一起刷新，200ms 节流 */
-	private paint(force = false): void {
-		if (!this.progress.phase) return;
-		const now = Date.now();
-		if (!force && now - this.lastPaint < 200) return;
-		this.lastPaint = now;
-		if (this.progress.phase !== "scan") {
-			this.speedSamples = pushSpeedSample(this.speedSamples, this.transferBytes, now);
-		}
-		const text = this.progressText();
-		const p = this.progress;
-		const parts = compactProgressParts({
-			phase: p.phase,
-			done: p.done,
-			total: p.total,
-			speedBps: p.phase === "scan" ? null : this.displaySpeedBps(),
-		});
-		this.setStatus("云同步 · " + text, { explorerParts: parts.length ? parts : null });
+	paint(force = false) : void {
+		return status.paint(this, force);
 	}
 
-	private setStatus(text: string, opts?: { explorerParts?: CompactProgressPart[] | null }): void {
-		this.lastStatusText = text;
-		this.explorerProgressParts = opts?.explorerParts ?? null;
-		try {
-			this.statusEl?.setText(text);
-		} catch {
-			/* 状态栏不可用就算了 */
-		}
-		this.paintExplorerStatus(text);
-		// 手机端没有状态栏，丝带图标的提示和呼吸灯就是桌面外的进度信号
-		try {
-			this.ribbonEl?.setAttribute?.("aria-label", text);
-			this.ribbonEl?.setAttribute?.("title", text);
-			if (text.includes("同步中") || text.includes("后台已暂停")) this.ribbonEl?.addClass?.("cms-ribbon-busy");
-			else this.ribbonEl?.removeClass?.("cms-ribbon-busy");
-		} catch {
-			/* 忽略 */
-		}
+	setStatus(text: string, opts?: { explorerParts?: CompactProgressPart[] | null }) : void {
+		return status.setStatus(this, text, opts);
 	}
 
 	/** 把状态写到手机抽屉「N 个文件，M 个文件夹」旁；找不到底栏不报错 */
-	private paintExplorerStatus(text: string): void {
-		try {
-			this.attachExplorerStatus();
-			const el: any = this.explorerStatusEl;
-			if (!el) return;
-			// 底栏只显示「云同步 ·」后面的短句，更省地方
-			const short = text.replace(/^云同步 · /, "");
-			this.writeExplorerStatus(el, short);
-			this.applyExplorerStatusClasses(el, short);
-		} catch {
-			/* 抽屉未打开或 DOM 不可用 */
-		}
+	paintExplorerStatus(text: string) : void {
+		return status.paintExplorerStatus(this, text);
 	}
 
 	/** 底栏颜色状态（按原来的长句判断）：失败红、进行中紫、完成灰 */
-	private applyExplorerStatusClasses(el: any, short: string): void {
-		el.classList?.remove?.("is-busy", "is-error", "is-ok");
-		if (short.includes("失败") || short.includes("中断") || short.includes("令牌")) {
-			el.classList?.add?.("is-error");
-		} else if (short.includes("同步中") || short.includes("后台已暂停") || short.includes("重试") || short.includes("取消")) {
-			el.classList?.add?.("is-busy");
-		} else if (short.includes("已同步") || short.includes("待命") || /\d{1,2}:\d{2}/.test(short)) {
-			el.classList?.add?.("is-ok");
-		}
+	applyExplorerStatusClasses(el: any, short: string) : void {
+		return status.applyExplorerStatusClasses(this, el, short);
 	}
 
 	/**
 	 * 写底栏内容：进度中用紧凑分段（↓ ✓35 ○76 120KB/s，分段上色），其他状态仍是纯文本。
 	 * 颜色状态类仍按原来的长句判断，所以「同步中」去掉后进度照样是紫色。
 	 */
-	private writeExplorerStatus(el: any, short: string): void {
-		renderExplorerStatusContent(el, {
-			text: short,
-			parts: this.explorerProgressParts,
-			ariaLabel: short,
-		});
+	writeExplorerStatus(el: any, short: string) : void {
+		return status.writeExplorerStatus(this, el, short);
 	}
 
 	/**
 	 * 挂到 .workspace-drawer-header-info（手机左侧抽屉文件数那一行）。
 	 * 桌面没有这个节点时静默跳过；抽屉重建后靠 MutationObserver / layout-change 补回。
 	 */
-	private attachExplorerStatus(): void {
-		if (typeof document === "undefined") return;
-		try {
-			const host = findExplorerCountHost(document);
-			if (!host) {
-				this.explorerStatusEl = null;
-				return;
-			}
-			const el = ensureExplorerSyncStatusEl(host);
-			this.explorerStatusEl = el;
-			if (el && this.lastStatusText) {
-				const short = this.lastStatusText.replace(/^云同步 · /, "");
-				this.writeExplorerStatus(el, short);
-				this.applyExplorerStatusClasses(el, short);
-			}
-			this.ensureExplorerStatusObserver();
-		} catch {
-			this.explorerStatusEl = null;
-		}
+	attachExplorerStatus() : void {
+		return status.attachExplorerStatus(this);
 	}
 
-	private ensureExplorerStatusObserver(): void {
-		if (typeof MutationObserver === "undefined" || typeof document === "undefined") return;
-		if (this.explorerStatusObserver) return;
-		try {
-			const obs = new MutationObserver(() => {
-				// 抽屉重绘会丢掉我们的节点；下一帧补回，避免在 observer 回调里同步改 DOM 死循环
-				const host = findExplorerCountHost(document);
-				const missing =
-					!host ||
-					!this.explorerStatusEl ||
-					!(host as any).contains?.(this.explorerStatusEl);
-				if (!missing) return;
-				globalThis.setTimeout(() => {
-					this.attachExplorerStatus();
-					if (this.lastStatusText) this.paintExplorerStatus(this.lastStatusText);
-				}, 0);
-			});
-			obs.observe(document.body, { childList: true, subtree: true });
-			this.explorerStatusObserver = obs;
-		} catch {
-			this.explorerStatusObserver = null;
-		}
+	ensureExplorerStatusObserver() : void {
+		return status.ensureExplorerStatusObserver(this);
 	}
 
-	private detachExplorerStatus(): void {
-		try {
-			this.explorerStatusObserver?.disconnect?.();
-		} catch {
-			/* ignore */
-		}
-		this.explorerStatusObserver = null;
-		try {
-			this.explorerStatusEl?.remove?.();
-		} catch {
-			/* ignore */
-		}
-		this.explorerStatusEl = null;
+	detachExplorerStatus() : void {
+		return status.detachExplorerStatus(this);
 	}
 
 	/** 取消当前轮：推进 runToken，让所有循环在下一个检查点退出 */
@@ -1428,7 +1265,7 @@ export default class CloudMergeSync extends Plugin {
 		this.setStatus("云同步 · 正在取消…");
 	}
 
-	private refreshConflictBadge(): void {
+	refreshConflictBadge(): void {
 		try {
 			const n = this.conflicts.length;
 			if (n > 0) {
@@ -1443,7 +1280,7 @@ export default class CloudMergeSync extends Plugin {
 		}
 	}
 
-	private connectionKey(): string {
+	connectionKey(): string {
 		return `${String(this.settings.serverUrl || "").replace(/\/+$/, "")}\n${this.settings.vaultId}`;
 	}
 
@@ -1452,7 +1289,7 @@ export default class CloudMergeSync extends Plugin {
 	 * 旧 lastRev 拉到新库会跳过全部历史，旧 files 索引还会把新库文件误判成删除。
 	 * 只在 sync 开头做一次，避免设置页每敲一个字符就清一次索引。
 	 */
-	private async ensureConnectionState(): Promise<void> {
+	async ensureConnectionState(): Promise<void> {
 		const key = this.connectionKey();
 		if (!this.settings.connKey) {
 			this.settings.connKey = key;
@@ -1500,7 +1337,7 @@ export default class CloudMergeSync extends Plugin {
 	}
 
 	/** 只读闸门（D2）：回滚/换库/墓碑过期时停同步，等用户确认；状态持久化，重启不丢 */
-	private async setReadOnlyGate(reason: string, serverEpoch = ""): Promise<void> {
+	async setReadOnlyGate(reason: string, serverEpoch = ""): Promise<void> {
 		if (this.readOnlyGate === reason) return;
 		this.readOnlyGate = reason;
 		this.pendingEpoch = serverEpoch;
@@ -1543,7 +1380,7 @@ export default class CloudMergeSync extends Plugin {
 	}
 
 	/** 同步中再来一轮：记下 quiet/trigger，补跑时沿用（D9） */
-	private enqueueSync(manual: boolean, quiet: boolean, trigger: string): void {
+	enqueueSync(manual: boolean, quiet: boolean, trigger: string): void {
 		const next = queueSyncRequest(this.queuedSyncSnapshot(), { manual, quiet, trigger });
 		this.pendingSync = next.pending;
 		this.pendingManual = next.manual;
@@ -1551,7 +1388,7 @@ export default class CloudMergeSync extends Plugin {
 		this.pendingTrigger = next.trigger;
 	}
 
-	private queuedSyncSnapshot(): QueuedSync {
+	queuedSyncSnapshot(): QueuedSync {
 		return {
 			pending: this.pendingSync,
 			manual: this.pendingManual,
@@ -1560,14 +1397,14 @@ export default class CloudMergeSync extends Plugin {
 		};
 	}
 
-	private resetQueuedSync(): void {
+	resetQueuedSync(): void {
 		this.pendingSync = EMPTY_QUEUED_SYNC.pending;
 		this.pendingManual = EMPTY_QUEUED_SYNC.manual;
 		this.pendingQuiet = EMPTY_QUEUED_SYNC.quiet;
 		this.pendingTrigger = EMPTY_QUEUED_SYNC.trigger;
 	}
 
-	private scheduleQueuedRerun(): void {
+	scheduleQueuedRerun(): void {
 		const args = queuedRerunArgs(this.queuedSyncSnapshot());
 		this.resetQueuedSync();
 		if (this.pendingSyncTimer !== null) globalThis.clearTimeout(this.pendingSyncTimer);
@@ -1842,8 +1679,8 @@ export default class CloudMergeSync extends Plugin {
 
 	/* ---------------------- 断线自动续传 ---------------------- */
 
-	private retryTimer: number | null = null;
-	private failCount = 0;
+	retryTimer: number | null = null;
+	failCount = 0;
 
 	clearRetry(): void {
 		if (this.retryTimer !== null) {
@@ -1853,7 +1690,7 @@ export default class CloudMergeSync extends Plugin {
 	}
 
 	/** 返回重试等待毫秒数；0 表示不重试（配置错或已放弃）。D8：1s/2s/5s/10s/30s＋抖动 */
-	private nextRetryDelay(msg: string): number {
+	nextRetryDelay(msg: string): number {
 		if (!this.settings.autoRetry) return 0;
 		// 批量删除保护是“等用户确认”的终止态，自动重试只会反复弹窗。
 		if (msg.includes("安全检查：")) return 0;
@@ -1885,7 +1722,7 @@ export default class CloudMergeSync extends Plugin {
 	}
 
 	/** 全量失败退避：同一轮 SUPERSEDE/finally 可能各走一次，2 秒内只记一回 */
-	private noteFullFailure(): void {
+	noteFullFailure(): void {
 		const now = Date.now();
 		if (this.lastFullFailAt && now - this.lastFullFailAt < 2000) return;
 		this.fullFailStreak++;
@@ -1924,11 +1761,11 @@ export default class CloudMergeSync extends Plugin {
 
 	/* ------------------------ 自动热更新 ------------------------ */
 
-	private updateBusy = false;
-	private updateUserClicked = false;
-	private lastCheckAt = 0;
+	updateBusy = false;
+	updateUserClicked = false;
+	lastCheckAt = 0;
 	/** 磁盘上 manifest.json 的版本。热更新后就地重载时，内存里的 manifest 还是旧的，只能自己读盘 */
-	private diskVersion = "";
+	diskVersion = "";
 
 	/** 正在跑的代码版本（热更新写盘后重启前，这个版本不会变） */
 	runningVersion(): string {
@@ -1977,7 +1814,7 @@ export default class CloudMergeSync extends Plugin {
 	}
 
 	/** 从 GitHub Release 取最新版本；只走 github.com 的 release 直链，不依赖 api.github.com */
-	private async githubRelease(): Promise<any | null> {
+	async githubRelease(): Promise<any | null> {
 		const manifestUrl = `${GITHUB_DL_LATEST}/manifest.json`;
 		try {
 			const man = await this.getJsonOnce(manifestUrl, 6000);
@@ -2164,7 +2001,7 @@ export default class CloudMergeSync extends Plugin {
 		return list;
 	}
 
-	private recordLog(ok: boolean, msg: string): void {
+	recordLog(ok: boolean, msg: string): void {
 		const s = this.stats;
 		this.logs.unshift({
 			ts: Date.now(),
@@ -2208,7 +2045,7 @@ export default class CloudMergeSync extends Plugin {
 		return this.getExcludeList().some((x) => p === x || p.startsWith(x + "/"));
 	}
 
-	private async mtimeOf(path: string): Promise<number> {
+	async mtimeOf(path: string): Promise<number> {
 		try {
 			const st = await this.app.vault.adapter.stat(path);
 			return st ? Number(st.mtime ?? 0) : 0;
@@ -2219,7 +2056,7 @@ export default class CloudMergeSync extends Plugin {
 	}
 
 	/** 索引里看不到不代表文件没了：删除前直接问文件系统 */
-	private async pathExists(p: string): Promise<boolean> {
+	async pathExists(p: string): Promise<boolean> {
 		if (this.app.vault.getAbstractFileByPath(p)) return true;
 		try {
 			const st = await this.app.vault.adapter.stat(p);
@@ -2239,7 +2076,7 @@ export default class CloudMergeSync extends Plugin {
 
 	/* ---------- 大文件分块上传 ---------- */
 
-	private async uploadChunked(
+	async uploadChunked(
 		f: TFile,
 		rec: any,
 		size: number,
@@ -2325,7 +2162,7 @@ export default class CloudMergeSync extends Plugin {
 	 * 桌面端直接按偏移读磁盘，避免为了分块上传先把整个大文件 readBinary 进内存。
 	 * 手机端没有 Node fs，返回 null，调用方退回原来的整份读取（受 maxFileMB 保护）。
 	 */
-	private desktopReader(path: string): { read: (start: number, end: number) => Promise<ArrayBuffer>; close: () => void } | null {
+	desktopReader(path: string): { read: (start: number, end: number) => Promise<ArrayBuffer>; close: () => void } | null {
 		try {
 			const g: any = globalThis as any;
 			const req = g.require ?? g.window?.require;
@@ -2367,7 +2204,7 @@ export default class CloudMergeSync extends Plugin {
 	}
 
 	/** 流式算整个文件的 sha256：桌面端有 Node crypto；算不出来就返回空串，不带字段 */
-	private async hashReader(
+	async hashReader(
 		reader: { read: (start: number, end: number) => Promise<ArrayBuffer> },
 		size: number
 	): Promise<string> {
@@ -2387,7 +2224,7 @@ export default class CloudMergeSync extends Plugin {
 	}
 
 	/** 当前本地状态；读不到返回 null（按“已变化”处理，宁可下轮重推也不覆盖新编辑） */
-	private async currentStat(path: string): Promise<{ mtime: number; size: number } | null> {
+	async currentStat(path: string): Promise<{ mtime: number; size: number } | null> {
 		try {
 			const st = await (this.app.vault.adapter as any).stat(path);
 			return st ? { mtime: Number(st.mtime ?? 0), size: Number(st.size ?? 0) } : null;
@@ -2401,7 +2238,7 @@ export default class CloudMergeSync extends Plugin {
 	 * 上传期间用户又改了文件时不要覆写本地，也不要清 dirty，下一轮重新推送。
 	 * 返回 true 表示结果已应用到本地；false 表示本地在传输期间又变了。
 	 */
-	private async applyPushResult(f: TFile, res: any, beforeMtime?: number, beforeSize?: number): Promise<boolean> {
+	async applyPushResult(f: TFile, res: any, beforeMtime?: number, beforeSize?: number): Promise<boolean> {
 		// status 为 ok/created/restored/merged/kept/recovered 都按成功处理：
 		// 只有带 conflict_path 的响应需要裁决，recovered（head blob 丢失后自愈）直接记新 hash。
 		this.stats.push++;
@@ -2536,7 +2373,7 @@ export default class CloudMergeSync extends Plugin {
 	}
 
 	/** 服务端返回 deleted-remotely：不复活墓碑；本地没改就删，改过就留本地副本 */
-	private async handleDeletedRemotely(f: TFile, res: any): Promise<void> {
+	async handleDeletedRemotely(f: TFile, res: any): Promise<void> {
 		const rec = this.files[f.path];
 		let same = false;
 		try {
@@ -2583,7 +2420,7 @@ export default class CloudMergeSync extends Plugin {
 	}
 
 	/** 只有网络/超时、鉴权失败和 5xx 才值得中断整轮；4xx 和本地写盘错误都只影响单个文件 */
-	private isFatal(e: any): boolean {
+	isFatal(e: any): boolean {
 		const raw = String(e?.message ?? e);
 		if (this.isMissingFileError(e)) return false;
 		if (this.isLocalError(e)) return false;
@@ -2597,7 +2434,7 @@ export default class CloudMergeSync extends Plugin {
 	}
 
 	/** 本地磁盘/文件名/文件提供者错误：只跳过这个文件，不要中断整轮 */
-	private isLocalError(e: any): boolean {
+	isLocalError(e: any): boolean {
 		const raw = String(e?.message ?? e);
 		// 网络/超时类单独归类：不能因为文本里带 timeout / net:: 就误判成本地写盘错误
 		if (/已超时|网络超时|net::|timeout|timed out|ETIMEDOUT|ECONNRESET|ECONNREFUSED|ENETUNREACH|EHOSTUNREACH|EAI_AGAIN|EPIPE|socket hang up|fetch failed/i.test(raw)) {
@@ -2609,27 +2446,27 @@ export default class CloudMergeSync extends Plugin {
 	}
 
 	/** Obsidian/iOS 在文件被回收、iCloud 未下载完时抛出的“不存在”类错误 */
-	private isMissingFileError(e: any): boolean {
+	isMissingFileError(e: any): boolean {
 		return /doesn'?t exist|does not exist|not found|ENOENT|no such file|不存在|未能打开文件/i.test(
 			String(e?.message ?? e)
 		);
 	}
 
-	private noteFailure(path: string, e: any): void {
+	noteFailure(path: string, e: any): void {
 		this.stats.failed++;
 		this.failedPaths.add(path);
 		console.warn("[cloud-merge-sync] 单文件失败:", path, e);
 	}
 
 	/** 逐文件的问题只计数，结束时合并成一条提示，避免一轮弹十几个窗 */
-	private noteIssue(kind: "conflict" | "backup" | "deleteRefused" | "oversize", path: string): void {
+	noteIssue(kind: "conflict" | "backup" | "deleteRefused" | "oversize", path: string): void {
 		this.runIssues[kind]++;
 		if (this.runIssues.sample.length < 3 && !this.runIssues.sample.includes(path)) {
 			this.runIssues.sample.push(path);
 		}
 	}
 
-	private issueSummary(): string {
+	issueSummary(): string {
 		const r = this.runIssues;
 		const parts: string[] = [];
 		// 冲突数已经在主摘要里，这里只补其它问题，避免重复
@@ -2643,12 +2480,12 @@ export default class CloudMergeSync extends Plugin {
 		return parts.join("｜") + sample;
 	}
 
-	private bulkDeleteHeaders(): Record<string, string> {
+	bulkDeleteHeaders(): Record<string, string> {
 		return this.settings.allowBulkDelete ? { "X-Bulk-Delete-Confirm": "1" } : {};
 	}
 
 	/** 服务端批量删除保护：优先按 JSON code 识别（0.11.8+），兼容旧文案正则 */
-	private isBulkDeleteBlocked(e: any): boolean {
+	isBulkDeleteBlocked(e: any): boolean {
 		return (
 			Number(e?.status) === 409 &&
 			(e?.json?.code === "batch-delete-protect" ||
@@ -2657,7 +2494,7 @@ export default class CloudMergeSync extends Plugin {
 	}
 
 	/** 尽量取服务端 JSON 里的 error 文案，取不到再退回整条消息 */
-	private serverErrorText(e: any): string {
+	serverErrorText(e: any): string {
 		const j = e?.json;
 		if (j && typeof j === "object") return String(j.error ?? j.message ?? JSON.stringify(j));
 		if (e?.text) return String(e.text);
@@ -2668,7 +2505,7 @@ export default class CloudMergeSync extends Plugin {
 	 * 按路径问服务端状态：优先 POST /v1/path-status（{ vault, paths }，每批 ≤2048），
 	 * 旧服务端 404/405/501 或响应缺字段时退回 GET manifest?since=0。
 	 */
-	private async queryRemotePaths(
+	async queryRemotePaths(
 		paths: string[],
 		opts: { needEntry?: boolean } = {}
 	): Promise<RemotePathInfo[]> {
@@ -2711,7 +2548,7 @@ export default class CloudMergeSync extends Plugin {
 		return this.queryRemotePathsViaManifest(unique);
 	}
 
-	private async queryRemotePathsViaManifest(paths: string[]): Promise<RemotePathInfo[]> {
+	async queryRemotePathsViaManifest(paths: string[]): Promise<RemotePathInfo[]> {
 		const man = await this.getJson(
 			`/v1/manifest?vault=${encodeURIComponent(this.settings.vaultId)}&since=0`
 		);
@@ -2732,7 +2569,7 @@ export default class CloudMergeSync extends Plugin {
 	 * - 服务端没有：清掉陈旧索引。
 	 * 这样 12 个 manifest + 11 个 _resources 目录不会再凑成 23 条把整轮同步卡死。
 	 */
-	private async repairInferredMissing(fileDeletes: string[], folderDeletes: string[]): Promise<Set<string>> {
+	async repairInferredMissing(fileDeletes: string[], folderDeletes: string[]): Promise<Set<string>> {
 		const repaired = new Set<string>();
 		const token = this.runToken;
 		const all = Array.from(new Set([...fileDeletes, ...folderDeletes]));
@@ -2773,7 +2610,7 @@ export default class CloudMergeSync extends Plugin {
 	 * 这里在发出任何 delete 之前做一次比例检查；文件和目录合并计算，分母是跟踪文件数 + 目录数。
 	 * 确认要批量删除的人可以临时打开设置里的开关。
 	 */
-	private assertDeleteSafety(
+	assertDeleteSafety(
 		localFiles: number,
 		localEntries: number,
 		fileDeletes: string[],
@@ -2841,7 +2678,7 @@ export default class CloudMergeSync extends Plugin {
 	}
 
 	/** 本地目录树：目录集合 + getAllLoadedFiles 数量，供建目录和删除闸门共用 */
-	private localFolders(): { dirs: Set<string>; loaded: number } {
+	localFolders(): { dirs: Set<string>; loaded: number } {
 		const vault: any = this.app.vault;
 		const all: any[] = typeof vault.getAllLoadedFiles === "function" ? vault.getAllLoadedFiles() : [];
 		const dirs = new Set<string>();
@@ -2856,7 +2693,7 @@ export default class CloudMergeSync extends Plugin {
 	}
 
 	/** 同步空目录：服务端只存文件时，新建仓库后空文件夹会消失 */
-	private async pushFolders(incremental: boolean, dirs: Set<string>): Promise<void> {
+	async pushFolders(incremental: boolean, dirs: Set<string>): Promise<void> {
 		if (incremental) return; // 增量轮不做全量目录扫描，留给定时/手动轮
 		const token = this.runToken;
 		const candidates = Array.from(dirs).filter((p) => !this.folders[p] && !this.isExcluded(p));
@@ -2930,7 +2767,7 @@ export default class CloudMergeSync extends Plugin {
 	 * 目录下还有跟踪文件（删除失败、被改动、冲突）时保留目录，下一轮再试；
 	 * 服务端返回 409 need-children 说明里面还有存活子项，同样保留、不要循环重试。
 	 */
-	private async pushFolderDeletes(folderDeletes: string[]): Promise<void> {
+	async pushFolderDeletes(folderDeletes: string[]): Promise<void> {
 		if (!folderDeletes.length) return;
 		const token = this.runToken;
 		// 目录删除前 POST /v1/path-status：has_live_files（旧完整清单 !deleted && !dir）
@@ -3011,7 +2848,7 @@ export default class CloudMergeSync extends Plugin {
 	}
 
 	/** 先把改名前后的对应关系告诉服务端，历史才不会在新路径上从零开始 */
-	private async pushRenames(): Promise<void> {
+	async pushRenames(): Promise<void> {
 		if (!this.renames.length) return;
 		const token = this.runToken;
 		const list = this.renames;
@@ -3072,7 +2909,7 @@ export default class CloudMergeSync extends Plugin {
 	}
 
 	/** 全量轮里识别外部改名：旧路径已消失、新路径内容哈希相同，就走服务端 rename 迁移历史。 */
-	private async detectExternalMoves(
+	async detectExternalMoves(
 		all: TFile[],
 		deletes: string[]
 	): Promise<{ deletes: Set<string>; news: Set<string> }> {
@@ -3118,7 +2955,7 @@ export default class CloudMergeSync extends Plugin {
 	}
 
 	/** 只用于改名识别：桌面端流式算，手机端小文件退回内存。 */
-	private async hashForMove(path: string, size: number): Promise<string> {
+	async hashForMove(path: string, size: number): Promise<string> {
 		try {
 			const reader = this.desktopReader(path);
 			if (reader) {
@@ -3148,7 +2985,7 @@ export default class CloudMergeSync extends Plugin {
 	}
 
 	/** 上传循环：全量轮与增量轮共用；成功后按 applyPushResult 决定是否清 dirty */
-	private async uploadFiles(todo: TFile[], maxBytes: number): Promise<void> {
+	async uploadFiles(todo: TFile[], maxBytes: number): Promise<void> {
 		const token = this.runToken;
 		for (const f of todo) {
 			if (token !== this.runToken) throw new Error(SUPERSEDED);
@@ -3229,7 +3066,7 @@ export default class CloudMergeSync extends Plugin {
 	}
 
 	/** 增量轮创建新目录：只处理 folderDirty 队列，不做全树扫描（A5） */
-	private async pushFolderCreates(): Promise<void> {
+	async pushFolderCreates(): Promise<void> {
 		const token = this.runToken;
 		for (const p of Array.from(this.folderDirty)) {
 			if (token !== this.runToken) throw new Error(SUPERSEDED);
@@ -3271,7 +3108,7 @@ export default class CloudMergeSync extends Plugin {
 	 * 无跟踪记录的路径用空 base 问服务端：没有条目→kept 清意图；有条目→conflict 拉回，绝不盲删。
 	 * 返回 false 表示本轮删除被中止（调用方不再继续目录删除）。
 	 */
-	private async pushExplicitDeletes(): Promise<boolean> {
+	async pushExplicitDeletes(): Promise<boolean> {
 		const token = this.runToken;
 		const list = Array.from(this.dirtyDeleted).filter(
 			(p) => !this.folders[p] && !this.isExcluded(p) && !this.pullFailed.has(p)
@@ -3368,7 +3205,7 @@ export default class CloudMergeSync extends Plugin {
 	 * D3：重建基线后，本地有而完整远端清单没有的文件进待决策列表，禁止静默上传。
 	 * 中断后续跑也会再问一次（baselineOrphansPending 落在 sync-queue.json）。
 	 */
-	private async ensureBaselineOrphanDecisions(): Promise<void> {
+	async ensureBaselineOrphanDecisions(): Promise<void> {
 		if (!this.baselineOrphansPending) return;
 		let remote = this.lastFullManifestLive;
 		if (!remote.size) {
@@ -3395,7 +3232,7 @@ export default class CloudMergeSync extends Plugin {
 		await this.persistQueue();
 	}
 
-	private async applyBaselineDecisions(
+	async applyBaselineDecisions(
 		paths: string[],
 		decisions: Record<string, BaselineDecision>
 	): Promise<void> {
@@ -3422,7 +3259,7 @@ export default class CloudMergeSync extends Plugin {
 	 * 消费 pendingInferredDeletes：先按服务端清单核对，再过删除闸门，最后才发 delete。
 	 * 增量轮用这条轻量路径；全量轮把集合并进推断删除走同一套闸门。
 	 */
-	private async processInferredFileDeletes(
+	async processInferredFileDeletes(
 		paths: string[],
 		localFiles: number,
 		localEntries: number
@@ -3504,7 +3341,7 @@ export default class CloudMergeSync extends Plugin {
 	 * 不调用 getFiles()/getAllLoadedFiles()/localFolders()，不做推断删除，
 	 * 不调用 detectExternalMoves()/repairInferredMissing()。
 	 */
-	private async pushDirty(): Promise<void> {
+	async pushDirty(): Promise<void> {
 		const token = this.runToken;
 		await this.ensureBaselineOrphanDecisions();
 		await this.pushRenames();
@@ -3586,7 +3423,7 @@ export default class CloudMergeSync extends Plugin {
 		await this.persistQueue();
 	}
 
-	private async pushChanges(incremental: boolean): Promise<void> {
+	async pushChanges(incremental: boolean): Promise<void> {
 		const token = this.runToken;
 		await this.ensureBaselineOrphanDecisions();
 		await this.pushRenames();
@@ -3905,9 +3742,9 @@ export default class CloudMergeSync extends Plugin {
 	/* ---------- 下载：服务端为准 ---------- */
 
 	/** 首次同步"先小后大"的分界线：小于这个的先拉，用户能马上开始看笔记 */
-	private static readonly SMALL_FILE = 256 * 1024;
+	static readonly SMALL_FILE = 256 * 1024;
 
-	private async pullChanges(forceFull = false): Promise<boolean> {
+	async pullChanges(forceFull = false): Promise<boolean> {
 		const token = this.runToken;
 		this.pullFailed.clear();
 		// 排除项变更后的全量重扫：从 0 取完整清单，但不动 lastRev，成功后再前移
@@ -3996,7 +3833,7 @@ export default class CloudMergeSync extends Plugin {
 	}
 
 	/** 小批量并发拉取；大文件列表传 1，保持串行 */
-	private async pullBatch(list: any[], concurrency: number): Promise<void> {
+	async pullBatch(list: any[], concurrency: number): Promise<void> {
 		const token = this.runToken;
 		let idx = 0;
 		let sincePersist = 0;
@@ -4043,9 +3880,9 @@ export default class CloudMergeSync extends Plugin {
 	}
 
 	/** 服务端已删、本地还没清掉的目录；持久化在 sync-queue.json，重启后继续清 */
-	private remoteDeletedDirs = new Set<string>();
+	remoteDeletedDirs = new Set<string>();
 
-	private async listDirCounts(p: string): Promise<{ files: number; folders: number }> {
+	async listDirCounts(p: string): Promise<{ files: number; folders: number }> {
 		const adapter: any = this.app.vault.adapter;
 		if (typeof adapter?.list === "function") {
 			const r = await adapter.list(p);
@@ -4071,7 +3908,7 @@ export default class CloudMergeSync extends Plugin {
 	 * - 真空目录才 rmdir；失败也保留记录。
 	 * 记录持久化在 sync-queue.json，重启不会像旧版那样只靠内存。
 	 */
-	private async cleanupDeletedDirs(): Promise<void> {
+	async cleanupDeletedDirs(): Promise<void> {
 		const token = this.runToken;
 		const list = Array.from(this.remoteDeletedDirs).sort((a, b) => pathDepth(b) - pathDepth(a));
 		let changed = false;
@@ -4112,12 +3949,12 @@ export default class CloudMergeSync extends Plugin {
 	}
 
 	/** 是否是服务端生成的冲突副本；这类文件只做本地保留，绝不当作新笔记上传 */
-	private isConflictCopyPath(path: string): boolean {
+	isConflictCopyPath(path: string): boolean {
 		return !!this.conflictMainPath(path);
 	}
 
 	/** 从 `note (conflict iphone 20261206-221256).md` 反推主文件路径；不是冲突副本返回空串 */
-	private conflictMainPath(copyPath: string): string {
+	conflictMainPath(copyPath: string): string {
 		const slash = copyPath.lastIndexOf("/");
 		const dir = slash >= 0 ? copyPath.slice(0, slash + 1) : "";
 		const name = slash >= 0 ? copyPath.slice(slash + 1) : copyPath;
@@ -4127,13 +3964,13 @@ export default class CloudMergeSync extends Plugin {
 	}
 
 	/** `note (local ipad 20261209-090000).md`：trash 失败时保留的本地备份，只留本地，不上传 */
-	private isLocalBackupPath(path: string): boolean {
+	isLocalBackupPath(path: string): boolean {
 		const name = path.slice(path.lastIndexOf("/") + 1);
 		return /^(.*) \(local [^/]+ \d{8}-\d{6}(?:-\d+)?\)(\.[^.]+)?$/.test(name);
 	}
 
 	/** 同一个主文件已经有一份内容相同的 (local …) 备份时直接复用，避免每次 trash 失败都再生成一份 */
-	private async findExistingLocalBackup(path: string, af: any): Promise<string> {
+	async findExistingLocalBackup(path: string, af: any): Promise<string> {
 		const slash = path.lastIndexOf("/");
 		const dir = slash >= 0 ? path.slice(0, slash) : "";
 		const name = slash >= 0 ? path.slice(slash + 1) : path;
@@ -4168,7 +4005,7 @@ export default class CloudMergeSync extends Plugin {
 	}
 
 	/** 拉到冲突副本时补一条冲突记录，保证另一台设备也能在「未处理的冲突」里看到 */
-	private notePulledConflict(copyPath: string, copyHash: string): void {
+	notePulledConflict(copyPath: string, copyHash: string): void {
 		const mainPath = this.conflictMainPath(copyPath);
 		if (!mainPath) return;
 		if (this.conflicts.some((c) => c.conflictPath === copyPath)) return;
@@ -4194,7 +4031,7 @@ export default class CloudMergeSync extends Plugin {
 	}
 
 	/** 主文件后到/后更新时，把冲突记录里的服务端版本补齐，避免对比弹窗取不到 ours */
-	private refreshConflictOursHash(path: string, hash: string): void {
+	refreshConflictOursHash(path: string, hash: string): void {
 		if (!hash) return;
 		for (const c of this.conflicts) {
 			// 主文件后来被别的设备更新过时，oursHash 要跟着更新；
@@ -4204,7 +4041,7 @@ export default class CloudMergeSync extends Plugin {
 	}
 
 	/** 同目录备份名：名称 (local 设备 yyyyMMdd-HHmmss).扩展名 */
-	private backupPathFor(path: string): string {
+	backupPathFor(path: string): string {
 		const slash = path.lastIndexOf("/");
 		const dir = slash >= 0 ? path.slice(0, slash) : "";
 		const name = slash >= 0 ? path.slice(slash + 1) : path;
@@ -4226,7 +4063,7 @@ export default class CloudMergeSync extends Plugin {
 	}
 
 	/** 首拉遇到同名本地文件：复制成同目录副本；没有 vault.copy 就 readBinary + createBinary */
-	private async backupLocalFile(path: string, af: any): Promise<string> {
+	async backupLocalFile(path: string, af: any): Promise<string> {
 		const target = this.backupPathFor(path);
 		const vault: any = this.app.vault;
 		this.beginRemoteWrite(target);
@@ -4240,7 +4077,7 @@ export default class CloudMergeSync extends Plugin {
 	}
 
 	/** 本地内容是否和服务端一致：文本走归一化哈希；读不到时退回 mtime，宁可少覆盖 */
-	private async localMatchesRecord(af: any, path: string, rec: FileRec): Promise<boolean> {
+	async localMatchesRecord(af: any, path: string, rec: FileRec): Promise<boolean> {
 		if (!af || !rec) return false;
 		const size = Number(af.stat?.size ?? 0);
 		if (size <= BIG_THRESHOLD) {
@@ -4273,7 +4110,7 @@ export default class CloudMergeSync extends Plugin {
 	}
 
 	/** 本地内容是否和服务端下发的这一版一致：文本走归一化哈希；任何一步读不到都算“不一致”（会备份） */
-	private async localMatchesRemote(af: any, path: string, buf: ArrayBuffer): Promise<boolean> {
+	async localMatchesRemote(af: any, path: string, buf: ArrayBuffer): Promise<boolean> {
 		try {
 			const lh = await hashForCompare(path, await this.app.vault.readBinary(af));
 			if (!lh) return false;
@@ -4284,7 +4121,7 @@ export default class CloudMergeSync extends Plugin {
 		}
 	}
 
-	private hasPendingDeleteAncestor(p: string): boolean {
+	hasPendingDeleteAncestor(p: string): boolean {
 		let i = p.indexOf("/");
 		while (i > 0) {
 			if (this.dirtyDeleted.has(p.slice(0, i))) return true;
@@ -4293,13 +4130,13 @@ export default class CloudMergeSync extends Plugin {
 		return false;
 	}
 
-	private skipEntry(e: any): "skipped" {
+	skipEntry(e: any): "skipped" {
 		this.skippedEntries.push(e);
 		return "skipped";
 	}
 
 	/** 把本地文件复制成同目录副本，再把主路径删掉；失败返回空串，调用方必须 skip，不能继续删 */
-	private async preserveLocalCopy(path: string, af: any): Promise<string> {
+	async preserveLocalCopy(path: string, af: any): Promise<string> {
 		try {
 			this.beginRemoteWrite(path);
 			// 同一主文件已有内容相同的 (local …) 备份就复用：trash 反复失败时不越攒越多
@@ -4316,7 +4153,7 @@ export default class CloudMergeSync extends Plugin {
 		}
 	}
 
-	private async pullOne(e: any): Promise<"applied" | "noop" | "skipped"> {
+	async pullOne(e: any): Promise<"applied" | "noop" | "skipped"> {
 		// 本地正要删的路径（含祖先目录）绝不能被 pull 拉回来；这是“删了又回来”的主入口
 		if (this.dirtyDeleted.has(e.path) || this.hasPendingDeleteAncestor(e.path)) {
 			return this.skipEntry(e);
@@ -4502,7 +4339,7 @@ export default class CloudMergeSync extends Plugin {
 		return "applied";
 	}
 
-	private async ensureFolderPath(path: string): Promise<void> {
+	async ensureFolderPath(path: string): Promise<void> {
 		const parts = path.split("/").filter(Boolean);
 		if (!parts.length) return;
 		let cur = "";
@@ -4518,13 +4355,13 @@ export default class CloudMergeSync extends Plugin {
 		}
 	}
 
-	private async ensureFolder(path: string): Promise<void> {
+	async ensureFolder(path: string): Promise<void> {
 		const parts = path.split("/").slice(0, -1);
 		if (!parts.length) return;
 		await this.ensureFolderPath(parts.join("/"));
 	}
 
-	private async writeBinary(path: string, buf: ArrayBuffer): Promise<void> {
+	async writeBinary(path: string, buf: ArrayBuffer): Promise<void> {
 		await this.ensureFolder(path);
 		this.beginRemoteWrite(path);
 		const af = this.app.vault.getAbstractFileByPath(path);
@@ -4541,25 +4378,21 @@ export default class CloudMergeSync extends Plugin {
 		}
 	}
 
-	private persistChain: Promise<void> = Promise.resolve();
+	persistChain: Promise<void> = Promise.resolve();
 
 	/** 队列变化 500ms 后落盘；只用于待删/待改名这类“丢了会出错”的状态 */
-	private schedulePersist(): void {
-		if (this.persistTimer !== null) return;
-		this.persistTimer = globalThis.setTimeout(() => {
-			this.persistTimer = null;
-			void this.persist();
-		}, 500);
+	schedulePersist() : void {
+		return persist.schedulePersist(this);
 	}
 
 	/* ---------------------- 调度队列持久化（D4） ---------------------- */
 
-	private queuePath(): string {
-		return `${this.pluginDir()}/sync-queue.json`;
+	queuePath() : string {
+		return persist.queuePath(this);
 	}
 
 	/** 读一份队列候选：不存在/损坏 → ok=false；mtime 来自 adapter.stat */
-	private async readQueueCandidate(
+	async readQueueCandidate(
 		adapter: any,
 		path: string
 	): Promise<QueueCandidate & { data: Partial<SyncQueue> | null }> {
@@ -4582,7 +4415,7 @@ export default class CloudMergeSync extends Plugin {
 	}
 
 	/** 读 sync-queue.json；缺失/损坏时用空队列重建，并强制一次全量补回旧版未落盘的 dirty */
-	private async loadQueue(): Promise<void> {
+	async loadQueue(): Promise<void> {
 		const adapter: any = this.app.vault.adapter;
 		const p = this.queuePath();
 		const dest = await this.readQueueCandidate(adapter, p);
@@ -4637,7 +4470,7 @@ export default class CloudMergeSync extends Plugin {
 	}
 
 	/** 原子写队列：完整 tmp + 替换 dest（目标已存在也能成功）；串行化避免并发互相覆盖 */
-	private persistQueue(): Promise<void> {
+	persistQueue(): Promise<void> {
 		const snapshot: SyncQueue = {
 			version: 1,
 			dirty: Array.from(this.dirty),
@@ -4666,15 +4499,11 @@ export default class CloudMergeSync extends Plugin {
 		return this.queueChain;
 	}
 
-	private scheduleQueuePersist(): void {
-		if (this.queuePersistTimer !== null) return;
-		this.queuePersistTimer = globalThis.setTimeout(() => {
-			this.queuePersistTimer = null;
-			void this.persistQueue().catch(() => undefined);
-		}, 1000);
+	scheduleQueuePersist() : void {
+		return persist.scheduleQueuePersist(this);
 	}
 
-	private async flushQueue(): Promise<void> {
+	async flushQueue(): Promise<void> {
 		if (this.queuePersistTimer !== null) {
 			globalThis.clearTimeout(this.queuePersistTimer);
 			this.queuePersistTimer = null;
@@ -4695,12 +4524,12 @@ export default class CloudMergeSync extends Plugin {
 		}
 	}
 
-	private dataPath(): string {
-		return `${this.pluginDir()}/data.json`;
+	dataPath() : string {
+		return persist.dataPath(this);
 	}
 
 	/** 读一份 data.json 候选：不存在/损坏 → ok=false */
-	private async readDataCandidate(
+	async readDataCandidate(
 		adapter: any,
 		path: string
 	): Promise<QueueCandidate & { data: Partial<Persisted> | null }> {
@@ -4726,7 +4555,7 @@ export default class CloudMergeSync extends Plugin {
 	 * 启动时若 data.json.tmp（或 bak）是更新的合法快照则用它恢复，
 	 * 与 loadQueue 同策略；回写 dest 以免 Obsidian 下次 saveData 盖回旧内容。
 	 */
-	private async recoverDataJson(fromLoad: Partial<Persisted>): Promise<Partial<Persisted>> {
+	async recoverDataJson(fromLoad: Partial<Persisted>): Promise<Partial<Persisted>> {
 		const adapter: any = this.app.vault.adapter;
 		const p = this.dataPath();
 		const dest = await this.readDataCandidate(adapter, p);

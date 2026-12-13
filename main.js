@@ -51,7 +51,7 @@ __export(main_exports, {
 module.exports = __toCommonJS(main_exports);
 
 // src/cloud-merge-sync.ts
-var import_obsidian16 = require("obsidian");
+var import_obsidian17 = require("obsidian");
 
 // src/changelog.ts
 var CHANGELOG = [
@@ -681,22 +681,22 @@ var EMPTY_QUEUED_SYNC = {
   quiet: true,
   trigger: ""
 };
-function queueSyncRequest(cur, req) {
+function queueSyncRequest(cur, req2) {
   if (!cur.pending) {
     return {
       pending: true,
-      manual: req.manual,
-      quiet: req.quiet,
-      trigger: req.trigger || (req.manual ? "manual" : "")
+      manual: req2.manual,
+      quiet: req2.quiet,
+      trigger: req2.trigger || (req2.manual ? "manual" : "")
     };
   }
-  const manual = cur.manual || req.manual;
-  const quiet = cur.quiet && req.quiet;
+  const manual = cur.manual || req2.manual;
+  const quiet = cur.quiet && req2.quiet;
   let trigger = cur.trigger;
-  if (req.manual || req.trigger === "manual" || req.trigger === "manual-full") {
-    trigger = req.trigger || "manual";
+  if (req2.manual || req2.trigger === "manual" || req2.trigger === "manual-full") {
+    trigger = req2.trigger || "manual";
   } else if (!trigger) {
-    trigger = req.trigger;
+    trigger = req2.trigger;
   }
   return { pending: true, manual, quiet, trigger };
 }
@@ -2303,7 +2303,7 @@ var ConflictResolveModal = class extends import_obsidian7.Modal {
       const btns = head.createDiv({ cls: "cms-conflict-hunk-btns" });
       const mk = (key, text) => {
         const b = btns.createEl("button", { text });
-        const paint = () => {
+        const paint2 = () => {
           var _a3, _b2;
           (_a3 = btns.querySelectorAll) == null ? void 0 : _a3.call(btns, "button").forEach((x) => {
             var _a4;
@@ -2313,7 +2313,7 @@ var ConflictResolveModal = class extends import_obsidian7.Modal {
         };
         b.onclick = () => {
           this.choices[i] = key;
-          paint();
+          paint2();
         };
         return b;
       };
@@ -3158,8 +3158,261 @@ var SyncSettingTab = class extends import_obsidian15.PluginSettingTab {
   }
 };
 
+// src/plugin/network.ts
+var import_obsidian16 = require("obsidian");
+function url(plugin, p) {
+  if (/^https?:\/\//i.test(p)) return p;
+  return plugin.settings.serverUrl.replace(/\/+$/, "") + p;
+}
+function headers(plugin) {
+  const h = {};
+  if (plugin.settings.token) h["X-Sync-Token"] = plugin.settings.token;
+  if (plugin.settings.deviceId) h["X-Device-Id"] = plugin.settings.deviceId;
+  if (plugin.settings.deviceName) h["X-Device-Name"] = plugin.settings.deviceName;
+  const platform = plugin.platformName();
+  if (platform) h["X-Device-Platform"] = platform;
+  return h;
+}
+function platformName(plugin) {
+  var _a, _b;
+  const ua = String((_b = (_a = globalThis.navigator) == null ? void 0 : _a.userAgent) != null ? _b : "");
+  if (/iPad/i.test(ua)) return "iPadOS";
+  if (/iPhone|iPod/i.test(ua)) return "iOS";
+  if (/Android/i.test(ua)) return "Android";
+  if (/Macintosh|Mac OS X/i.test(ua)) return "macOS";
+  if (/Windows/i.test(ua)) return "Windows";
+  if (/Linux/i.test(ua)) return "Linux";
+  return "";
+}
+function headersFor(plugin, p) {
+  if (/^https?:\/\//i.test(p)) return {};
+  return plugin.headers();
+}
+async function req(plugin, opt, timeoutMs) {
+  let timer = null;
+  const timeout = new Promise((_, reject) => {
+    timer = globalThis.setTimeout(() => reject(new Error("\u7F51\u7EDC\u8D85\u65F6\uFF08\u8FDE\u63A5\u88AB\u6302\u8D77\uFF09")), timeoutMs);
+  });
+  try {
+    return await Promise.race([(0, import_obsidian16.requestUrl)(opt), timeout]);
+  } finally {
+    globalThis.clearTimeout(timer);
+    plugin.lastTick = Date.now();
+  }
+}
+async function getJson(plugin, p, timeoutMs = 3e4) {
+  return plugin.withRetry(async () => {
+    const res = await plugin.req({ url: plugin.url(p), method: "GET", headers: plugin.headersFor(p), throw: false }, timeoutMs);
+    if (res.status >= 400) throw new Error(`${p} -> HTTP ${res.status}`);
+    return res.json;
+  });
+}
+async function getBin(plugin, p, timeoutMs = 12e4) {
+  return plugin.withRetry(async () => {
+    const res = await plugin.req({ url: plugin.url(p), method: "GET", headers: plugin.headersFor(p), throw: false }, timeoutMs);
+    if (res.status >= 400) throw new Error(`${p} -> HTTP ${res.status}`);
+    return res.arrayBuffer;
+  });
+}
+async function getText(plugin, p, timeoutMs = 6e4) {
+  return plugin.withRetry(async () => {
+    var _a;
+    const res = await plugin.req({ url: plugin.url(p), method: "GET", headers: plugin.headersFor(p), throw: false }, timeoutMs);
+    if (res.status >= 400) throw new Error(`${p} -> HTTP ${res.status}`);
+    return String((_a = res.text) != null ? _a : "");
+  });
+}
+
+// src/plugin/status.ts
+function showChunkStatus(plugin, text) {
+  var _a, _b;
+  if (plugin.progress.phase && plugin.progress.phase !== "scan") {
+    plugin.paint(true);
+    (_b = (_a = plugin.statusEl) == null ? void 0 : _a.setText) == null ? void 0 : _b.call(_a, text);
+    return;
+  }
+  plugin.setStatus(text);
+}
+function displaySpeedBps(plugin) {
+  const sp = computeSpeedBps(plugin.speedSamples);
+  if (sp != null && Number.isFinite(sp) && sp > 0) plugin.lastSpeedBps = sp;
+  return plugin.lastSpeedBps;
+}
+function fmtBytes(plugin, n) {
+  if (n >= 1048576) return (n / 1048576).toFixed(1) + "MB";
+  if (n >= 1024) return Math.round(n / 1024) + "KB";
+  return Math.max(0, Math.round(n)) + "B";
+}
+function progressText(plugin) {
+  const p = plugin.progress;
+  if (!p.phase) return "";
+  const speedBps = p.phase === "scan" ? null : plugin.displaySpeedBps();
+  return formatProgressStatus({
+    phase: p.phase,
+    done: p.done,
+    total: p.total,
+    speedBps
+  });
+}
+function noteTransferBytes(plugin, n) {
+  if (!plugin.syncing) return;
+  if (!Number.isFinite(n) || n <= 0) return;
+  plugin.transferBytes += n;
+}
+function syncResultStatus(plugin, s, issues = "") {
+  const time = new Date(plugin.settings.lastSync || Date.now()).toLocaleTimeString().slice(0, 5);
+  const parts = [];
+  if (s.push) parts.push(`\u4E0A\u4F20 ${s.push}`);
+  if (s.pull) parts.push(`\u4E0B\u8F7D ${s.pull}`);
+  if (s.del) parts.push(`\u5220\u9664 ${s.del}`);
+  if (s.conflict) parts.push(`\u51B2\u7A81 ${s.conflict}`);
+  const tail = parts.length ? " \xB7 " + parts.join(" / ") : "";
+  if (s.failed) return `\u4E91\u540C\u6B65 \xB7 \u90E8\u5206\u5B8C\u6210\uFF0C${s.failed} \u4E2A\u5931\u8D25${tail}`;
+  if (issues) return `\u4E91\u540C\u6B65 \xB7 \u5DF2\u540C\u6B65 ${time}${tail} \xB7 ${issues}`;
+  return `\u4E91\u540C\u6B65 \xB7 \u5DF2\u540C\u6B65 ${time}${tail}`;
+}
+function paint(plugin, force = false) {
+  if (!plugin.progress.phase) return;
+  const now = Date.now();
+  if (!force && now - plugin.lastPaint < 200) return;
+  plugin.lastPaint = now;
+  if (plugin.progress.phase !== "scan") {
+    plugin.speedSamples = pushSpeedSample(plugin.speedSamples, plugin.transferBytes, now);
+  }
+  const text = plugin.progressText();
+  const p = plugin.progress;
+  const parts = compactProgressParts({
+    phase: p.phase,
+    done: p.done,
+    total: p.total,
+    speedBps: p.phase === "scan" ? null : plugin.displaySpeedBps()
+  });
+  plugin.setStatus("\u4E91\u540C\u6B65 \xB7 " + text, { explorerParts: parts.length ? parts : null });
+}
+function setStatus(plugin, text, opts) {
+  var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j;
+  plugin.lastStatusText = text;
+  plugin.explorerProgressParts = (_a = opts == null ? void 0 : opts.explorerParts) != null ? _a : null;
+  try {
+    (_b = plugin.statusEl) == null ? void 0 : _b.setText(text);
+  } catch (e) {
+  }
+  plugin.paintExplorerStatus(text);
+  try {
+    (_d = (_c = plugin.ribbonEl) == null ? void 0 : _c.setAttribute) == null ? void 0 : _d.call(_c, "aria-label", text);
+    (_f = (_e = plugin.ribbonEl) == null ? void 0 : _e.setAttribute) == null ? void 0 : _f.call(_e, "title", text);
+    if (text.includes("\u540C\u6B65\u4E2D") || text.includes("\u540E\u53F0\u5DF2\u6682\u505C")) (_h = (_g = plugin.ribbonEl) == null ? void 0 : _g.addClass) == null ? void 0 : _h.call(_g, "cms-ribbon-busy");
+    else (_j = (_i = plugin.ribbonEl) == null ? void 0 : _i.removeClass) == null ? void 0 : _j.call(_i, "cms-ribbon-busy");
+  } catch (e) {
+  }
+}
+function paintExplorerStatus(plugin, text) {
+  try {
+    plugin.attachExplorerStatus();
+    const el = plugin.explorerStatusEl;
+    if (!el) return;
+    const short = text.replace(/^云同步 · /, "");
+    plugin.writeExplorerStatus(el, short);
+    plugin.applyExplorerStatusClasses(el, short);
+  } catch (e) {
+  }
+}
+function applyExplorerStatusClasses(plugin, el, short) {
+  var _a, _b, _c, _d, _e, _f, _g, _h;
+  (_b = (_a = el.classList) == null ? void 0 : _a.remove) == null ? void 0 : _b.call(_a, "is-busy", "is-error", "is-ok");
+  if (short.includes("\u5931\u8D25") || short.includes("\u4E2D\u65AD") || short.includes("\u4EE4\u724C")) {
+    (_d = (_c = el.classList) == null ? void 0 : _c.add) == null ? void 0 : _d.call(_c, "is-error");
+  } else if (short.includes("\u540C\u6B65\u4E2D") || short.includes("\u540E\u53F0\u5DF2\u6682\u505C") || short.includes("\u91CD\u8BD5") || short.includes("\u53D6\u6D88")) {
+    (_f = (_e = el.classList) == null ? void 0 : _e.add) == null ? void 0 : _f.call(_e, "is-busy");
+  } else if (short.includes("\u5DF2\u540C\u6B65") || short.includes("\u5F85\u547D") || /\d{1,2}:\d{2}/.test(short)) {
+    (_h = (_g = el.classList) == null ? void 0 : _g.add) == null ? void 0 : _h.call(_g, "is-ok");
+  }
+}
+function writeExplorerStatus(plugin, el, short) {
+  renderExplorerStatusContent(el, {
+    text: short,
+    parts: plugin.explorerProgressParts,
+    ariaLabel: short
+  });
+}
+function attachExplorerStatus(plugin) {
+  if (typeof document === "undefined") return;
+  try {
+    const host = findExplorerCountHost(document);
+    if (!host) {
+      plugin.explorerStatusEl = null;
+      return;
+    }
+    const el = ensureExplorerSyncStatusEl(host);
+    plugin.explorerStatusEl = el;
+    if (el && plugin.lastStatusText) {
+      const short = plugin.lastStatusText.replace(/^云同步 · /, "");
+      plugin.writeExplorerStatus(el, short);
+      plugin.applyExplorerStatusClasses(el, short);
+    }
+    plugin.ensureExplorerStatusObserver();
+  } catch (e) {
+    plugin.explorerStatusEl = null;
+  }
+}
+function ensureExplorerStatusObserver(plugin) {
+  if (typeof MutationObserver === "undefined" || typeof document === "undefined") return;
+  if (plugin.explorerStatusObserver) return;
+  try {
+    const obs = new MutationObserver(() => {
+      var _a;
+      const host = findExplorerCountHost(document);
+      const missing = !host || !plugin.explorerStatusEl || !((_a = host.contains) == null ? void 0 : _a.call(host, plugin.explorerStatusEl));
+      if (!missing) return;
+      globalThis.setTimeout(() => {
+        plugin.attachExplorerStatus();
+        if (plugin.lastStatusText) plugin.paintExplorerStatus(plugin.lastStatusText);
+      }, 0);
+    });
+    obs.observe(document.body, { childList: true, subtree: true });
+    plugin.explorerStatusObserver = obs;
+  } catch (e) {
+    plugin.explorerStatusObserver = null;
+  }
+}
+function detachExplorerStatus(plugin) {
+  var _a, _b, _c, _d;
+  try {
+    (_b = (_a = plugin.explorerStatusObserver) == null ? void 0 : _a.disconnect) == null ? void 0 : _b.call(_a);
+  } catch (e) {
+  }
+  plugin.explorerStatusObserver = null;
+  try {
+    (_d = (_c = plugin.explorerStatusEl) == null ? void 0 : _c.remove) == null ? void 0 : _d.call(_c);
+  } catch (e) {
+  }
+  plugin.explorerStatusEl = null;
+}
+
+// src/plugin/persist.ts
+function schedulePersist(plugin) {
+  if (plugin.persistTimer !== null) return;
+  plugin.persistTimer = globalThis.setTimeout(() => {
+    plugin.persistTimer = null;
+    void plugin.persist();
+  }, 500);
+}
+function queuePath(plugin) {
+  return `${plugin.pluginDir()}/sync-queue.json`;
+}
+function scheduleQueuePersist(plugin) {
+  if (plugin.queuePersistTimer !== null) return;
+  plugin.queuePersistTimer = globalThis.setTimeout(() => {
+    plugin.queuePersistTimer = null;
+    void plugin.persistQueue().catch(() => void 0);
+  }, 1e3);
+}
+function dataPath(plugin) {
+  return `${plugin.pluginDir()}/data.json`;
+}
+
 // src/cloud-merge-sync.ts
-var _CloudMergeSync = class _CloudMergeSync extends import_obsidian16.Plugin {
+var _CloudMergeSync = class _CloudMergeSync extends import_obsidian17.Plugin {
   constructor() {
     super(...arguments);
     this.settings = { ...DEFAULTS };
@@ -3398,7 +3651,7 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian16.Plugin {
         this.settings.paused = !this.settings.paused;
         await this.persist();
         this.setStatus(this.settings.paused ? "\u4E91\u540C\u6B65 \xB7 \u5DF2\u6682\u505C" : "\u4E91\u540C\u6B65 \xB7 \u5F85\u547D");
-        new import_obsidian16.Notice(this.settings.paused ? "\u5DF2\u6682\u505C\u81EA\u52A8\u540C\u6B65\uFF1B\u624B\u52A8\u300C\u7ACB\u5373\u540C\u6B65\u300D\u4ECD\u7136\u53EF\u7528" : "\u5DF2\u6062\u590D\u81EA\u52A8\u540C\u6B65");
+        new import_obsidian17.Notice(this.settings.paused ? "\u5DF2\u6682\u505C\u81EA\u52A8\u540C\u6B65\uFF1B\u624B\u52A8\u300C\u7ACB\u5373\u540C\u6B65\u300D\u4ECD\u7136\u53EF\u7528" : "\u5DF2\u6062\u590D\u81EA\u52A8\u540C\u6B65");
         this.startWatch();
         this.restartTimer();
       }
@@ -3414,10 +3667,10 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian16.Plugin {
             (item) => item.setTitle(covered ? "\u4E91\u540C\u6B65\uFF1A\u6062\u590D\u540C\u6B65" : "\u4E91\u540C\u6B65\uFF1A\u4E0D\u540C\u6B65\u8FD9\u4E2A").setIcon(covered ? "refresh-cw" : "eye-off").onClick(async () => {
               if (covered) {
                 await this.setExcludeList(list.filter((x) => !(p === x || p.startsWith(x + "/"))));
-                new import_obsidian16.Notice(`\u300C${p}\u300D\u5DF2\u6062\u590D\u540C\u6B65`);
+                new import_obsidian17.Notice(`\u300C${p}\u300D\u5DF2\u6062\u590D\u540C\u6B65`);
               } else {
                 await this.setExcludeList([...list, p]);
-                new import_obsidian16.Notice(`\u300C${p}\u300D\u5DF2\u6392\u9664\uFF0C\u4E0D\u518D\u4E0A\u4F20\u4E0B\u8F7D`);
+                new import_obsidian17.Notice(`\u300C${p}\u300D\u5DF2\u6392\u9664\uFF0C\u4E0D\u518D\u4E0A\u4F20\u4E0B\u8F7D`);
               }
             })
           );
@@ -3430,7 +3683,7 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian16.Plugin {
       name: "\u67E5\u770B\u540C\u6B65\u72B6\u6001",
       callback: () => {
         const n = Object.keys(this.files).length;
-        new import_obsidian16.Notice(
+        new import_obsidian17.Notice(
           `rev=${this.settings.lastRev}\uFF5C\u8DDF\u8E2A ${n} \u4E2A\u6587\u4EF6\uFF5C\u4E0A\u6B21\u540C\u6B65 ${this.settings.lastSync ? new Date(this.settings.lastSync).toLocaleString() : "\u4ECE\u672A"}`
         );
       }
@@ -3483,7 +3736,7 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian16.Plugin {
     try {
       this.registerEvent(
         this.app.workspace.on("file-open", (f) => {
-          if (f instanceof import_obsidian16.TFile) void this.checkOpenFileConflict(f);
+          if (f instanceof import_obsidian17.TFile) void this.checkOpenFileConflict(f);
         })
       );
     } catch (e) {
@@ -3576,20 +3829,20 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian16.Plugin {
       }
     };
     watch("modify", (f) => {
-      if (f instanceof import_obsidian16.TFile) this.noteChange(f.path);
+      if (f instanceof import_obsidian17.TFile) this.noteChange(f.path);
     });
     watch("create", (f) => {
       var _a;
-      if (f instanceof import_obsidian16.TFile) this.noteChange(f.path);
-      else if (f instanceof import_obsidian16.TFolder || Array.isArray(f == null ? void 0 : f.children)) this.noteFolderCreate(String((_a = f == null ? void 0 : f.path) != null ? _a : ""));
+      if (f instanceof import_obsidian17.TFile) this.noteChange(f.path);
+      else if (f instanceof import_obsidian17.TFolder || Array.isArray(f == null ? void 0 : f.children)) this.noteFolderCreate(String((_a = f == null ? void 0 : f.path) != null ? _a : ""));
     });
     watch("delete", (f) => {
       if (f == null ? void 0 : f.path) this.noteDeleted(f.path);
     });
     watch("rename", (f, oldPath) => {
       var _a, _b;
-      if (f instanceof import_obsidian16.TFolder || Array.isArray(f == null ? void 0 : f.children)) this.noteFolderRename(String((_a = f == null ? void 0 : f.path) != null ? _a : ""), oldPath);
-      else if (f instanceof import_obsidian16.TFile || typeof (f == null ? void 0 : f.extension) === "string") this.noteRename(String((_b = f == null ? void 0 : f.path) != null ? _b : ""), oldPath);
+      if (f instanceof import_obsidian17.TFolder || Array.isArray(f == null ? void 0 : f.children)) this.noteFolderRename(String((_a = f == null ? void 0 : f.path) != null ? _a : ""), oldPath);
+      else if (f instanceof import_obsidian17.TFile || typeof (f == null ? void 0 : f.extension) === "string") this.noteRename(String((_b = f == null ? void 0 : f.path) != null ? _b : ""), oldPath);
     });
   }
   isSelfEvent(path) {
@@ -3794,7 +4047,7 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian16.Plugin {
     const localFiles = this.app.vault.getFiles();
     const localFolders = /* @__PURE__ */ new Set();
     for (const f of this.app.vault.getAllLoadedFiles()) {
-      if (f instanceof import_obsidian16.TFolder) localFolders.add(f.path);
+      if (f instanceof import_obsidian17.TFolder) localFolders.add(f.path);
     }
     for (const f of localFiles) {
       if (this.isUnpushablePath(f.path)) continue;
@@ -3851,7 +4104,7 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian16.Plugin {
       try {
         const a = this.app.vault.getAbstractFileByPath(r.from);
         const b = this.app.vault.getAbstractFileByPath(r.to);
-        if (a instanceof import_obsidian16.TFile && b instanceof import_obsidian16.TFile && a.stat.size === b.stat.size) {
+        if (a instanceof import_obsidian17.TFile && b instanceof import_obsidian17.TFile && a.stat.size === b.stat.size) {
           const ha = await this.hashOf(await this.app.vault.readBinary(a), a.path);
           const hb = await this.hashOf(await this.app.vault.readBinary(b), b.path);
           same = !!ha && ha === hb;
@@ -3888,7 +4141,7 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian16.Plugin {
   async settleDeleteIntent(p) {
     const af = this.app.vault.getAbstractFileByPath(p);
     if (!af) return;
-    const isFolder = af instanceof import_obsidian16.TFolder || !(af instanceof import_obsidian16.TFile) && (Array.isArray(af.children) || !!this.folders[p]);
+    const isFolder = af instanceof import_obsidian17.TFolder || !(af instanceof import_obsidian17.TFile) && (Array.isArray(af.children) || !!this.folders[p]);
     if (isFolder) {
       let counts;
       try {
@@ -3911,7 +4164,7 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian16.Plugin {
       return;
     }
     this.dirtyDeleted.delete(p);
-    if (af instanceof import_obsidian16.TFile) {
+    if (af instanceof import_obsidian17.TFile) {
       const rec = this.files[p];
       let same = false;
       if (rec) {
@@ -3969,7 +4222,7 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian16.Plugin {
       this.stopWatch();
       this.restartTimer();
       this.setStatus("\u4E91\u540C\u6B65 \xB7 \u5B9E\u65F6\u964D\u7EA7\uFF0C\u6BCF 5 \u5206\u949F\u68C0\u67E5");
-      new import_obsidian16.Notice("\u5B9E\u65F6\u540C\u6B65\u8FDE\u7EED\u5931\u8D25\uFF0C\u5DF2\u964D\u7EA7\u4E3A\u6BCF 5 \u5206\u949F\u68C0\u67E5\uFF1B\u6062\u590D\u540E\u81EA\u52A8\u56DE\u5230\u5B9E\u65F6", 8e3);
+      new import_obsidian17.Notice("\u5B9E\u65F6\u540C\u6B65\u8FDE\u7EED\u5931\u8D25\uFF0C\u5DF2\u964D\u7EA7\u4E3A\u6BCF 5 \u5206\u949F\u68C0\u67E5\uFF1B\u6062\u590D\u540E\u81EA\u52A8\u56DE\u5230\u5B9E\u65F6", 8e3);
       return false;
     }
     return true;
@@ -4004,7 +4257,7 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian16.Plugin {
         } else if (res.status === 401 || res.status === 403) {
           this.stopWatch();
           this.setStatus("\u4E91\u540C\u6B65 \xB7 \u4EE4\u724C\u5931\u6548");
-          new import_obsidian16.Notice("\u540C\u6B65\u4EE4\u724C\u5DF2\u5931\u6548\uFF08401/403\uFF09\uFF0C\u5B9E\u65F6\u540C\u6B65\u5DF2\u505C\u6B62\uFF1B\u8BF7\u5230\u63D2\u4EF6\u8BBE\u7F6E\u66F4\u65B0\u4EE4\u724C", 12e3);
+          new import_obsidian17.Notice("\u540C\u6B65\u4EE4\u724C\u5DF2\u5931\u6548\uFF08401/403\uFF09\uFF0C\u5B9E\u65F6\u540C\u6B65\u5DF2\u505C\u6B62\uFF1B\u8BF7\u5230\u63D2\u4EF6\u8BBE\u7F6E\u66F4\u65B0\u4EE4\u724C", 12e3);
           return;
         } else if (isSoftWatchHttpStatus(res.status)) {
           await sleep(1200);
@@ -4030,50 +4283,25 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian16.Plugin {
   }
   /* --------------------------- 请求 --------------------------- */
   url(p) {
-    if (/^https?:\/\//i.test(p)) return p;
-    return this.settings.serverUrl.replace(/\/+$/, "") + p;
+    return url(this, p);
   }
   headers() {
-    const h = {};
-    if (this.settings.token) h["X-Sync-Token"] = this.settings.token;
-    if (this.settings.deviceId) h["X-Device-Id"] = this.settings.deviceId;
-    if (this.settings.deviceName) h["X-Device-Name"] = this.settings.deviceName;
-    const platform = this.platformName();
-    if (platform) h["X-Device-Platform"] = platform;
-    return h;
+    return headers(this);
   }
   /** 服务器用来显示“什么设备”，不追求精确 */
   platformName() {
-    var _a, _b;
-    const ua = String((_b = (_a = globalThis.navigator) == null ? void 0 : _a.userAgent) != null ? _b : "");
-    if (/iPad/i.test(ua)) return "iPadOS";
-    if (/iPhone|iPod/i.test(ua)) return "iOS";
-    if (/Android/i.test(ua)) return "Android";
-    if (/Macintosh|Mac OS X/i.test(ua)) return "macOS";
-    if (/Windows/i.test(ua)) return "Windows";
-    if (/Linux/i.test(ua)) return "Linux";
-    return "";
+    return platformName(this);
   }
   /** 绝对地址（GitHub）不带同步令牌，避免把令牌发给第三方 */
   headersFor(p) {
-    if (/^https?:\/\//i.test(p)) return {};
-    return this.headers();
+    return headersFor(this, p);
   }
   /**
    * 带超时的请求。iOS 切后台会把 JS 冻住，请求既不返回也不报错，
    * 没有超时的话 syncing 会永远卡在 true，回前台就再也不同步了。
    */
   async req(opt, timeoutMs) {
-    let timer = null;
-    const timeout = new Promise((_, reject) => {
-      timer = globalThis.setTimeout(() => reject(new Error("\u7F51\u7EDC\u8D85\u65F6\uFF08\u8FDE\u63A5\u88AB\u6302\u8D77\uFF09")), timeoutMs);
-    });
-    try {
-      return await Promise.race([(0, import_obsidian16.requestUrl)(opt), timeout]);
-    } finally {
-      globalThis.clearTimeout(timer);
-      this.lastTick = Date.now();
-    }
+    return req(this, opt, timeoutMs);
   }
   /** 网络抖动重试 3 次；4xx 是逻辑错误，重试没意义，直接抛。429 例外：它是限流，等一会儿再来。 */
   async withRetry(fn) {
@@ -4139,208 +4367,73 @@ var _CloudMergeSync = class _CloudMergeSync extends import_obsidian16.Plugin {
     }
   }
   async getJson(p, timeoutMs = 3e4) {
-    return this.withRetry(async () => {
-      const res = await this.req({ url: this.url(p), method: "GET", headers: this.headersFor(p), throw: false }, timeoutMs);
-      if (res.status >= 400) throw new Error(`${p} -> HTTP ${res.status}`);
-      return res.json;
-    });
+    return getJson(this, p, timeoutMs);
   }
   async getBin(p, timeoutMs = 12e4) {
-    return this.withRetry(async () => {
-      const res = await this.req({ url: this.url(p), method: "GET", headers: this.headersFor(p), throw: false }, timeoutMs);
-      if (res.status >= 400) throw new Error(`${p} -> HTTP ${res.status}`);
-      return res.arrayBuffer;
-    });
+    return getBin(this, p, timeoutMs);
   }
   async getText(p, timeoutMs = 6e4) {
-    return this.withRetry(async () => {
-      var _a;
-      const res = await this.req({ url: this.url(p), method: "GET", headers: this.headersFor(p), throw: false }, timeoutMs);
-      if (res.status >= 400) throw new Error(`${p} -> HTTP ${res.status}`);
-      return String((_a = res.text) != null ? _a : "");
-    });
+    return getText(this, p, timeoutMs);
   }
   /**
    * 0.11.7：分块上传的「文件名 百分比」只写桌面状态栏。
    * 手机底栏若正在显示紧凑进度（↓/↑ ✓ ○ 网速），保留紧凑进度，不让它被文件名百分比整行替换。
    */
   showChunkStatus(text) {
-    var _a, _b;
-    if (this.progress.phase && this.progress.phase !== "scan") {
-      this.paint(true);
-      (_b = (_a = this.statusEl) == null ? void 0 : _a.setText) == null ? void 0 : _b.call(_a, text);
-      return;
-    }
-    this.setStatus(text);
+    return showChunkStatus(this, text);
   }
   /** 新速度算得出就更新并返回；算不出（窗口内没有新字节）就返回上一次的速度 */
   displaySpeedBps() {
-    const sp = computeSpeedBps(this.speedSamples);
-    if (sp != null && Number.isFinite(sp) && sp > 0) this.lastSpeedBps = sp;
-    return this.lastSpeedBps;
+    return displaySpeedBps(this);
   }
   fmtBytes(n) {
-    if (n >= 1048576) return (n / 1048576).toFixed(1) + "MB";
-    if (n >= 1024) return Math.round(n / 1024) + "KB";
-    return Math.max(0, Math.round(n)) + "B";
+    return fmtBytes(this, n);
   }
   /** 「同步中 · 下载 已同步 1234 / 待同步 614 · 120KB/s」 */
   progressText() {
-    const p = this.progress;
-    if (!p.phase) return "";
-    const speedBps = p.phase === "scan" ? null : this.displaySpeedBps();
-    return formatProgressStatus({
-      phase: p.phase,
-      done: p.done,
-      total: p.total,
-      speedBps
-    });
+    return progressText(this);
   }
   noteTransferBytes(n) {
-    if (!this.syncing) return;
-    if (!Number.isFinite(n) || n <= 0) return;
-    this.transferBytes += n;
+    return noteTransferBytes(this, n);
   }
   /** 同步结束后的底栏短句：「已同步 10:52 · 上传 2 / 下载 5」；有失败则「部分完成，N 个失败」 */
   syncResultStatus(s, issues = "") {
-    const time = new Date(this.settings.lastSync || Date.now()).toLocaleTimeString().slice(0, 5);
-    const parts = [];
-    if (s.push) parts.push(`\u4E0A\u4F20 ${s.push}`);
-    if (s.pull) parts.push(`\u4E0B\u8F7D ${s.pull}`);
-    if (s.del) parts.push(`\u5220\u9664 ${s.del}`);
-    if (s.conflict) parts.push(`\u51B2\u7A81 ${s.conflict}`);
-    const tail = parts.length ? " \xB7 " + parts.join(" / ") : "";
-    if (s.failed) return `\u4E91\u540C\u6B65 \xB7 \u90E8\u5206\u5B8C\u6210\uFF0C${s.failed} \u4E2A\u5931\u8D25${tail}`;
-    if (issues) return `\u4E91\u540C\u6B65 \xB7 \u5DF2\u540C\u6B65 ${time}${tail} \xB7 ${issues}`;
-    return `\u4E91\u540C\u6B65 \xB7 \u5DF2\u540C\u6B65 ${time}${tail}`;
+    return syncResultStatus(this, s, issues);
   }
   /** 状态栏 + 手机文件数底栏一起刷新，200ms 节流 */
   paint(force = false) {
-    if (!this.progress.phase) return;
-    const now = Date.now();
-    if (!force && now - this.lastPaint < 200) return;
-    this.lastPaint = now;
-    if (this.progress.phase !== "scan") {
-      this.speedSamples = pushSpeedSample(this.speedSamples, this.transferBytes, now);
-    }
-    const text = this.progressText();
-    const p = this.progress;
-    const parts = compactProgressParts({
-      phase: p.phase,
-      done: p.done,
-      total: p.total,
-      speedBps: p.phase === "scan" ? null : this.displaySpeedBps()
-    });
-    this.setStatus("\u4E91\u540C\u6B65 \xB7 " + text, { explorerParts: parts.length ? parts : null });
+    return paint(this, force);
   }
   setStatus(text, opts) {
-    var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j;
-    this.lastStatusText = text;
-    this.explorerProgressParts = (_a = opts == null ? void 0 : opts.explorerParts) != null ? _a : null;
-    try {
-      (_b = this.statusEl) == null ? void 0 : _b.setText(text);
-    } catch (e) {
-    }
-    this.paintExplorerStatus(text);
-    try {
-      (_d = (_c = this.ribbonEl) == null ? void 0 : _c.setAttribute) == null ? void 0 : _d.call(_c, "aria-label", text);
-      (_f = (_e = this.ribbonEl) == null ? void 0 : _e.setAttribute) == null ? void 0 : _f.call(_e, "title", text);
-      if (text.includes("\u540C\u6B65\u4E2D") || text.includes("\u540E\u53F0\u5DF2\u6682\u505C")) (_h = (_g = this.ribbonEl) == null ? void 0 : _g.addClass) == null ? void 0 : _h.call(_g, "cms-ribbon-busy");
-      else (_j = (_i = this.ribbonEl) == null ? void 0 : _i.removeClass) == null ? void 0 : _j.call(_i, "cms-ribbon-busy");
-    } catch (e) {
-    }
+    return setStatus(this, text, opts);
   }
   /** 把状态写到手机抽屉「N 个文件，M 个文件夹」旁；找不到底栏不报错 */
   paintExplorerStatus(text) {
-    try {
-      this.attachExplorerStatus();
-      const el = this.explorerStatusEl;
-      if (!el) return;
-      const short = text.replace(/^云同步 · /, "");
-      this.writeExplorerStatus(el, short);
-      this.applyExplorerStatusClasses(el, short);
-    } catch (e) {
-    }
+    return paintExplorerStatus(this, text);
   }
   /** 底栏颜色状态（按原来的长句判断）：失败红、进行中紫、完成灰 */
   applyExplorerStatusClasses(el, short) {
-    var _a, _b, _c, _d, _e, _f, _g, _h;
-    (_b = (_a = el.classList) == null ? void 0 : _a.remove) == null ? void 0 : _b.call(_a, "is-busy", "is-error", "is-ok");
-    if (short.includes("\u5931\u8D25") || short.includes("\u4E2D\u65AD") || short.includes("\u4EE4\u724C")) {
-      (_d = (_c = el.classList) == null ? void 0 : _c.add) == null ? void 0 : _d.call(_c, "is-error");
-    } else if (short.includes("\u540C\u6B65\u4E2D") || short.includes("\u540E\u53F0\u5DF2\u6682\u505C") || short.includes("\u91CD\u8BD5") || short.includes("\u53D6\u6D88")) {
-      (_f = (_e = el.classList) == null ? void 0 : _e.add) == null ? void 0 : _f.call(_e, "is-busy");
-    } else if (short.includes("\u5DF2\u540C\u6B65") || short.includes("\u5F85\u547D") || /\d{1,2}:\d{2}/.test(short)) {
-      (_h = (_g = el.classList) == null ? void 0 : _g.add) == null ? void 0 : _h.call(_g, "is-ok");
-    }
+    return applyExplorerStatusClasses(this, el, short);
   }
   /**
    * 写底栏内容：进度中用紧凑分段（↓ ✓35 ○76 120KB/s，分段上色），其他状态仍是纯文本。
    * 颜色状态类仍按原来的长句判断，所以「同步中」去掉后进度照样是紫色。
    */
   writeExplorerStatus(el, short) {
-    renderExplorerStatusContent(el, {
-      text: short,
-      parts: this.explorerProgressParts,
-      ariaLabel: short
-    });
+    return writeExplorerStatus(this, el, short);
   }
   /**
    * 挂到 .workspace-drawer-header-info（手机左侧抽屉文件数那一行）。
    * 桌面没有这个节点时静默跳过；抽屉重建后靠 MutationObserver / layout-change 补回。
    */
   attachExplorerStatus() {
-    if (typeof document === "undefined") return;
-    try {
-      const host = findExplorerCountHost(document);
-      if (!host) {
-        this.explorerStatusEl = null;
-        return;
-      }
-      const el = ensureExplorerSyncStatusEl(host);
-      this.explorerStatusEl = el;
-      if (el && this.lastStatusText) {
-        const short = this.lastStatusText.replace(/^云同步 · /, "");
-        this.writeExplorerStatus(el, short);
-        this.applyExplorerStatusClasses(el, short);
-      }
-      this.ensureExplorerStatusObserver();
-    } catch (e) {
-      this.explorerStatusEl = null;
-    }
+    return attachExplorerStatus(this);
   }
   ensureExplorerStatusObserver() {
-    if (typeof MutationObserver === "undefined" || typeof document === "undefined") return;
-    if (this.explorerStatusObserver) return;
-    try {
-      const obs = new MutationObserver(() => {
-        var _a;
-        const host = findExplorerCountHost(document);
-        const missing = !host || !this.explorerStatusEl || !((_a = host.contains) == null ? void 0 : _a.call(host, this.explorerStatusEl));
-        if (!missing) return;
-        globalThis.setTimeout(() => {
-          this.attachExplorerStatus();
-          if (this.lastStatusText) this.paintExplorerStatus(this.lastStatusText);
-        }, 0);
-      });
-      obs.observe(document.body, { childList: true, subtree: true });
-      this.explorerStatusObserver = obs;
-    } catch (e) {
-      this.explorerStatusObserver = null;
-    }
+    return ensureExplorerStatusObserver(this);
   }
   detachExplorerStatus() {
-    var _a, _b, _c, _d;
-    try {
-      (_b = (_a = this.explorerStatusObserver) == null ? void 0 : _a.disconnect) == null ? void 0 : _b.call(_a);
-    } catch (e) {
-    }
-    this.explorerStatusObserver = null;
-    try {
-      (_d = (_c = this.explorerStatusEl) == null ? void 0 : _c.remove) == null ? void 0 : _d.call(_c);
-    } catch (e) {
-    }
-    this.explorerStatusEl = null;
+    return detachExplorerStatus(this);
   }
   /** 取消当前轮：推进 runToken，让所有循环在下一个检查点退出 */
   cancelSync() {
@@ -4386,7 +4479,7 @@ ${this.settings.vaultId}`;
         this.fullRescan = true;
         this.pendingFullReconcile = true;
         await this.persist();
-        new import_obsidian16.Notice("\u9996\u6B21\u542F\u7528\u8FDE\u63A5\u6821\u9A8C\uFF0C\u5DF2\u91CD\u7F6E\u540C\u6B65\u6E38\u6807\u5E76\u5168\u91CF\u5BF9\u8D26\u4E00\u6B21", 8e3);
+        new import_obsidian17.Notice("\u9996\u6B21\u542F\u7528\u8FDE\u63A5\u6821\u9A8C\uFF0C\u5DF2\u91CD\u7F6E\u540C\u6B65\u6E38\u6807\u5E76\u5168\u91CF\u5BF9\u8D26\u4E00\u6B21", 8e3);
       }
       return;
     }
@@ -4418,7 +4511,7 @@ ${this.settings.vaultId}`;
     await this.persist();
     await this.persistQueue();
     this.refreshConflictBadge();
-    new import_obsidian16.Notice("\u670D\u52A1\u5668\u6216\u4ED3\u5E93\u5DF2\u53D8\u66F4\uFF0C\u5DF2\u91CD\u7F6E\u540C\u6B65\u7D22\u5F15\uFF1B\u672C\u8F6E\u4F1A\u5168\u91CF\u62C9\u53D6", 8e3);
+    new import_obsidian17.Notice("\u670D\u52A1\u5668\u6216\u4ED3\u5E93\u5DF2\u53D8\u66F4\uFF0C\u5DF2\u91CD\u7F6E\u540C\u6B65\u7D22\u5F15\uFF1B\u672C\u8F6E\u4F1A\u5168\u91CF\u62C9\u53D6", 8e3);
   }
   /** 只读闸门（D2）：回滚/换库/墓碑过期时停同步，等用户确认；状态持久化，重启不丢 */
   async setReadOnlyGate(reason, serverEpoch = "") {
@@ -4431,7 +4524,7 @@ ${this.settings.vaultId}`;
     await this.persistQueue();
     this.setStatus("\u4E91\u540C\u6B65 \xB7 \u9700\u786E\u8BA4");
     const why = reason === "epoch" ? "\u670D\u52A1\u5668\u4ED3\u5E93\u88AB\u91CD\u5EFA\uFF08\u6362\u5E93\uFF09" : reason === "rollback" ? "\u670D\u52A1\u5668\u7248\u672C\u56DE\u9000" : "\u79BB\u7EBF\u8FC7\u4E45\uFF0C\u90E8\u5206\u5220\u9664\u8BB0\u5F55\u5DF2\u8FC7\u671F";
-    new import_obsidian16.Notice(
+    new import_obsidian17.Notice(
       `\u540C\u6B65\u4FDD\u62A4\uFF1A${why}\u3002\u786E\u8BA4\u524D\u4E0D\u4F1A\u63A8\u9001\u6216\u5220\u9664\u3002\u8BF7\u8FD0\u884C\u547D\u4EE4\u300C\u786E\u8BA4\u5E76\u91CD\u5EFA\u540C\u6B65\u57FA\u7EBF\u300D\u6216\u5728\u8BBE\u7F6E\u91CC\u70B9\u6309\u94AE\u6062\u590D\u3002`,
       15e3
     );
@@ -4439,7 +4532,7 @@ ${this.settings.vaultId}`;
   /** 用户确认后重建基线：采纳新 epoch、游标归零、跑一次全量（保留 files 索引，同 hash 不重下） */
   async confirmRebuildBaseline() {
     if (!this.readOnlyGate) {
-      new import_obsidian16.Notice("\u5F53\u524D\u6CA1\u6709\u5F85\u786E\u8BA4\u7684\u540C\u6B65\u4FDD\u62A4");
+      new import_obsidian17.Notice("\u5F53\u524D\u6CA1\u6709\u5F85\u786E\u8BA4\u7684\u540C\u6B65\u4FDD\u62A4");
       return;
     }
     if (this.pendingEpoch) this.vaultEpoch = this.pendingEpoch;
@@ -4495,29 +4588,29 @@ ${this.settings.vaultId}`;
     var _a, _b, _c, _d;
     if (this.readOnlyGate) {
       this.setStatus("\u4E91\u540C\u6B65 \xB7 \u9700\u786E\u8BA4");
-      if (manual) new import_obsidian16.Notice("\u540C\u6B65\u4FDD\u62A4\u4E2D\uFF1A\u8BF7\u5148\u8FD0\u884C\u300C\u786E\u8BA4\u5E76\u91CD\u5EFA\u540C\u6B65\u57FA\u7EBF\u300D", 8e3);
+      if (manual) new import_obsidian17.Notice("\u540C\u6B65\u4FDD\u62A4\u4E2D\uFF1A\u8BF7\u5148\u8FD0\u884C\u300C\u786E\u8BA4\u5E76\u91CD\u5EFA\u540C\u6B65\u57FA\u7EBF\u300D", 8e3);
       return;
     }
     if (this.settings.paused && !manual) return;
     if (this.syncing) {
       this.enqueueSync(manual, quiet, trigger || (manual ? "manual" : ""));
-      if (manual) new import_obsidian16.Notice("\u6B63\u5728\u540C\u6B65\u4E2D\uFF0C\u5B8C\u6210\u540E\u518D\u8DD1\u4E00\u8F6E");
+      if (manual) new import_obsidian17.Notice("\u6B63\u5728\u540C\u6B65\u4E2D\uFF0C\u5B8C\u6210\u540E\u518D\u8DD1\u4E00\u8F6E");
       return;
     }
     if (!this.settings.serverUrl) {
-      if (manual) new import_obsidian16.Notice("\u5148\u5230\u63D2\u4EF6\u8BBE\u7F6E\u91CC\u586B\u670D\u52A1\u5668\u5730\u5740");
+      if (manual) new import_obsidian17.Notice("\u5148\u5230\u63D2\u4EF6\u8BBE\u7F6E\u91CC\u586B\u670D\u52A1\u5668\u5730\u5740");
       return;
     }
     this.cancelRequested = false;
     await this.ensureConnectionState();
     if (this.syncing) {
       this.enqueueSync(manual, quiet, trigger || (manual ? "manual" : ""));
-      if (manual) new import_obsidian16.Notice("\u6B63\u5728\u540C\u6B65\u4E2D\uFF0C\u5B8C\u6210\u540E\u518D\u8DD1\u4E00\u8F6E");
+      if (manual) new import_obsidian17.Notice("\u6B63\u5728\u540C\u6B65\u4E2D\uFF0C\u5B8C\u6210\u540E\u518D\u8DD1\u4E00\u8F6E");
       return;
     }
     if (this.cancelRequested) {
       this.cancelRequested = false;
-      if (manual) new import_obsidian16.Notice("\u5DF2\u53D6\u6D88\u672C\u8F6E\u540C\u6B65", 4e3);
+      if (manual) new import_obsidian17.Notice("\u5DF2\u53D6\u6D88\u672C\u8F6E\u540C\u6B65", 4e3);
       return;
     }
     const legacy = this.settings.schedulerMode === "legacy";
@@ -4625,7 +4718,7 @@ ${this.settings.vaultId}`;
       if (manual && this.settings.conflictPolicy === "manual" && this.conflicts.length > 0) {
         this.showConflicts();
       } else if (!manual && this.settings.conflictPolicy === "manual" && this.conflicts.length > this.conflictNoticeCount) {
-        new import_obsidian16.Notice(
+        new import_obsidian17.Notice(
           `\u6709 ${this.conflicts.length} \u4E2A\u672A\u5904\u7406\u51B2\u7A81\uFF0C\u6253\u5F00\u547D\u4EE4\u9762\u677F\u300C\u67E5\u770B\u672A\u5904\u7406\u7684\u51B2\u7A81\u300D\u5904\u7406`,
           8e3
         );
@@ -4851,27 +4944,27 @@ ${this.settings.vaultId}`;
         this.remoteNotes = (pack == null ? void 0 : pack.source) === "server" && Array.isArray(info == null ? void 0 : info.notes) ? info.notes.map((x) => String(x)) : [];
       }
       if (!remote) {
-        if (!silent || this.updateUserClicked) new import_obsidian16.Notice("\u68C0\u67E5\u66F4\u65B0\u5931\u8D25\uFF1A\u670D\u52A1\u5668\u548C GitHub \u90FD\u8FDE\u4E0D\u4E0A", 6e3);
+        if (!silent || this.updateUserClicked) new import_obsidian17.Notice("\u68C0\u67E5\u66F4\u65B0\u5931\u8D25\uFF1A\u670D\u52A1\u5668\u548C GitHub \u90FD\u8FDE\u4E0D\u4E0A", 6e3);
         return;
       }
       const cur = await this.readDiskVersion();
       const done = (_f = this.settings.installedVersion) != null ? _f : "";
       const baseline = isNewerVersion(done, cur) ? done : cur;
       if (!remote || !isNewerVersion(remote, baseline)) {
-        if (!silent || this.updateUserClicked) new import_obsidian16.Notice(`\u5DF2\u662F\u6700\u65B0\u7248\u672C ${cur}`);
+        if (!silent || this.updateUserClicked) new import_obsidian17.Notice(`\u5DF2\u662F\u6700\u65B0\u7248\u672C ${cur}`);
         return;
       }
       if (this.updateMode() === "notify" && !manual && !this.updateUserClicked) {
-        new import_obsidian16.Notice(`\u53D1\u73B0\u65B0\u7248\u672C ${remote}\uFF0C\u53EF\u5728\u8BBE\u7F6E\u91CC\u624B\u52A8\u66F4\u65B0`, 8e3);
+        new import_obsidian17.Notice(`\u53D1\u73B0\u65B0\u7248\u672C ${remote}\uFF0C\u53EF\u5728\u8BBE\u7F6E\u91CC\u624B\u52A8\u66F4\u65B0`, 8e3);
         return;
       }
       const needApp = String((_h = (_g = pack == null ? void 0 : pack.manifest) == null ? void 0 : _g.minAppVersion) != null ? _h : "");
       const haveApp = String((_i = this.app.appVersion) != null ? _i : "");
       if (needApp && haveApp && isNewerVersion(needApp, haveApp)) {
-        new import_obsidian16.Notice(`\u65B0\u7248\u672C\u9700\u8981 Obsidian ${needApp}\uFF0C\u5F53\u524D\u662F ${haveApp}\uFF0C\u5DF2\u8DF3\u8FC7`, 1e4);
+        new import_obsidian17.Notice(`\u65B0\u7248\u672C\u9700\u8981 Obsidian ${needApp}\uFF0C\u5F53\u524D\u662F ${haveApp}\uFF0C\u5DF2\u8DF3\u8FC7`, 1e4);
         return;
       }
-      updNotice = new import_obsidian16.Notice(`\u6B63\u5728\u66F4\u65B0\u5230 ${remote}\u2026`, 0);
+      updNotice = new import_obsidian17.Notice(`\u6B63\u5728\u66F4\u65B0\u5230 ${remote}\u2026`, 0);
       const expected = String((_j = pack == null ? void 0 : pack.sha256) != null ? _j : "");
       const expectSize = Number((_k = pack == null ? void 0 : pack.size) != null ? _k : 0);
       const buf = await this.getBin(pack.mainUrl, 18e4);
@@ -4916,14 +5009,14 @@ ${this.settings.vaultId}`;
         try {
           new UpdateReadyModal(this, remote).open();
         } catch (e) {
-          new import_obsidian16.Notice(`\u63D2\u4EF6\u5DF2\u66F4\u65B0\u5230 ${remote}\uFF0C\u91CD\u542F Obsidian \u540E\u751F\u6548`, 1e4);
+          new import_obsidian17.Notice(`\u63D2\u4EF6\u5DF2\u66F4\u65B0\u5230 ${remote}\uFF0C\u91CD\u542F Obsidian \u540E\u751F\u6548`, 1e4);
         }
       } else {
-        new import_obsidian16.Notice(`\u63D2\u4EF6\u5DF2\u66F4\u65B0\u5230 ${remote}\uFF0C\u91CD\u542F Obsidian \u540E\u751F\u6548`, 1e4);
+        new import_obsidian17.Notice(`\u63D2\u4EF6\u5DF2\u66F4\u65B0\u5230 ${remote}\uFF0C\u91CD\u542F Obsidian \u540E\u751F\u6548`, 1e4);
       }
     } catch (e) {
       if (!silent || this.updateUserClicked) {
-        new import_obsidian16.Notice(`\u66F4\u65B0\u5931\u8D25\uFF1A${(_l = e == null ? void 0 : e.message) != null ? _l : e}\uFF1B\u53EF\u4EE5\u5728 BRAT \u91CC\u70B9 Check for updates \u66F4\u65B0`, 12e3);
+        new import_obsidian17.Notice(`\u66F4\u65B0\u5931\u8D25\uFF1A${(_l = e == null ? void 0 : e.message) != null ? _l : e}\uFF1B\u53EF\u4EE5\u5728 BRAT \u91CC\u70B9 Check for updates \u66F4\u65B0`, 12e3);
       }
     } finally {
       try {
@@ -5081,15 +5174,15 @@ ${this.settings.vaultId}`;
     var _a, _b, _c, _d, _e, _f, _g, _h;
     try {
       const g = globalThis;
-      const req = (_b = g.require) != null ? _b : (_a = g.window) == null ? void 0 : _a.require;
-      if (!req) return null;
-      const fs = req("fs");
+      const req2 = (_b = g.require) != null ? _b : (_a = g.window) == null ? void 0 : _a.require;
+      if (!req2) return null;
+      const fs = req2("fs");
       const base = (_d = (_c = this.app.vault.adapter) == null ? void 0 : _c.getBasePath) == null ? void 0 : _d.call(_c);
       if (!fs || !base) return null;
       const full = String(base).replace(/[\\/]+$/, "") + "/" + path;
       if (!fs.existsSync(full)) return null;
       const fd = fs.openSync(full, "r");
-      const B = (_h = (_f = g.Buffer) != null ? _f : (_e = g.window) == null ? void 0 : _e.Buffer) != null ? _h : (_g = req("buffer")) == null ? void 0 : _g.Buffer;
+      const B = (_h = (_f = g.Buffer) != null ? _f : (_e = g.window) == null ? void 0 : _e.Buffer) != null ? _h : (_g = req2("buffer")) == null ? void 0 : _g.Buffer;
       if (!B || typeof fs.readSync !== "function") {
         fs.closeSync(fd);
         return null;
@@ -5122,8 +5215,8 @@ ${this.settings.vaultId}`;
     var _a, _b;
     try {
       const g = globalThis;
-      const req = (_b = g.require) != null ? _b : (_a = g.window) == null ? void 0 : _a.require;
-      const crypto = req == null ? void 0 : req("crypto");
+      const req2 = (_b = g.require) != null ? _b : (_a = g.window) == null ? void 0 : _a.require;
+      const crypto = req2 == null ? void 0 : req2("crypto");
       if (!(crypto == null ? void 0 : crypto.createHash)) return "";
       const h = crypto.createHash("sha256");
       for (let off = 0; off < size; off += CHUNK_SIZE) {
@@ -5537,7 +5630,7 @@ ${this.settings.vaultId}`;
     const all = typeof vault.getAllLoadedFiles === "function" ? vault.getAllLoadedFiles() : [];
     const dirs = /* @__PURE__ */ new Set();
     for (const f of all) {
-      if (!(f instanceof import_obsidian16.TFolder) && !Array.isArray(f.children)) continue;
+      if (!(f instanceof import_obsidian17.TFolder) && !Array.isArray(f.children)) continue;
       const p = String((_a = f.path) != null ? _a : "");
       if (!p || p === "/" || this.isExcluded(p)) continue;
       dirs.add(p);
@@ -5660,7 +5753,7 @@ ${this.settings.vaultId}`;
       } catch (e) {
         if (this.isBulkDeleteBlocked(e)) {
           this.stats.failed++;
-          new import_obsidian16.Notice(`\u670D\u52A1\u7AEF\u62D2\u7EDD\u6279\u91CF\u5220\u9664\uFF1A${this.serverErrorText(e)}`, 1e4);
+          new import_obsidian17.Notice(`\u670D\u52A1\u7AEF\u62D2\u7EDD\u6279\u91CF\u5220\u9664\uFF1A${this.serverErrorText(e)}`, 1e4);
           aborted = true;
           break;
         }
@@ -5677,7 +5770,7 @@ ${this.settings.vaultId}`;
             const err = String(
               (_d = info.error) != null ? _d : "\u76EE\u5F55\u91CC\u8FD8\u6709\u672A\u540C\u6B65\u6216\u5DF2\u88AB\u6539\u52A8\u7684\u6587\u4EF6\uFF0C\u5DF2\u4FDD\u7559\uFF1B\u8BF7\u5148\u5904\u7406\u8FD9\u4E9B\u6587\u4EF6"
             );
-            new import_obsidian16.Notice(`\u300C${p}\u300D${err}${childCount > 0 ? `\uFF08\u670D\u52A1\u7AEF\u8FD8\u6709 ${childCount} \u4E2A\u5B58\u6D3B\u5B50\u9879\uFF09` : ""}`, 1e4);
+            new import_obsidian17.Notice(`\u300C${p}\u300D${err}${childCount > 0 ? `\uFF08\u670D\u52A1\u7AEF\u8FD8\u6709 ${childCount} \u4E2A\u5B58\u6D3B\u5B50\u9879\uFF09` : ""}`, 1e4);
           }
           continue;
         }
@@ -5791,8 +5884,8 @@ ${this.settings.vaultId}`;
       if (reader) {
         try {
           const g = globalThis;
-          const req = (_b = g.require) != null ? _b : (_a = g.window) == null ? void 0 : _a.require;
-          const crypto = req == null ? void 0 : req("crypto");
+          const req2 = (_b = g.require) != null ? _b : (_a = g.window) == null ? void 0 : _a.require;
+          const crypto = req2 == null ? void 0 : req2("crypto");
           if (crypto == null ? void 0 : crypto.createHash) {
             const h = crypto.createHash("sha256");
             for (let off = 0; off < size; off += CHUNK_SIZE) {
@@ -5894,7 +5987,7 @@ ${this.settings.vaultId}`;
         continue;
       }
       const af = this.app.vault.getAbstractFileByPath(p);
-      if (!(af instanceof import_obsidian16.TFolder) && !Array.isArray(af == null ? void 0 : af.children)) {
+      if (!(af instanceof import_obsidian17.TFolder) && !Array.isArray(af == null ? void 0 : af.children)) {
         this.folderDirty.delete(p);
         continue;
       }
@@ -5973,7 +6066,7 @@ ${this.settings.vaultId}`;
             if (!waitedForWindow && !waited.has(p)) {
               waitedForWindow = true;
               waited.add(p);
-              new import_obsidian16.Notice("\u670D\u52A1\u7AEF\u6279\u91CF\u5220\u9664\u4FDD\u62A4\uFF1A\u7B49\u5F85 10 \u79D2\u7A97\u53E3\u540E\u7EE7\u7EED\u5220\u9664\u5269\u4F59\u6761\u76EE\u2026", 8e3);
+              new import_obsidian17.Notice("\u670D\u52A1\u7AEF\u6279\u91CF\u5220\u9664\u4FDD\u62A4\uFF1A\u7B49\u5F85 10 \u79D2\u7A97\u53E3\u540E\u7EE7\u7EED\u5220\u9664\u5269\u4F59\u6761\u76EE\u2026", 8e3);
               await sleep(10500);
               if (token !== this.runToken) throw new Error(SUPERSEDED);
               continue;
@@ -6000,7 +6093,7 @@ ${this.settings.vaultId}`;
       } catch (e) {
         if (this.isBulkDeleteBlocked(e)) {
           this.stats.failed++;
-          new import_obsidian16.Notice(`\u670D\u52A1\u7AEF\u62D2\u7EDD\u6279\u91CF\u5220\u9664\uFF1A${this.serverErrorText(e)}`, 1e4);
+          new import_obsidian17.Notice(`\u670D\u52A1\u7AEF\u62D2\u7EDD\u6279\u91CF\u5220\u9664\uFF1A${this.serverErrorText(e)}`, 1e4);
           aborted = true;
           break;
         }
@@ -6084,7 +6177,7 @@ ${this.settings.vaultId}`;
       if (repaired.size) {
         deletes = deletes.filter((p) => !repaired.has(p));
         for (const p of repaired) this.pendingInferredDeletes.delete(p);
-        new import_obsidian16.Notice(
+        new import_obsidian17.Notice(
           `\u68C0\u6D4B\u5230 ${repaired.size} \u4E2A\u672C\u5730\u7F3A\u5931\u7684\u670D\u52A1\u7AEF\u6761\u76EE\uFF0C\u5DF2\u6309\u670D\u52A1\u7AEF\u6E05\u5355\u6838\u5BF9\uFF08\u80FD\u62C9\u56DE\u7684\u5DF2\u62C9\u56DE\uFF0C\u672A\u5220\u9664\u4E91\u7AEF\u6587\u4EF6\uFF09`,
           8e3
         );
@@ -6128,7 +6221,7 @@ ${this.settings.vaultId}`;
       } catch (e) {
         if (this.isBulkDeleteBlocked(e)) {
           this.stats.failed++;
-          new import_obsidian16.Notice(`\u670D\u52A1\u7AEF\u62D2\u7EDD\u6279\u91CF\u5220\u9664\uFF1A${this.serverErrorText(e)}`, 1e4);
+          new import_obsidian17.Notice(`\u670D\u52A1\u7AEF\u62D2\u7EDD\u6279\u91CF\u5220\u9664\uFF1A${this.serverErrorText(e)}`, 1e4);
           break;
         }
         if (this.isFatal(e)) throw e;
@@ -6157,7 +6250,7 @@ ${this.settings.vaultId}`;
       }
       if (this.pullFailed.has(p)) continue;
       const af = this.app.vault.getAbstractFileByPath(p);
-      if (!(af instanceof import_obsidian16.TFile)) {
+      if (!(af instanceof import_obsidian17.TFile)) {
         this.dirty.delete(p);
         if (this.files[p]) this.pendingInferredDeletes.add(p);
         continue;
@@ -6210,7 +6303,7 @@ ${this.settings.vaultId}`;
       const files = this.app.vault.getFiles();
       let loaded = files.length;
       for (const f of this.app.vault.getAllLoadedFiles()) {
-        if (f instanceof import_obsidian16.TFolder || Array.isArray(f == null ? void 0 : f.children)) loaded++;
+        if (f instanceof import_obsidian17.TFolder || Array.isArray(f == null ? void 0 : f.children)) loaded++;
       }
       await this.processInferredFileDeletes(Array.from(this.pendingInferredDeletes), files.length, loaded);
     }
@@ -6311,7 +6404,7 @@ ${this.settings.vaultId}`;
         let same = false;
         if (explicit && rec) {
           const af = this.app.vault.getAbstractFileByPath(p);
-          if (af instanceof import_obsidian16.TFile) {
+          if (af instanceof import_obsidian17.TFile) {
             try {
               same = await this.localMatchesRecord(af, p, rec);
             } catch (e) {
@@ -6378,7 +6471,7 @@ ${this.settings.vaultId}`;
       if (repaired.size) {
         deletes = deletes.filter((p) => !repaired.has(p));
         folderDeletes = folderDeletes.filter((p) => !repaired.has(p));
-        new import_obsidian16.Notice(
+        new import_obsidian17.Notice(
           `\u68C0\u6D4B\u5230 ${repaired.size} \u4E2A\u672C\u5730\u7F3A\u5931\u7684\u670D\u52A1\u7AEF\u6761\u76EE\uFF0C\u5DF2\u6309\u670D\u52A1\u7AEF\u6E05\u5355\u6838\u5BF9\uFF08\u80FD\u62C9\u56DE\u7684\u5DF2\u62C9\u56DE\uFF0C\u672A\u5220\u9664\u4E91\u7AEF\u6587\u4EF6\uFF09`,
           8e3
         );
@@ -6449,7 +6542,7 @@ ${this.settings.vaultId}`;
       } catch (e) {
         if (this.isBulkDeleteBlocked(e)) {
           this.stats.failed++;
-          new import_obsidian16.Notice(`\u670D\u52A1\u7AEF\u62D2\u7EDD\u6279\u91CF\u5220\u9664\uFF1A${this.serverErrorText(e)}`, 1e4);
+          new import_obsidian17.Notice(`\u670D\u52A1\u7AEF\u62D2\u7EDD\u6279\u91CF\u5220\u9664\uFF1A${this.serverErrorText(e)}`, 1e4);
           deleteAborted = true;
           break;
         }
@@ -6602,7 +6695,7 @@ ${this.settings.vaultId}`;
     let files = 0;
     let folders = 0;
     for (const c of kids) {
-      if (c instanceof import_obsidian16.TFolder || Array.isArray(c == null ? void 0 : c.children)) folders++;
+      if (c instanceof import_obsidian17.TFolder || Array.isArray(c == null ? void 0 : c.children)) folders++;
       else files++;
     }
     return { files, folders };
@@ -6621,7 +6714,7 @@ ${this.settings.vaultId}`;
       if (token !== this.runToken) throw new Error(SUPERSEDED);
       if (!this.remoteDeletedDirs.has(p)) continue;
       const af = this.app.vault.getAbstractFileByPath(p);
-      if (!af || !(af instanceof import_obsidian16.TFolder) && !Array.isArray(af.children)) {
+      if (!af || !(af instanceof import_obsidian17.TFolder) && !Array.isArray(af.children)) {
         this.remoteDeletedDirs.delete(p);
         changed = true;
         continue;
@@ -6867,7 +6960,7 @@ ${this.settings.vaultId}`;
       );
       const af2 = this.app.vault.getAbstractFileByPath(e.path);
       const rec2 = this.files[e.path];
-      if (af2 && !(af2 instanceof import_obsidian16.TFile)) return this.skipEntry(e);
+      if (af2 && !(af2 instanceof import_obsidian17.TFile)) return this.skipEntry(e);
       let localChanged = false;
       if (af2 && rec2) {
         localChanged = !await this.localMatchesRecord(af2, e.path, rec2);
@@ -6882,9 +6975,9 @@ ${this.settings.vaultId}`;
         return "applied";
       }
       if (af2 && !rec2) {
-        if (!(af2 instanceof import_obsidian16.TFile)) return this.skipEntry(e);
+        if (!(af2 instanceof import_obsidian17.TFile)) return this.skipEntry(e);
         let rebuilt = false;
-        if (af2 instanceof import_obsidian16.TFile) {
+        if (af2 instanceof import_obsidian17.TFile) {
           try {
             const cur = await this.mtimeOf(e.path);
             rebuilt = cur > Number((_a = e.mtime) != null ? _a : 0) + 5e3;
@@ -6904,7 +6997,7 @@ ${this.settings.vaultId}`;
         this.dirty.delete(e.path);
         return "applied";
       }
-      if (af2 instanceof import_obsidian16.TFile) {
+      if (af2 instanceof import_obsidian17.TFile) {
         this.beginRemoteWrite(e.path);
         this.beginRemoteDelete(e.path);
         try {
@@ -6922,7 +7015,7 @@ ${this.settings.vaultId}`;
     }
     const rec = this.files[e.path];
     const af = this.app.vault.getAbstractFileByPath(e.path);
-    if (rec && rec.hash === e.hash && af instanceof import_obsidian16.TFile) return "noop";
+    if (rec && rec.hash === e.hash && af instanceof import_obsidian17.TFile) return "noop";
     if (af && rec && !await this.localMatchesRecord(af, e.path, rec)) {
       this.dirty.add(e.path);
       return this.skipEntry(e);
@@ -7008,7 +7101,7 @@ ${this.settings.vaultId}`;
     await this.ensureFolder(path);
     this.beginRemoteWrite(path);
     const af = this.app.vault.getAbstractFileByPath(path);
-    if (af instanceof import_obsidian16.TFile) {
+    if (af instanceof import_obsidian17.TFile) {
       await this.app.vault.modifyBinary(af, buf);
     } else {
       try {
@@ -7021,15 +7114,11 @@ ${this.settings.vaultId}`;
   }
   /** 队列变化 500ms 后落盘；只用于待删/待改名这类“丢了会出错”的状态 */
   schedulePersist() {
-    if (this.persistTimer !== null) return;
-    this.persistTimer = globalThis.setTimeout(() => {
-      this.persistTimer = null;
-      void this.persist();
-    }, 500);
+    return schedulePersist(this);
   }
   /* ---------------------- 调度队列持久化（D4） ---------------------- */
   queuePath() {
-    return `${this.pluginDir()}/sync-queue.json`;
+    return queuePath(this);
   }
   /** 读一份队列候选：不存在/损坏 → ok=false；mtime 来自 adapter.stat */
   async readQueueCandidate(adapter, path) {
@@ -7134,11 +7223,7 @@ ${this.settings.vaultId}`;
     return this.queueChain;
   }
   scheduleQueuePersist() {
-    if (this.queuePersistTimer !== null) return;
-    this.queuePersistTimer = globalThis.setTimeout(() => {
-      this.queuePersistTimer = null;
-      void this.persistQueue().catch(() => void 0);
-    }, 1e3);
+    return scheduleQueuePersist(this);
   }
   async flushQueue() {
     if (this.queuePersistTimer !== null) {
@@ -7159,7 +7244,7 @@ ${this.settings.vaultId}`;
     }
   }
   dataPath() {
-    return `${this.pluginDir()}/data.json`;
+    return dataPath(this);
   }
   /** 读一份 data.json 候选：不存在/损坏 → ok=false */
   async readDataCandidate(adapter, path) {
@@ -7243,7 +7328,7 @@ ${this.settings.vaultId}`;
       const data = await this.getJson(q);
       new HistoryModal(this, file.path, data).open();
     } catch (e) {
-      new import_obsidian16.Notice("\u53D6\u5386\u53F2\u5931\u8D25\uFF1A" + ((_a = e == null ? void 0 : e.message) != null ? _a : e), 6e3);
+      new import_obsidian17.Notice("\u53D6\u5386\u53F2\u5931\u8D25\uFF1A" + ((_a = e == null ? void 0 : e.message) != null ? _a : e), 6e3);
     }
   }
   async loadDiff(fromHash, toHash) {
@@ -7274,7 +7359,7 @@ ${this.settings.vaultId}`;
     }
     await this.persist();
     this.refreshConflictBadge();
-    new import_obsidian16.Notice(copyDeleted ? "\u5DF2\u6062\u590D\uFF0C\u6B63\u5728\u62C9\u53D6\u5230\u672C\u5730\u2026" : "\u5DF2\u6062\u590D\u4E3B\u6587\u4EF6\uFF0C\u4F46\u51B2\u7A81\u526F\u672C\u5220\u9664\u5931\u8D25\uFF0C\u53EF\u5728\u51B2\u7A81\u5217\u8868\u91CC\u91CD\u8BD5", 8e3);
+    new import_obsidian17.Notice(copyDeleted ? "\u5DF2\u6062\u590D\uFF0C\u6B63\u5728\u62C9\u53D6\u5230\u672C\u5730\u2026" : "\u5DF2\u6062\u590D\u4E3B\u6587\u4EF6\uFF0C\u4F46\u51B2\u7A81\u526F\u672C\u5220\u9664\u5931\u8D25\uFF0C\u53EF\u5728\u51B2\u7A81\u5217\u8868\u91CC\u91CD\u8BD5", 8e3);
     await this.sync(false, true, true, "restore");
   }
   async restoreFolder(path) {
@@ -7287,7 +7372,7 @@ ${this.settings.vaultId}`;
     });
     await this.persist();
     const n = Number((_a = res == null ? void 0 : res.count) != null ? _a : 0);
-    new import_obsidian16.Notice(n > 1 ? `\u5DF2\u6062\u590D\u6574\u76EE\u5F55\uFF08\u542B ${n - 1} \u4E2A\u5B50\u9879\uFF09\uFF0C\u6B63\u5728\u62C9\u53D6\u5230\u672C\u5730\u2026` : "\u5DF2\u6062\u590D\u6574\u76EE\u5F55\uFF0C\u6B63\u5728\u62C9\u53D6\u5230\u672C\u5730\u2026");
+    new import_obsidian17.Notice(n > 1 ? `\u5DF2\u6062\u590D\u6574\u76EE\u5F55\uFF08\u542B ${n - 1} \u4E2A\u5B50\u9879\uFF09\uFF0C\u6B63\u5728\u62C9\u53D6\u5230\u672C\u5730\u2026` : "\u5DF2\u6062\u590D\u6574\u76EE\u5F55\uFF0C\u6B63\u5728\u62C9\u53D6\u5230\u672C\u5730\u2026");
     await this.sync(false, true, true, "restore");
   }
   showConflicts() {
@@ -7302,12 +7387,12 @@ ${this.settings.vaultId}`;
     const copyPath = String((_a = rec.conflictPath) != null ? _a : "");
     if (!copyPath) return true;
     const af = this.app.vault.getAbstractFileByPath(copyPath);
-    if (af && !(af instanceof import_obsidian16.TFile)) {
-      new import_obsidian16.Notice("\u672C\u5730\u540C\u8DEF\u5F84\u662F\u76EE\u5F55\uFF0C\u4E0D\u80FD\u6309\u51B2\u7A81\u526F\u672C\u5220\u9664\uFF1B\u8BF7\u5148\u786E\u8BA4\u8FD9\u4E2A\u76EE\u5F55\u662F\u4EC0\u4E48", 8e3);
+    if (af && !(af instanceof import_obsidian17.TFile)) {
+      new import_obsidian17.Notice("\u672C\u5730\u540C\u8DEF\u5F84\u662F\u76EE\u5F55\uFF0C\u4E0D\u80FD\u6309\u51B2\u7A81\u526F\u672C\u5220\u9664\uFF1B\u8BF7\u5148\u786E\u8BA4\u8FD9\u4E2A\u76EE\u5F55\u662F\u4EC0\u4E48", 8e3);
       return false;
     }
     let base = (_c = (_b = this.files[copyPath]) == null ? void 0 : _b.hash) != null ? _c : "";
-    if (!base && af instanceof import_obsidian16.TFile) {
+    if (!base && af instanceof import_obsidian17.TFile) {
       try {
         base = await hashForCompare(copyPath, await this.app.vault.readBinary(af));
       } catch (e) {
@@ -7330,19 +7415,19 @@ ${this.settings.vaultId}`;
         );
       }
       if ((res == null ? void 0 : res.status) === "conflict") {
-        new import_obsidian16.Notice("\u526F\u672C\u5728\u670D\u52A1\u7AEF\u5DF2\u7ECF\u53D8\u4E86\uFF0C\u5148\u540C\u6B65\u4E00\u6B21\u518D\u5220", 6e3);
+        new import_obsidian17.Notice("\u526F\u672C\u5728\u670D\u52A1\u7AEF\u5DF2\u7ECF\u53D8\u4E86\uFF0C\u5148\u540C\u6B65\u4E00\u6B21\u518D\u5220", 6e3);
         return false;
       }
       if ((res == null ? void 0 : res.status) === "need-children") {
-        new import_obsidian16.Notice("\u8FD9\u4E2A\u526F\u672C\u8DEF\u5F84\u5728\u670D\u52A1\u7AEF\u662F\u76EE\u5F55\uFF0C\u4E0D\u80FD\u6309\u6587\u4EF6\u5220\u9664", 8e3);
+        new import_obsidian17.Notice("\u8FD9\u4E2A\u526F\u672C\u8DEF\u5F84\u5728\u670D\u52A1\u7AEF\u662F\u76EE\u5F55\uFF0C\u4E0D\u80FD\u6309\u6587\u4EF6\u5220\u9664", 8e3);
         return false;
       }
     } catch (e) {
-      new import_obsidian16.Notice("\u5220\u9664\u526F\u672C\u5931\u8D25\uFF1A" + ((_d = e == null ? void 0 : e.message) != null ? _d : e), 8e3);
+      new import_obsidian17.Notice("\u5220\u9664\u526F\u672C\u5931\u8D25\uFF1A" + ((_d = e == null ? void 0 : e.message) != null ? _d : e), 8e3);
       return false;
     }
     let localRemoved = !af;
-    if (af instanceof import_obsidian16.TFile) {
+    if (af instanceof import_obsidian17.TFile) {
       try {
         this.beginRemoteWrite(copyPath);
         this.beginRemoteDelete(copyPath);
@@ -7361,7 +7446,7 @@ ${this.settings.vaultId}`;
       if (!localRemoved) {
         await this.persist();
         this.refreshConflictBadge();
-        new import_obsidian16.Notice("\u526F\u672C\u5DF2\u4ECE\u4E91\u7AEF\u5220\u9664\uFF0C\u4F46\u672C\u5730\u6587\u4EF6\u5220\u4E0D\u6389\uFF1B\u8BB0\u5F55\u4FDD\u7559\uFF0C\u7A0D\u540E\u53EF\u518D\u8BD5", 8e3);
+        new import_obsidian17.Notice("\u526F\u672C\u5DF2\u4ECE\u4E91\u7AEF\u5220\u9664\uFF0C\u4F46\u672C\u5730\u6587\u4EF6\u5220\u4E0D\u6389\uFF1B\u8BB0\u5F55\u4FDD\u7559\uFF0C\u7A0D\u540E\u53EF\u518D\u8BD5", 8e3);
         return false;
       }
       this.conflicts = this.conflicts.filter((c) => {
@@ -7404,7 +7489,7 @@ ${this.settings.vaultId}`;
     for (const f of copies) {
       const mainPath = this.conflictMainPath(f.path);
       const main = this.app.vault.getAbstractFileByPath(mainPath);
-      if (!(main instanceof import_obsidian16.TFile)) {
+      if (!(main instanceof import_obsidian17.TFile)) {
         kept++;
         continue;
       }
@@ -7489,7 +7574,7 @@ ${this.settings.vaultId}`;
       const list = await this.listDeleted();
       new DeletedModal(this, list).open();
     } catch (e) {
-      new import_obsidian16.Notice("\u53D6\u6700\u8FD1\u5220\u9664\u5931\u8D25\uFF1A" + ((_a = e == null ? void 0 : e.message) != null ? _a : e), 6e3);
+      new import_obsidian17.Notice("\u53D6\u6700\u8FD1\u5220\u9664\u5931\u8D25\uFF1A" + ((_a = e == null ? void 0 : e.message) != null ? _a : e), 6e3);
     }
   }
   async openConflictResolver(file, conflictPath = "") {
@@ -7498,7 +7583,7 @@ ${this.settings.vaultId}`;
     try {
       text = await this.app.vault.read(file);
     } catch (e) {
-      new import_obsidian16.Notice("\u8BFB\u53D6\u6587\u4EF6\u5931\u8D25\uFF1A" + ((_a = e == null ? void 0 : e.message) != null ? _a : e));
+      new import_obsidian17.Notice("\u8BFB\u53D6\u6587\u4EF6\u5931\u8D25\uFF1A" + ((_a = e == null ? void 0 : e.message) != null ? _a : e));
       return;
     }
     const hunks = parseConflictHunks(text);
@@ -7511,7 +7596,7 @@ ${this.settings.vaultId}`;
         new ConflictCompareModal(this, rec).open();
         return;
       }
-      new import_obsidian16.Notice("\u8FD9\u4E2A\u6587\u4EF6\u6CA1\u6709\u51B2\u7A81\u6807\u8BB0\uFF0C\u4E5F\u6CA1\u6709\u627E\u5230\u5BF9\u5E94\u7684\u51B2\u7A81\u526F\u672C\u8BB0\u5F55");
+      new import_obsidian17.Notice("\u8FD9\u4E2A\u6587\u4EF6\u6CA1\u6709\u51B2\u7A81\u6807\u8BB0\uFF0C\u4E5F\u6CA1\u6709\u627E\u5230\u5BF9\u5E94\u7684\u51B2\u7A81\u526F\u672C\u8BB0\u5F55");
       return;
     }
     new ConflictResolveModal(this, file, text, hunks, conflictPath || (rec == null ? void 0 : rec.conflictPath) || "").open();
@@ -7527,7 +7612,7 @@ ${this.settings.vaultId}`;
       const rec = this.conflicts.find((c) => c.path === file.path && !!c.conflictPath);
       if (!hasMarkers && !rec) return;
       this.conflictNoticeAt[file.path] = now;
-      new import_obsidian16.Notice(
+      new import_obsidian17.Notice(
         hasMarkers ? `\u300C${file.path}\u300D\u6709\u672A\u89E3\u51B3\u7684\u51B2\u7A81\uFF0C\u8FD0\u884C\u547D\u4EE4\u9762\u677F\u91CC\u7684\u300C\u89E3\u51B3\u5F53\u524D\u6587\u4EF6\u7684\u51B2\u7A81\u300D` : `\u300C${file.path}\u300D\u6709\u672A\u5904\u7406\u7684\u51B2\u7A81\uFF0C\u672C\u5730\u7A3F\u5728\u526F\u672C\u91CC\uFF1B\u8FD0\u884C\u300C\u89E3\u51B3\u5F53\u524D\u6587\u4EF6\u7684\u51B2\u7A81\u300D\u53EF\u5E76\u6392\u5BF9\u6BD4`,
         1e4
       );
