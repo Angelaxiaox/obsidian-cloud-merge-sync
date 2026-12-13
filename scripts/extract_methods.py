@@ -51,6 +51,8 @@ def method_span(lines, start: int) -> tuple[int, int, str]:
             started = True
             if ch == "<":
                 angle += 1
+            elif ch == "=" and i + 1 < len(window) and window[i + 1] == ">":
+                i += 1
             elif ch == ">":
                 angle -= 1
             elif ch == "(":
@@ -120,7 +122,13 @@ def parse_param_names(params: str) -> list[str]:
     depth = 0
     cur = ""
     parts = []
-    for ch in params:
+    i = 0
+    while i < len(params):
+        ch = params[i]
+        if ch == "=" and i + 1 < len(params) and params[i + 1] == ">":
+            cur += "=>"
+            i += 2
+            continue
         if ch in "<([{":
             depth += 1
         elif ch in ">)]}":
@@ -130,6 +138,7 @@ def parse_param_names(params: str) -> list[str]:
             cur = ""
         else:
             cur += ch
+        i += 1
     if cur.strip():
         parts.append(cur.strip())
     names = []
@@ -180,6 +189,8 @@ def extract_one(lines, name: str):
             started = True
             if ch == "<":
                 angle += 1
+            elif ch == "=" and i + 1 < len(block) and block[i + 1] == ">":
+                i += 1
             elif ch == ">":
                 angle -= 1
             elif ch == "(":
