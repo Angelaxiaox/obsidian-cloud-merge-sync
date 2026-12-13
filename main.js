@@ -6817,6 +6817,20 @@ function detachExplorerStatus(plugin) {
   }
   plugin.explorerStatusEl = null;
 }
+function refreshConflictBadge(plugin) {
+  var _a, _b, _c, _d, _e, _f, _g, _h;
+  try {
+    const n = plugin.conflicts.length;
+    if (n > 0) {
+      (_b = (_a = plugin.ribbonEl) == null ? void 0 : _a.addClass) == null ? void 0 : _b.call(_a, "cms-ribbon-conflict");
+      (_d = (_c = plugin.ribbonEl) == null ? void 0 : _c.setAttribute) == null ? void 0 : _d.call(_c, "aria-label", `\u4E91\u540C\u6B65 \xB7 ${n} \u4E2A\u672A\u5904\u7406\u51B2\u7A81`);
+    } else {
+      (_f = (_e = plugin.ribbonEl) == null ? void 0 : _e.removeClass) == null ? void 0 : _f.call(_e, "cms-ribbon-conflict");
+      (_h = (_g = plugin.ribbonEl) == null ? void 0 : _g.setAttribute) == null ? void 0 : _h.call(_g, "aria-label", "\u4E91\u540C\u6B65\uFF1A\u7ACB\u5373\u540C\u6B65");
+    }
+  } catch (e) {
+  }
+}
 
 // src/plugin/persist.ts
 function schedulePersist(plugin) {
@@ -7629,18 +7643,7 @@ var CloudMergeSync = class extends import_obsidian25.Plugin {
     return cancelSync(this);
   }
   refreshConflictBadge() {
-    var _a, _b, _c, _d, _e, _f, _g, _h;
-    try {
-      const n = this.conflicts.length;
-      if (n > 0) {
-        (_b = (_a = this.ribbonEl) == null ? void 0 : _a.addClass) == null ? void 0 : _b.call(_a, "cms-ribbon-conflict");
-        (_d = (_c = this.ribbonEl) == null ? void 0 : _c.setAttribute) == null ? void 0 : _d.call(_c, "aria-label", `\u4E91\u540C\u6B65 \xB7 ${n} \u4E2A\u672A\u5904\u7406\u51B2\u7A81`);
-      } else {
-        (_f = (_e = this.ribbonEl) == null ? void 0 : _e.removeClass) == null ? void 0 : _f.call(_e, "cms-ribbon-conflict");
-        (_h = (_g = this.ribbonEl) == null ? void 0 : _g.setAttribute) == null ? void 0 : _h.call(_g, "aria-label", "\u4E91\u540C\u6B65\uFF1A\u7ACB\u5373\u540C\u6B65");
-      }
-    } catch (e) {
-    }
+    return refreshConflictBadge(this);
   }
   connectionKey() {
     return connectionKey(this);

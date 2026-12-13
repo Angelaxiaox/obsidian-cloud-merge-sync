@@ -1,10 +1,10 @@
 import type CloudMergeSync from "../cloud-merge-sync";
 import {
+	formatProgressStatus,
+	compactProgressParts,
+	renderExplorerStatusContent,
 	computeSpeedBps,
 	pushSpeedSample,
-	compactProgressParts,
-	formatProgressStatus,
-	renderExplorerStatusContent,
 	findExplorerCountHost,
 	ensureExplorerSyncStatusEl,
 	type CompactProgressPart,
@@ -193,4 +193,19 @@ export function detachExplorerStatus(plugin: CloudMergeSync) : void {
 		/* ignore */
 	}
 	plugin.explorerStatusEl = null;
+}
+
+export function refreshConflictBadge(plugin: CloudMergeSync) : void {
+	try {
+		const n = plugin.conflicts.length;
+		if (n > 0) {
+			plugin.ribbonEl?.addClass?.("cms-ribbon-conflict");
+			plugin.ribbonEl?.setAttribute?.("aria-label", `云同步 · ${n} 个未处理冲突`);
+		} else {
+			plugin.ribbonEl?.removeClass?.("cms-ribbon-conflict");
+			plugin.ribbonEl?.setAttribute?.("aria-label", "云同步：立即同步");
+		}
+	} catch {
+		/* ribbon 不可用就算了 */
+	}
 }

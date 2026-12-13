@@ -798,18 +798,7 @@ export default class CloudMergeSync extends Plugin {
 	}
 
 	refreshConflictBadge(): void {
-		try {
-			const n = this.conflicts.length;
-			if (n > 0) {
-				this.ribbonEl?.addClass?.("cms-ribbon-conflict");
-				this.ribbonEl?.setAttribute?.("aria-label", `云同步 · ${n} 个未处理冲突`);
-			} else {
-				this.ribbonEl?.removeClass?.("cms-ribbon-conflict");
-				this.ribbonEl?.setAttribute?.("aria-label", "云同步：立即同步");
-			}
-		} catch {
-			/* ribbon 不可用就算了 */
-		}
+		return status.refreshConflictBadge(this);
 	}
 
 	connectionKey(): string {
