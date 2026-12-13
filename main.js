@@ -2071,14 +2071,11 @@ function callOp(plugin, name, ...args) {
   if (!fn) throw new Error(`ops.${name} \u5C1A\u672A\u7ED1\u5B9A`);
   return fn(plugin, ...args);
 }
-var ops = new Proxy(
-  {},
-  {
-    get(_t, prop) {
-      return (plugin, ...args) => callOp(plugin, prop, ...args);
-    }
+var ops = new Proxy({}, {
+  get(_t, prop) {
+    return (plugin, ...args) => callOp(plugin, String(prop), ...args);
   }
-);
+});
 
 // src/plugin/errors.ts
 function isFatal(plugin, e) {
@@ -2194,10 +2191,10 @@ async function pathExists(plugin, p) {
   }
 }
 function showLog(plugin) {
-  new LogModal(this).open();
+  new LogModal(plugin).open();
 }
 function showFailedFiles(plugin) {
-  new FailedPathsModal(this).open();
+  new FailedPathsModal(plugin).open();
 }
 async function listDeleted(plugin) {
   var _a;
@@ -2208,7 +2205,7 @@ async function showDeleted(plugin) {
   var _a;
   try {
     const list = await ops.listDeleted(plugin);
-    new DeletedModal(this, list).open();
+    new DeletedModal(plugin, list).open();
   } catch (e) {
     new import_obsidian16.Notice("\u53D6\u6700\u8FD1\u5220\u9664\u5931\u8D25\uFF1A" + ((_a = e == null ? void 0 : e.message) != null ? _a : e), 6e3);
   }
@@ -2945,7 +2942,7 @@ async function revokeToken(plugin, idOrName, name) {
   else await ops.post(plugin, "/v1/tokens", { revoke: nm });
 }
 function showTokens(plugin) {
-  new DeviceTokenModal(this).open();
+  new DeviceTokenModal(plugin).open();
 }
 async function testConnection(plugin) {
   var _a, _b, _c;
@@ -3773,7 +3770,7 @@ async function checkUpdate(plugin, silent, manual = false) {
     updNotice.hide();
     if (!silent || plugin.updates.userClicked) {
       try {
-        new UpdateReadyModal(this, remote).open();
+        new UpdateReadyModal(plugin, remote).open();
       } catch (e) {
         new import_obsidian18.Notice(`\u63D2\u4EF6\u5DF2\u66F4\u65B0\u5230 ${remote}\uFF0C\u91CD\u542F Obsidian \u540E\u751F\u6548`, 1e4);
       }
@@ -6114,7 +6111,7 @@ async function showHistory(plugin, file) {
   try {
     const q = `/v1/versions?vault=${encodeURIComponent(plugin.settings.vaultId)}&path=${encodeURIComponent(file.path)}`;
     const data = await ops.getJson(plugin, q);
-    new HistoryModal(this, file.path, data).open();
+    new HistoryModal(plugin, file.path, data).open();
   } catch (e) {
     new import_obsidian22.Notice("\u53D6\u5386\u53F2\u5931\u8D25\uFF1A" + ((_a = e == null ? void 0 : e.message) != null ? _a : e), 6e3);
   }
@@ -6164,7 +6161,7 @@ async function restoreFolder(plugin, path) {
   await ops.sync(plugin, false, true, true, "restore");
 }
 function showConflicts(plugin) {
-  new ConflictListModal(this).open();
+  new ConflictListModal(plugin).open();
 }
 async function deleteConflictCopy(plugin, rec, removeRecord = true) {
   var _a, _b, _c, _d;
@@ -6345,13 +6342,13 @@ async function openConflictResolver(plugin, file, conflictPath = "") {
   if (!hunks.length) {
     if (rec == null ? void 0 : rec.conflictPath) {
       if (!rec.oursHash) rec.oursHash = (_c = (_b = plugin.index.files[rec.path]) == null ? void 0 : _b.hash) != null ? _c : "";
-      new ConflictCompareModal(this, rec).open();
+      new ConflictCompareModal(plugin, rec).open();
       return;
     }
     new import_obsidian22.Notice("\u8FD9\u4E2A\u6587\u4EF6\u6CA1\u6709\u51B2\u7A81\u6807\u8BB0\uFF0C\u4E5F\u6CA1\u6709\u627E\u5230\u5BF9\u5E94\u7684\u51B2\u7A81\u526F\u672C\u8BB0\u5F55");
     return;
   }
-  new ConflictResolveModal(this, file, text, hunks, conflictPath || (rec == null ? void 0 : rec.conflictPath) || "").open();
+  new ConflictResolveModal(plugin, file, text, hunks, conflictPath || (rec == null ? void 0 : rec.conflictPath) || "").open();
 }
 async function checkOpenFileConflict(plugin, file) {
   var _a;
