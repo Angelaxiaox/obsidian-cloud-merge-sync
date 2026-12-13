@@ -117,6 +117,8 @@ function el(tag: string, opt?: any): any {
 	return node;
 }
 
+export const openedModals: Modal[] = [];
+
 export class Modal {
 	app: any;
 	modalEl: any;
@@ -127,6 +129,7 @@ export class Modal {
 		this.contentEl = el("div");
 	}
 	open(): void {
+		openedModals.push(this);
 		this.onOpen();
 	}
 	close(): void {
