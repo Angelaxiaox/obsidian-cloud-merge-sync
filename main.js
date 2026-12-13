@@ -7214,11 +7214,95 @@ var CloudMergeSync = class extends import_obsidian25.Plugin {
     void this.readDiskVersion();
     this.statusEl = this.addStatusBarItem();
     this.setStatus(this.settings.paused ? "\u4E91\u540C\u6B65 \xB7 \u5DF2\u6682\u505C" : "\u4E91\u540C\u6B65 \xB7 \u5F85\u547D");
+    this.registerRibbon();
+    this.registerCommands();
+    try {
+      this.registerEvent(
+        this.app.workspace.on("file-menu", (menu, file) => {
+          const p = file == null ? void 0 : file.path;
+          if (!p) return;
+          const list = this.getExcludeList();
+          const covered = list.some((x) => p === x || p.startsWith(x + "/"));
+          menu.addItem(
+            (item) => item.setTitle(covered ? "\u4E91\u540C\u6B65\uFF1A\u6062\u590D\u540C\u6B65" : "\u4E91\u540C\u6B65\uFF1A\u4E0D\u540C\u6B65\u8FD9\u4E2A").setIcon(covered ? "refresh-cw" : "eye-off").onClick(async () => {
+              if (covered) {
+                await this.setExcludeList(list.filter((x) => !(p === x || p.startsWith(x + "/"))));
+                new import_obsidian25.Notice(`\u300C${p}\u300D\u5DF2\u6062\u590D\u540C\u6B65`);
+              } else {
+                await this.setExcludeList([...list, p]);
+                new import_obsidian25.Notice(`\u300C${p}\u300D\u5DF2\u6392\u9664\uFF0C\u4E0D\u518D\u4E0A\u4F20\u4E0B\u8F7D`);
+              }
+            })
+          );
+        })
+      );
+    } catch (e) {
+    }
+    this.attachSearchAction();
+    this.attachExplorerStatus();
+    this.registerEvent(
+      this.app.workspace.on("layout-change", () => {
+        this.attachSearchAction();
+        this.attachExplorerStatus();
+      })
+    );
+    this.addSettingTab(new SyncSettingTab(this.app, this));
+    if (typeof window !== "undefined") {
+      this.registerDomEvent(window, "focus", () => this.resumeFromBackground());
+      this.registerDomEvent(window, "online", () => {
+        if (this.settings.autoRetry && !this.syncing)
+          void this.sync(false, this.settings.schedulerMode !== "legacy", true, "online");
+      });
+      this.registerDomEvent(window, "beforeunload", () => {
+        void this.flushQueue();
+      });
+    }
+    if (typeof document !== "undefined") {
+      this.registerDomEvent(document, "visibilitychange", () => {
+        if (document.hidden) {
+          if (this.syncing) {
+            this.backgroundPaused = true;
+            this.setStatus("\u4E91\u540C\u6B65 \xB7 \u540E\u53F0\u5DF2\u6682\u505C");
+          }
+          void this.flushQueue();
+        } else this.resumeFromBackground();
+      });
+    }
+    try {
+      this.registerEvent(this.app.workspace.on("resumed", () => this.resumeFromBackground()));
+    } catch (e) {
+    }
+    this.registerVaultEvents();
+    try {
+      this.registerEvent(
+        this.app.workspace.on("file-open", (f) => {
+          if (f instanceof import_obsidian25.TFile) void this.checkOpenFileConflict(f);
+        })
+      );
+    } catch (e) {
+    }
+    this.app.workspace.onLayoutReady(() => {
+      void (async () => {
+        await this.ensureConnectionState();
+        await this.localReconcile("startup");
+        if (this.settings.serverUrl) void this.sync(false, false, false, "load");
+      })();
+      this.attachSearchAction();
+      this.attachExplorerStatus();
+      this.restartTimer();
+      this.startWatch();
+      globalThis.setTimeout(() => void this.checkUpdate(true), 1e4);
+      this.registerInterval(globalThis.setInterval(() => void this.checkUpdate(true), 6 * 3600 * 1e3));
+    });
+  }
+  registerRibbon() {
     this.ribbonEl = this.addRibbonIcon("refresh-cw", "\u4E91\u540C\u6B65\uFF1A\u7ACB\u5373\u540C\u6B65", () => {
       if (this.conflicts.length) this.showConflicts();
       else void this.sync(false, true, false, "manual");
     });
     this.refreshConflictBadge();
+  }
+  registerCommands() {
     this.addCommand({
       id: "cloud-merge-sync-now",
       name: "\u7ACB\u5373\u540C\u6B65\uFF08\u589E\u91CF\uFF09",
@@ -7286,28 +7370,6 @@ var CloudMergeSync = class extends import_obsidian25.Plugin {
         this.restartTimer();
       }
     });
-    try {
-      this.registerEvent(
-        this.app.workspace.on("file-menu", (menu, file) => {
-          const p = file == null ? void 0 : file.path;
-          if (!p) return;
-          const list = this.getExcludeList();
-          const covered = list.some((x) => p === x || p.startsWith(x + "/"));
-          menu.addItem(
-            (item) => item.setTitle(covered ? "\u4E91\u540C\u6B65\uFF1A\u6062\u590D\u540C\u6B65" : "\u4E91\u540C\u6B65\uFF1A\u4E0D\u540C\u6B65\u8FD9\u4E2A").setIcon(covered ? "refresh-cw" : "eye-off").onClick(async () => {
-              if (covered) {
-                await this.setExcludeList(list.filter((x) => !(p === x || p.startsWith(x + "/"))));
-                new import_obsidian25.Notice(`\u300C${p}\u300D\u5DF2\u6062\u590D\u540C\u6B65`);
-              } else {
-                await this.setExcludeList([...list, p]);
-                new import_obsidian25.Notice(`\u300C${p}\u300D\u5DF2\u6392\u9664\uFF0C\u4E0D\u518D\u4E0A\u4F20\u4E0B\u8F7D`);
-              }
-            })
-          );
-        })
-      );
-    } catch (e) {
-    }
     this.addCommand({
       id: "cloud-merge-sync-status",
       name: "\u67E5\u770B\u540C\u6B65\u72B6\u6001",
@@ -7327,62 +7389,6 @@ var CloudMergeSync = class extends import_obsidian25.Plugin {
       id: "cloud-merge-search-notes",
       name: "\u641C\u7D22\u7B14\u8BB0",
       callback: () => new NoteSearchModal(this).open()
-    });
-    this.attachSearchAction();
-    this.attachExplorerStatus();
-    this.registerEvent(
-      this.app.workspace.on("layout-change", () => {
-        this.attachSearchAction();
-        this.attachExplorerStatus();
-      })
-    );
-    this.addSettingTab(new SyncSettingTab(this.app, this));
-    if (typeof window !== "undefined") {
-      this.registerDomEvent(window, "focus", () => this.resumeFromBackground());
-      this.registerDomEvent(window, "online", () => {
-        if (this.settings.autoRetry && !this.syncing)
-          void this.sync(false, this.settings.schedulerMode !== "legacy", true, "online");
-      });
-      this.registerDomEvent(window, "beforeunload", () => {
-        void this.flushQueue();
-      });
-    }
-    if (typeof document !== "undefined") {
-      this.registerDomEvent(document, "visibilitychange", () => {
-        if (document.hidden) {
-          if (this.syncing) {
-            this.backgroundPaused = true;
-            this.setStatus("\u4E91\u540C\u6B65 \xB7 \u540E\u53F0\u5DF2\u6682\u505C");
-          }
-          void this.flushQueue();
-        } else this.resumeFromBackground();
-      });
-    }
-    try {
-      this.registerEvent(this.app.workspace.on("resumed", () => this.resumeFromBackground()));
-    } catch (e) {
-    }
-    this.registerVaultEvents();
-    try {
-      this.registerEvent(
-        this.app.workspace.on("file-open", (f) => {
-          if (f instanceof import_obsidian25.TFile) void this.checkOpenFileConflict(f);
-        })
-      );
-    } catch (e) {
-    }
-    this.app.workspace.onLayoutReady(() => {
-      void (async () => {
-        await this.ensureConnectionState();
-        await this.localReconcile("startup");
-        if (this.settings.serverUrl) void this.sync(false, false, false, "load");
-      })();
-      this.attachSearchAction();
-      this.attachExplorerStatus();
-      this.restartTimer();
-      this.startWatch();
-      globalThis.setTimeout(() => void this.checkUpdate(true), 1e4);
-      this.registerInterval(globalThis.setInterval(() => void this.checkUpdate(true), 6 * 3600 * 1e3));
     });
   }
   /** 给每个笔记视图的操作栏挂一个放大镜；编辑页和阅读页都有 */

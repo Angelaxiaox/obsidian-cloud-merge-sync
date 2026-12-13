@@ -237,13 +237,116 @@ export default class CloudMergeSync extends Plugin {
 		this.statusEl = this.addStatusBarItem();
 		this.setStatus(this.settings.paused ? "云同步 · 已暂停" : "云同步 · 待命");
 
+		this.registerRibbon();
+		this.registerCommands();
+
+		// 右键文件/文件夹：一键排除或恢复同步
+		try {
+			this.registerEvent(
+				(this.app.workspace as any).on("file-menu", (menu: any, file: any) => {
+					const p: string = file?.path;
+					if (!p) return;
+					const list = this.getExcludeList();
+					const covered = list.some((x) => p === x || p.startsWith(x + "/"));
+					menu.addItem((item: any) =>
+						item
+							.setTitle(covered ? "云同步：恢复同步" : "云同步：不同步这个")
+							.setIcon(covered ? "refresh-cw" : "eye-off")
+							.onClick(async () => {
+								if (covered) {
+									// 去掉覆盖它的那一条（可能是它的上级目录）
+									await this.setExcludeList(list.filter((x) => !(p === x || p.startsWith(x + "/"))));
+									new Notice(`「${p}」已恢复同步`);
+								} else {
+									await this.setExcludeList([...list, p]);
+									new Notice(`「${p}」已排除，不再上传下载`);
+								}
+							})
+					);
+				})
+			);
+		} catch {
+			/* 极老版本没有 file-menu，忽略 */
+		}
+
+		this.attachSearchAction();
+		this.attachExplorerStatus();
+		this.registerEvent(
+			(this.app.workspace as any).on("layout-change", () => {
+				this.attachSearchAction();
+				this.attachExplorerStatus();
+			})
+		);
+
+		this.addSettingTab(new SyncSettingTab(this.app, this));
+
+		// 切回窗口/前台就同步一次 —— 观感上接近实时，且不依赖长连接
+		if (typeof window !== "undefined") {
+			this.registerDomEvent(window, "focus", () => this.resumeFromBackground());
+			this.registerDomEvent(window, "online", () => {
+				if (this.settings.autoRetry && !this.syncing)
+					void this.sync(false, this.settings.schedulerMode !== "legacy", true, "online");
+			});
+			this.registerDomEvent(window, "beforeunload", () => {
+				void this.flushQueue();
+			});
+		}
+		if (typeof document !== "undefined") {
+			this.registerDomEvent(document, "visibilitychange", () => {
+				if (document.hidden) {
+					if (this.syncing) {
+						this.backgroundPaused = true;
+						this.setStatus("云同步 · 后台已暂停");
+					}
+					void this.flushQueue();
+				} else this.resumeFromBackground();
+			});
+		}
+		// iOS 上 visibilitychange 不一定触发，Obsidian 自己的 resumed 更可靠
+		try {
+			this.registerEvent((this.app.workspace as any).on("resumed", () => this.resumeFromBackground()));
+		} catch {
+			/* 老版本没有这个事件 */
+		}
+
+		this.registerVaultEvents();
+		try {
+			this.registerEvent(
+				(this.app.workspace as any).on("file-open", (f: any) => {
+					if (f instanceof TFile) void this.checkOpenFileConflict(f);
+				})
+			);
+		} catch {
+			/* 老版本没有 file-open */
+		}
+
+		this.app.workspace.onLayoutReady(() => {
+			void (async () => {
+				// 启动对账：补回关闭期间的外部改动、校验队列（A3），离线可执行
+				await this.ensureConnectionState();
+				await this.localReconcile("startup");
+				if (this.settings.serverUrl) void this.sync(false, false, false, "load");
+			})();
+			this.attachSearchAction();
+			this.attachExplorerStatus();
+			this.restartTimer();
+			this.startWatch();
+			// 启动后 10 秒查一次更新，之后每 6 小时一次
+			globalThis.setTimeout(() => void this.checkUpdate(true), 10000);
+			this.registerInterval(globalThis.setInterval(() => void this.checkUpdate(true), 6 * 3600 * 1000));
+		});
+	}
+
+	registerRibbon(): void {
 		// 有未处理冲突时，点 ribbon 先处理冲突；没有冲突才是“立即同步”（增量，D9）。
 		this.ribbonEl = this.addRibbonIcon("refresh-cw", "云同步：立即同步", () => {
 			if (this.conflicts.length) this.showConflicts();
 			else void this.sync(false, true, false, "manual");
 		});
 		this.refreshConflictBadge();
+	}
 
+	registerCommands(): void {
 		this.addCommand({
 			id: "cloud-merge-sync-now",
 			name: "立即同步（增量）",
@@ -321,35 +424,6 @@ export default class CloudMergeSync extends Plugin {
 			},
 		});
 
-		// 右键文件/文件夹：一键排除或恢复同步
-		try {
-			this.registerEvent(
-				(this.app.workspace as any).on("file-menu", (menu: any, file: any) => {
-					const p: string = file?.path;
-					if (!p) return;
-					const list = this.getExcludeList();
-					const covered = list.some((x) => p === x || p.startsWith(x + "/"));
-					menu.addItem((item: any) =>
-						item
-							.setTitle(covered ? "云同步：恢复同步" : "云同步：不同步这个")
-							.setIcon(covered ? "refresh-cw" : "eye-off")
-							.onClick(async () => {
-								if (covered) {
-									// 去掉覆盖它的那一条（可能是它的上级目录）
-									await this.setExcludeList(list.filter((x) => !(p === x || p.startsWith(x + "/"))));
-									new Notice(`「${p}」已恢复同步`);
-								} else {
-									await this.setExcludeList([...list, p]);
-									new Notice(`「${p}」已排除，不再上传下载`);
-								}
-							})
-					);
-				})
-			);
-		} catch {
-			/* 极老版本没有 file-menu，忽略 */
-		}
-
 		this.addCommand({
 			id: "cloud-merge-sync-status",
 			name: "查看同步状态",
@@ -374,72 +448,6 @@ export default class CloudMergeSync extends Plugin {
 			id: "cloud-merge-search-notes",
 			name: "搜索笔记",
 			callback: () => new NoteSearchModal(this).open(),
-		});
-		this.attachSearchAction();
-		this.attachExplorerStatus();
-		this.registerEvent(
-			(this.app.workspace as any).on("layout-change", () => {
-				this.attachSearchAction();
-				this.attachExplorerStatus();
-			})
-		);
-
-		this.addSettingTab(new SyncSettingTab(this.app, this));
-
-		// 切回窗口/前台就同步一次 —— 观感上接近实时，且不依赖长连接
-		if (typeof window !== "undefined") {
-			this.registerDomEvent(window, "focus", () => this.resumeFromBackground());
-			this.registerDomEvent(window, "online", () => {
-				if (this.settings.autoRetry && !this.syncing)
-					void this.sync(false, this.settings.schedulerMode !== "legacy", true, "online");
-			});
-			this.registerDomEvent(window, "beforeunload", () => {
-				void this.flushQueue();
-			});
-		}
-		if (typeof document !== "undefined") {
-			this.registerDomEvent(document, "visibilitychange", () => {
-				if (document.hidden) {
-					if (this.syncing) {
-						this.backgroundPaused = true;
-						this.setStatus("云同步 · 后台已暂停");
-					}
-					void this.flushQueue();
-				} else this.resumeFromBackground();
-			});
-		}
-		// iOS 上 visibilitychange 不一定触发，Obsidian 自己的 resumed 更可靠
-		try {
-			this.registerEvent((this.app.workspace as any).on("resumed", () => this.resumeFromBackground()));
-		} catch {
-			/* 老版本没有这个事件 */
-		}
-
-		this.registerVaultEvents();
-		try {
-			this.registerEvent(
-				(this.app.workspace as any).on("file-open", (f: any) => {
-					if (f instanceof TFile) void this.checkOpenFileConflict(f);
-				})
-			);
-		} catch {
-			/* 老版本没有 file-open */
-		}
-
-		this.app.workspace.onLayoutReady(() => {
-			void (async () => {
-				// 启动对账：补回关闭期间的外部改动、校验队列（A3），离线可执行
-				await this.ensureConnectionState();
-				await this.localReconcile("startup");
-				if (this.settings.serverUrl) void this.sync(false, false, false, "load");
-			})();
-			this.attachSearchAction();
-			this.attachExplorerStatus();
-			this.restartTimer();
-			this.startWatch();
-			// 启动后 10 秒查一次更新，之后每 6 小时一次
-			globalThis.setTimeout(() => void this.checkUpdate(true), 10000);
-			this.registerInterval(globalThis.setInterval(() => void this.checkUpdate(true), 6 * 3600 * 1000));
 		});
 	}
 
