@@ -51,511 +51,7 @@ __export(main_exports, {
 module.exports = __toCommonJS(main_exports);
 
 // src/cloud-merge-sync.ts
-var import_obsidian23 = require("obsidian");
-
-// src/sync-logic.ts
-var EMPTY_QUEUED_SYNC = {
-  pending: false,
-  manual: false,
-  quiet: true,
-  trigger: ""
-};
-function queueSyncRequest(cur, req2) {
-  if (!cur.pending) {
-    return {
-      pending: true,
-      manual: req2.manual,
-      quiet: req2.quiet,
-      trigger: req2.trigger || (req2.manual ? "manual" : "")
-    };
-  }
-  const manual = cur.manual || req2.manual;
-  const quiet = cur.quiet && req2.quiet;
-  let trigger = cur.trigger;
-  if (req2.manual || req2.trigger === "manual" || req2.trigger === "manual-full") {
-    trigger = req2.trigger || "manual";
-  } else if (!trigger) {
-    trigger = req2.trigger;
-  }
-  return { pending: true, manual, quiet, trigger };
-}
-function queuedRerunArgs(q) {
-  const trigger = q.trigger || (q.manual ? "manual" : "edit");
-  return {
-    manual: q.manual,
-    incremental: !q.manual,
-    quiet: q.quiet,
-    trigger
-  };
-}
-function collectBaselineOrphans(localPaths, remoteLive, skip) {
-  const out = [];
-  for (const p of localPaths) {
-    if (!p || skip(p) || remoteLive.has(p)) continue;
-    out.push(p);
-  }
-  out.sort();
-  return out;
-}
-function applyBaselineDecisionState(path, decision, state) {
-  if (decision === "exclude") {
-    state.heldLocal.delete(path);
-    state.dirty.delete(path);
-    if (!state.exclude.includes(path)) state.exclude.push(path);
-    return;
-  }
-  if (decision === "upload") {
-    state.heldLocal.delete(path);
-    state.dirty.add(path);
-    return;
-  }
-  state.heldLocal.add(path);
-  state.dirty.delete(path);
-}
-function folderDirtyAfterDelete(folderDirty, path) {
-  if (!path) return Array.from(folderDirty);
-  const prefix = path + "/";
-  return Array.from(folderDirty).filter((p) => p !== path && !p.startsWith(prefix));
-}
-function shouldIgnoreNoteEvent(flags) {
-  return flags.selfEvent || flags.excluded || flags.conflictCopy || flags.localBackup;
-}
-function mergeInferredDeletes(inferred, pending, skip) {
-  const out = /* @__PURE__ */ new Set();
-  for (const p of inferred) {
-    if (p && !skip(p)) out.add(p);
-  }
-  for (const p of pending) {
-    if (p && !skip(p)) out.add(p);
-  }
-  return Array.from(out);
-}
-function candidateInferredDeletes(trackedPaths, localPathSet, skip, alreadyPending, cap) {
-  const missing = [];
-  for (const p of trackedPaths) {
-    if (!p || skip(p) || localPathSet.has(p) || alreadyPending.has(p)) continue;
-    missing.push(p);
-  }
-  if (missing.length > cap) return { candidates: [], overCap: true };
-  return { candidates: missing, overCap: false };
-}
-var SMALL_REV_GAP = 64;
-var FULL_BACKOFF_INITIAL_MS = 3e4;
-var FULL_BACKOFF_MAX_MS = 15 * 60 * 1e3;
-function isLightSyncTrigger(trigger) {
-  return trigger === "watch" || trigger === "edit" || trigger === "retry" || trigger === "restore";
-}
-function nextFullBackoffMs(streak) {
-  if (streak <= 0) return 0;
-  const ms = FULL_BACKOFF_INITIAL_MS * Math.pow(2, streak - 1);
-  return Math.min(FULL_BACKOFF_MAX_MS, ms);
-}
-function shouldRunFull(i) {
-  var _a, _b, _c, _d;
-  const trigger = i.trigger || "";
-  if (i.lastRev === 0) return { runFull: true, reason: "first-sync" };
-  if (i.manual || trigger === "manual-full") return { runFull: true, reason: "manual-full" };
-  if (trigger === "manual") return { runFull: false, reason: "manual-incremental" };
-  const heavyOk = !isLightSyncTrigger(trigger);
-  const wantFull = i.pendingFullReconcile && heavyOk || i.fullRescan && heavyOk || i.legacy && !i.incremental && heavyOk;
-  if (!wantFull) return { runFull: false, reason: heavyOk ? "incremental" : "light-trigger" };
-  const now = (_a = i.now) != null ? _a : Date.now();
-  const failAt = (_b = i.lastFullFailAt) != null ? _b : 0;
-  const backoff = (_c = i.fullBackoffMs) != null ? _c : 0;
-  if (failAt > 0 && backoff > 0 && now - failAt < backoff) {
-    return { runFull: false, reason: "full-backoff" };
-  }
-  const known = (_d = i.knownServerRev) != null ? _d : 0;
-  if (known > i.lastRev && known - i.lastRev <= SMALL_REV_GAP) {
-    return { runFull: false, reason: "small-gap" };
-  }
-  return { runFull: true, reason: "heavy-full" };
-}
-function isSoftWatchHttpStatus(status) {
-  return status === 408 || status === 499;
-}
-function isSoftWatchError(msg) {
-  return /超时|timeout|abort|挂起|Failed to fetch|network|ECONNRESET|EPIPE|socket hang up/i.test(
-    String(msg != null ? msg : "")
-  );
-}
-var PATH_STATUS_ENDPOINT = "/v1/path-status";
-var PATH_STATUS_BATCH = 2048;
-function isPathStatusUnsupported(status) {
-  return status === 404 || status === 405 || status === 501;
-}
-function chunkPaths(paths, size = PATH_STATUS_BATCH) {
-  const out = [];
-  for (let i = 0; i < paths.length; i += size) out.push(paths.slice(i, i + size));
-  return out;
-}
-function normalizePathKind(raw, item) {
-  const s = String(raw != null ? raw : "").toLowerCase();
-  if (s === "live" || s === "ok" || s === "present" || s === "file" || s === "dir") return "live";
-  if (s === "deleted" || s === "tombstone" || s === "gone") return "deleted";
-  if (s === "absent" || s === "missing" || s === "none" || s === "unknown") return "absent";
-  if (item == null ? void 0 : item.deleted) return "deleted";
-  if (item && (item.hash || item.dir || item.is_dir)) return "live";
-  return null;
-}
-function boolField(item, ...keys) {
-  if (!item || typeof item !== "object") return void 0;
-  for (const k of keys) {
-    if (typeof item[k] === "boolean") return item[k];
-  }
-  return void 0;
-}
-function remotePathInfoFromItem(path, item) {
-  var _a, _b, _c, _d, _e, _f;
-  if (item == null) return { path, kind: "absent", dir: false };
-  if (typeof item === "string") {
-    return { path, kind: (_a = normalizePathKind(item)) != null ? _a : "absent", dir: false };
-  }
-  const dir = !!(item.dir || item.is_dir);
-  const kind = (_d = normalizePathKind((_c = (_b = item.status) != null ? _b : item.state) != null ? _c : item.kind, item)) != null ? _d : "absent";
-  const info = { path, kind, dir };
-  const files = (_e = boolField(item, "has_live_files", "hasLiveFiles")) != null ? _e : typeof item.live_file_count === "number" ? item.live_file_count > 0 : void 0;
-  const kids = (_f = boolField(item, "has_live_children", "hasLiveChildren")) != null ? _f : typeof item.live_child_count === "number" ? item.live_child_count > 0 : void 0;
-  if (typeof files === "boolean") info.hasLiveFiles = files;
-  if (typeof kids === "boolean") info.hasLiveChildren = kids;
-  if (kind !== "absent") {
-    info.entry = {
-      path,
-      hash: item.hash ? String(item.hash) : void 0,
-      size: item.size,
-      mtime: item.mtime,
-      rev: item.rev,
-      dir,
-      deleted: kind === "deleted"
-    };
-  }
-  return info;
-}
-function parsePathStatusResponse(body, requested) {
-  if (!body || typeof body !== "object") return null;
-  const arr = body.entries;
-  if (!Array.isArray(arr) || arr.length !== requested.length) return null;
-  return requested.map((p, i) => {
-    var _a;
-    const it = arr[i];
-    const info = remotePathInfoFromItem(String((_a = it == null ? void 0 : it.path) != null ? _a : p), it);
-    info.path = p;
-    if (info.entry) info.entry.path = p;
-    return info;
-  });
-}
-function pathStatusFromManifest(entries, requested) {
-  var _a;
-  const byPath = /* @__PURE__ */ new Map();
-  const liveFiles = [];
-  const liveHeads = [];
-  for (const e of entries != null ? entries : []) {
-    const p = String((_a = e == null ? void 0 : e.path) != null ? _a : "");
-    if (!p) continue;
-    byPath.set(p, e);
-    if (e.deleted) continue;
-    liveHeads.push(p);
-    if (!e.dir) liveFiles.push(p);
-  }
-  return requested.map((p) => {
-    const e = byPath.get(p);
-    let info;
-    if (!e) info = { path: p, kind: "absent", dir: false };
-    else if (e.deleted) {
-      info = {
-        path: p,
-        kind: "deleted",
-        dir: !!e.dir,
-        entry: {
-          path: p,
-          hash: e.hash,
-          size: e.size,
-          mtime: e.mtime,
-          rev: e.rev,
-          dir: !!e.dir,
-          deleted: true
-        }
-      };
-    } else {
-      info = {
-        path: p,
-        kind: "live",
-        dir: !!e.dir,
-        entry: {
-          path: p,
-          hash: e.hash,
-          size: e.size,
-          mtime: e.mtime,
-          rev: e.rev,
-          dir: !!e.dir,
-          deleted: false
-        }
-      };
-    }
-    info.hasLiveFiles = folderPrefixHasLiveFile(p, liveFiles);
-    info.hasLiveChildren = folderPrefixHasLiveHead(p, liveHeads);
-    return info;
-  });
-}
-function folderPrefixHasLiveFile(folder, liveFiles) {
-  const prefix = folder + "/";
-  for (const f of liveFiles) {
-    if (f.startsWith(prefix)) return true;
-  }
-  return false;
-}
-function folderPrefixHasLiveHead(folder, liveHeads) {
-  const prefix = folder + "/";
-  for (const f of liveHeads) {
-    if (f.startsWith(prefix)) return true;
-  }
-  return false;
-}
-function folderShouldSkipDelete(info) {
-  if (!info) return "unknown";
-  if (info.hasLiveFiles === true || info.hasLiveChildren === true) return true;
-  if (info.hasLiveFiles === false || info.hasLiveChildren === false) return false;
-  return "unknown";
-}
-function remoteLiveFromPathStatus(infos) {
-  const out = /* @__PURE__ */ new Set();
-  for (const i of infos) {
-    if (i.kind === "live" && !i.dir) out.add(i.path);
-  }
-  return out;
-}
-function pathStatusesReadyForPull(infos) {
-  var _a;
-  for (const i of infos) {
-    if (i.kind === "live" && !i.dir && !((_a = i.entry) == null ? void 0 : _a.hash)) return false;
-  }
-  return true;
-}
-var QUEUE_TMP_SUFFIX = ".tmp";
-var QUEUE_BAK_SUFFIX = ".bak";
-function isDestExistsError(e) {
-  var _a, _b;
-  const msg = String((_b = (_a = e == null ? void 0 : e.message) != null ? _a : e) != null ? _b : "");
-  return /already exists|EEXIST|file exists|destination.*exists/i.test(msg);
-}
-function parseQueueSnapshot(raw) {
-  try {
-    const q = JSON.parse(raw);
-    if (!q || typeof q !== "object" || Array.isArray(q)) return null;
-    return q;
-  } catch (e) {
-    return null;
-  }
-}
-function chooseQueueFile(dest, tmp, bak) {
-  if (tmp.ok && dest.ok) return tmp.mtime >= dest.mtime ? "tmp" : "dest";
-  if (tmp.ok) return "tmp";
-  if (dest.ok) return "dest";
-  if (bak == null ? void 0 : bak.ok) return "bak";
-  return "none";
-}
-async function ignoreFail(fn) {
-  try {
-    await fn();
-  } catch (e) {
-  }
-}
-async function writeClobber(adapter, path, data) {
-  try {
-    await adapter.write(path, data);
-  } catch (e) {
-    if (!isDestExistsError(e)) throw e;
-    await ignoreFail(() => adapter.remove(path));
-    await adapter.write(path, data);
-  }
-}
-async function atomicWriteText(adapter, dest, data) {
-  const tmp = dest + QUEUE_TMP_SUFFIX;
-  const bak = dest + QUEUE_BAK_SUFFIX;
-  await writeClobber(adapter, tmp, data);
-  let destExists = false;
-  try {
-    destExists = await adapter.exists(dest);
-  } catch (e) {
-    destExists = false;
-  }
-  if (destExists) {
-    await ignoreFail(() => adapter.remove(bak));
-    try {
-      await adapter.rename(dest, bak);
-    } catch (e) {
-      await ignoreFail(() => adapter.remove(dest));
-    }
-  }
-  try {
-    await adapter.rename(tmp, dest);
-  } catch (e) {
-    if (!destExists && !isDestExistsError(e)) {
-      const still = await adapter.exists(dest).catch(() => false);
-      if (!still) throw e;
-    }
-    try {
-      await writeClobber(adapter, dest, data);
-    } catch (writeErr) {
-      throw writeErr;
-    }
-    await ignoreFail(() => adapter.remove(tmp));
-  }
-  await ignoreFail(() => adapter.remove(bak));
-}
-function formatSpeed(bytesPerSec) {
-  if (!Number.isFinite(bytesPerSec) || bytesPerSec <= 0) return "";
-  if (bytesPerSec >= 1048576) return (bytesPerSec / 1048576).toFixed(1) + "MB/s";
-  if (bytesPerSec >= 1024) return Math.round(bytesPerSec / 1024) + "KB/s";
-  return Math.round(bytesPerSec) + "B/s";
-}
-var SPEED_WINDOW_MS = 1e4;
-var SPEED_KEEP_MS = 15e3;
-function computeSpeedBps(samples, now = Date.now(), windowMs = SPEED_WINDOW_MS) {
-  if (!samples.length) return null;
-  const cutoff = now - windowMs;
-  let first = samples[0];
-  for (const s of samples) {
-    if (s.t >= cutoff) {
-      first = s;
-      break;
-    }
-    first = s;
-  }
-  const last = samples[samples.length - 1];
-  const dt = last.t - first.t;
-  const db = last.bytes - first.bytes;
-  if (dt < 200 || db <= 0) return null;
-  return db * 1e3 / dt;
-}
-function pushSpeedSample(samples, bytes, now = Date.now(), keepMs = SPEED_KEEP_MS) {
-  const last = samples[samples.length - 1];
-  if (last && last.bytes === bytes && now - last.t < 200) return samples;
-  const next = samples.concat([{ t: now, bytes }]);
-  const cutoff = now - keepMs;
-  let i = 0;
-  while (i < next.length - 1 && next[i].t < cutoff) i++;
-  return i ? next.slice(i) : next;
-}
-function formatProgressStatus(opts) {
-  if (!opts.phase) return "";
-  const label = opts.phase === "push" ? "\u4E0A\u4F20" : opts.phase === "scan" ? "\u626B\u63CF" : "\u4E0B\u8F7D";
-  const left = Math.max(0, opts.total - opts.done);
-  let text = `\u540C\u6B65\u4E2D \xB7 ${label} \u5DF2\u540C\u6B65 ${opts.done} / \u5F85\u540C\u6B65 ${left}`;
-  const sp = opts.speedBps != null ? formatSpeed(opts.speedBps) : "";
-  if (sp) text += ` \xB7 ${sp}`;
-  return text;
-}
-var COMPACT_PROGRESS_SEG_CLASS = "cms-explorer-seg";
-function compactProgressParts(opts) {
-  if (!opts.phase) return [];
-  const parts = [];
-  if (opts.phase === "push") parts.push({ kind: "push", text: "\u2191" });
-  else if (opts.phase === "scan") parts.push({ kind: "scan", text: "\u626B\u63CF" });
-  else parts.push({ kind: "pull", text: "\u2193" });
-  const done = Math.max(0, opts.done || 0);
-  const left = Math.max(0, (opts.total || 0) - done);
-  parts.push({ kind: "done", text: "\u2713" + done });
-  parts.push({ kind: "pending", text: "\u25CB" + left });
-  if (opts.phase !== "scan" && opts.speedBps != null) {
-    const sp = formatSpeed(opts.speedBps);
-    if (sp) parts.push({ kind: "speed", text: sp });
-  }
-  return parts;
-}
-function compactProgressText(parts) {
-  return parts.map((p) => p.text).join(" ");
-}
-function clearChildren(el) {
-  if (!el) return;
-  if (typeof el.empty === "function") {
-    el.empty();
-    return;
-  }
-  if (typeof el.replaceChildren === "function") {
-    el.replaceChildren();
-    return;
-  }
-  while (el.firstChild && typeof el.removeChild === "function") el.removeChild(el.firstChild);
-  el.textContent = "";
-}
-function setPlainText(el, text) {
-  if (typeof el.setText === "function") el.setText(text);
-  else el.textContent = text;
-}
-function renderExplorerStatusContent(el, content) {
-  var _a, _b, _c, _d, _e, _f, _g, _h;
-  if (!el) return;
-  const parts = content.parts && content.parts.length ? content.parts : null;
-  clearChildren(el);
-  if (parts) {
-    const doc = el.ownerDocument || (typeof document !== "undefined" ? document : null);
-    for (const p of parts) {
-      const cls = COMPACT_PROGRESS_SEG_CLASS + " is-" + p.kind;
-      let span = null;
-      if (typeof el.createEl === "function") {
-        span = el.createEl("span", { cls, text: p.text });
-      }
-      if (!span && (doc == null ? void 0 : doc.createElement)) {
-        span = doc.createElement("span");
-        span.className = cls;
-        span.textContent = p.text;
-        (_a = el.appendChild) == null ? void 0 : _a.call(el, span);
-      }
-      if (span) {
-        if (p.text && !span.textContent) span.textContent = p.text;
-        if (span.className != null && !String(span.className).includes(COMPACT_PROGRESS_SEG_CLASS)) {
-          span.className = (span.className ? span.className + " " : "") + cls;
-        }
-      }
-    }
-    (_c = (_b = el.classList) == null ? void 0 : _b.add) == null ? void 0 : _c.call(_b, "is-compact");
-  } else {
-    setPlainText(el, content.text);
-    (_e = (_d = el.classList) == null ? void 0 : _d.remove) == null ? void 0 : _e.call(_d, "is-compact");
-  }
-  try {
-    const label = (_f = content.ariaLabel) != null ? _f : parts ? compactProgressText(parts) : content.text;
-    if (label) (_g = el.setAttribute) == null ? void 0 : _g.call(el, "aria-label", label);
-    else (_h = el.removeAttribute) == null ? void 0 : _h.call(el, "aria-label");
-  } catch (e) {
-  }
-}
-function shortFailReason(msg, max = 40) {
-  const one = String(msg || "\u540C\u6B65\u5931\u8D25").replace(/\s+/g, " ").trim();
-  if (one.length <= max) return one;
-  return one.slice(0, max - 1) + "\u2026";
-}
-var EXPLORER_COUNT_HOST_SELECTOR = ".workspace-drawer-header-info";
-var EXPLORER_SYNC_STATUS_CLASS = "cms-explorer-sync-status";
-function findExplorerCountHost(root) {
-  var _a;
-  if (!(root == null ? void 0 : root.querySelector)) return null;
-  try {
-    return (_a = root.querySelector(EXPLORER_COUNT_HOST_SELECTOR)) != null ? _a : null;
-  } catch (e) {
-    return null;
-  }
-}
-function ensureExplorerSyncStatusEl(host, className = EXPLORER_SYNC_STATUS_CLASS) {
-  var _a, _b, _c, _d, _e, _f;
-  if (!host) return null;
-  try {
-    const existing = typeof host.querySelector === "function" ? host.querySelector(":scope > ." + className) || host.querySelector("." + className) : null;
-    if (existing) return existing;
-    const doc = host.ownerDocument || (typeof document !== "undefined" ? document : null);
-    const el = ((_a = host.createDiv) == null ? void 0 : _a.call(host, { cls: className })) || (doc ? doc.createElement("div") : null);
-    if (!el) return null;
-    if (!((_c = (_b = el.classList) == null ? void 0 : _b.contains) == null ? void 0 : _c.call(_b, className))) {
-      if (el.className != null) el.className = (el.className ? el.className + " " : "") + className;
-      else (_e = (_d = el.classList) == null ? void 0 : _d.add) == null ? void 0 : _e.call(_d, className);
-    }
-    if (!el.parentNode) (_f = host.appendChild) == null ? void 0 : _f.call(host, el);
-    return el;
-  } catch (e) {
-    return null;
-  }
-}
+var import_obsidian24 = require("obsidian");
 
 // src/types.ts
 var DEFAULTS = {
@@ -2537,6 +2033,679 @@ var SyncSettingTab = class extends import_obsidian15.PluginSettingTab {
   }
 };
 
+// src/plugin/events.ts
+var import_obsidian16 = require("obsidian");
+
+// src/sync-logic.ts
+var EMPTY_QUEUED_SYNC = {
+  pending: false,
+  manual: false,
+  quiet: true,
+  trigger: ""
+};
+function queueSyncRequest(cur, req2) {
+  if (!cur.pending) {
+    return {
+      pending: true,
+      manual: req2.manual,
+      quiet: req2.quiet,
+      trigger: req2.trigger || (req2.manual ? "manual" : "")
+    };
+  }
+  const manual = cur.manual || req2.manual;
+  const quiet = cur.quiet && req2.quiet;
+  let trigger = cur.trigger;
+  if (req2.manual || req2.trigger === "manual" || req2.trigger === "manual-full") {
+    trigger = req2.trigger || "manual";
+  } else if (!trigger) {
+    trigger = req2.trigger;
+  }
+  return { pending: true, manual, quiet, trigger };
+}
+function queuedRerunArgs(q) {
+  const trigger = q.trigger || (q.manual ? "manual" : "edit");
+  return {
+    manual: q.manual,
+    incremental: !q.manual,
+    quiet: q.quiet,
+    trigger
+  };
+}
+function collectBaselineOrphans(localPaths, remoteLive, skip) {
+  const out = [];
+  for (const p of localPaths) {
+    if (!p || skip(p) || remoteLive.has(p)) continue;
+    out.push(p);
+  }
+  out.sort();
+  return out;
+}
+function applyBaselineDecisionState(path, decision, state) {
+  if (decision === "exclude") {
+    state.heldLocal.delete(path);
+    state.dirty.delete(path);
+    if (!state.exclude.includes(path)) state.exclude.push(path);
+    return;
+  }
+  if (decision === "upload") {
+    state.heldLocal.delete(path);
+    state.dirty.add(path);
+    return;
+  }
+  state.heldLocal.add(path);
+  state.dirty.delete(path);
+}
+function folderDirtyAfterDelete(folderDirty, path) {
+  if (!path) return Array.from(folderDirty);
+  const prefix = path + "/";
+  return Array.from(folderDirty).filter((p) => p !== path && !p.startsWith(prefix));
+}
+function shouldIgnoreNoteEvent(flags) {
+  return flags.selfEvent || flags.excluded || flags.conflictCopy || flags.localBackup;
+}
+function mergeInferredDeletes(inferred, pending, skip) {
+  const out = /* @__PURE__ */ new Set();
+  for (const p of inferred) {
+    if (p && !skip(p)) out.add(p);
+  }
+  for (const p of pending) {
+    if (p && !skip(p)) out.add(p);
+  }
+  return Array.from(out);
+}
+function candidateInferredDeletes(trackedPaths, localPathSet, skip, alreadyPending, cap) {
+  const missing = [];
+  for (const p of trackedPaths) {
+    if (!p || skip(p) || localPathSet.has(p) || alreadyPending.has(p)) continue;
+    missing.push(p);
+  }
+  if (missing.length > cap) return { candidates: [], overCap: true };
+  return { candidates: missing, overCap: false };
+}
+var SMALL_REV_GAP = 64;
+var FULL_BACKOFF_INITIAL_MS = 3e4;
+var FULL_BACKOFF_MAX_MS = 15 * 60 * 1e3;
+function isLightSyncTrigger(trigger) {
+  return trigger === "watch" || trigger === "edit" || trigger === "retry" || trigger === "restore";
+}
+function nextFullBackoffMs(streak) {
+  if (streak <= 0) return 0;
+  const ms = FULL_BACKOFF_INITIAL_MS * Math.pow(2, streak - 1);
+  return Math.min(FULL_BACKOFF_MAX_MS, ms);
+}
+function shouldRunFull(i) {
+  var _a, _b, _c, _d;
+  const trigger = i.trigger || "";
+  if (i.lastRev === 0) return { runFull: true, reason: "first-sync" };
+  if (i.manual || trigger === "manual-full") return { runFull: true, reason: "manual-full" };
+  if (trigger === "manual") return { runFull: false, reason: "manual-incremental" };
+  const heavyOk = !isLightSyncTrigger(trigger);
+  const wantFull = i.pendingFullReconcile && heavyOk || i.fullRescan && heavyOk || i.legacy && !i.incremental && heavyOk;
+  if (!wantFull) return { runFull: false, reason: heavyOk ? "incremental" : "light-trigger" };
+  const now = (_a = i.now) != null ? _a : Date.now();
+  const failAt = (_b = i.lastFullFailAt) != null ? _b : 0;
+  const backoff = (_c = i.fullBackoffMs) != null ? _c : 0;
+  if (failAt > 0 && backoff > 0 && now - failAt < backoff) {
+    return { runFull: false, reason: "full-backoff" };
+  }
+  const known = (_d = i.knownServerRev) != null ? _d : 0;
+  if (known > i.lastRev && known - i.lastRev <= SMALL_REV_GAP) {
+    return { runFull: false, reason: "small-gap" };
+  }
+  return { runFull: true, reason: "heavy-full" };
+}
+function isSoftWatchHttpStatus(status) {
+  return status === 408 || status === 499;
+}
+function isSoftWatchError(msg) {
+  return /超时|timeout|abort|挂起|Failed to fetch|network|ECONNRESET|EPIPE|socket hang up/i.test(
+    String(msg != null ? msg : "")
+  );
+}
+var PATH_STATUS_ENDPOINT = "/v1/path-status";
+var PATH_STATUS_BATCH = 2048;
+function isPathStatusUnsupported(status) {
+  return status === 404 || status === 405 || status === 501;
+}
+function chunkPaths(paths, size = PATH_STATUS_BATCH) {
+  const out = [];
+  for (let i = 0; i < paths.length; i += size) out.push(paths.slice(i, i + size));
+  return out;
+}
+function normalizePathKind(raw, item) {
+  const s = String(raw != null ? raw : "").toLowerCase();
+  if (s === "live" || s === "ok" || s === "present" || s === "file" || s === "dir") return "live";
+  if (s === "deleted" || s === "tombstone" || s === "gone") return "deleted";
+  if (s === "absent" || s === "missing" || s === "none" || s === "unknown") return "absent";
+  if (item == null ? void 0 : item.deleted) return "deleted";
+  if (item && (item.hash || item.dir || item.is_dir)) return "live";
+  return null;
+}
+function boolField(item, ...keys) {
+  if (!item || typeof item !== "object") return void 0;
+  for (const k of keys) {
+    if (typeof item[k] === "boolean") return item[k];
+  }
+  return void 0;
+}
+function remotePathInfoFromItem(path, item) {
+  var _a, _b, _c, _d, _e, _f;
+  if (item == null) return { path, kind: "absent", dir: false };
+  if (typeof item === "string") {
+    return { path, kind: (_a = normalizePathKind(item)) != null ? _a : "absent", dir: false };
+  }
+  const dir = !!(item.dir || item.is_dir);
+  const kind = (_d = normalizePathKind((_c = (_b = item.status) != null ? _b : item.state) != null ? _c : item.kind, item)) != null ? _d : "absent";
+  const info = { path, kind, dir };
+  const files = (_e = boolField(item, "has_live_files", "hasLiveFiles")) != null ? _e : typeof item.live_file_count === "number" ? item.live_file_count > 0 : void 0;
+  const kids = (_f = boolField(item, "has_live_children", "hasLiveChildren")) != null ? _f : typeof item.live_child_count === "number" ? item.live_child_count > 0 : void 0;
+  if (typeof files === "boolean") info.hasLiveFiles = files;
+  if (typeof kids === "boolean") info.hasLiveChildren = kids;
+  if (kind !== "absent") {
+    info.entry = {
+      path,
+      hash: item.hash ? String(item.hash) : void 0,
+      size: item.size,
+      mtime: item.mtime,
+      rev: item.rev,
+      dir,
+      deleted: kind === "deleted"
+    };
+  }
+  return info;
+}
+function parsePathStatusResponse(body, requested) {
+  if (!body || typeof body !== "object") return null;
+  const arr = body.entries;
+  if (!Array.isArray(arr) || arr.length !== requested.length) return null;
+  return requested.map((p, i) => {
+    var _a;
+    const it = arr[i];
+    const info = remotePathInfoFromItem(String((_a = it == null ? void 0 : it.path) != null ? _a : p), it);
+    info.path = p;
+    if (info.entry) info.entry.path = p;
+    return info;
+  });
+}
+function pathStatusFromManifest(entries, requested) {
+  var _a;
+  const byPath = /* @__PURE__ */ new Map();
+  const liveFiles = [];
+  const liveHeads = [];
+  for (const e of entries != null ? entries : []) {
+    const p = String((_a = e == null ? void 0 : e.path) != null ? _a : "");
+    if (!p) continue;
+    byPath.set(p, e);
+    if (e.deleted) continue;
+    liveHeads.push(p);
+    if (!e.dir) liveFiles.push(p);
+  }
+  return requested.map((p) => {
+    const e = byPath.get(p);
+    let info;
+    if (!e) info = { path: p, kind: "absent", dir: false };
+    else if (e.deleted) {
+      info = {
+        path: p,
+        kind: "deleted",
+        dir: !!e.dir,
+        entry: {
+          path: p,
+          hash: e.hash,
+          size: e.size,
+          mtime: e.mtime,
+          rev: e.rev,
+          dir: !!e.dir,
+          deleted: true
+        }
+      };
+    } else {
+      info = {
+        path: p,
+        kind: "live",
+        dir: !!e.dir,
+        entry: {
+          path: p,
+          hash: e.hash,
+          size: e.size,
+          mtime: e.mtime,
+          rev: e.rev,
+          dir: !!e.dir,
+          deleted: false
+        }
+      };
+    }
+    info.hasLiveFiles = folderPrefixHasLiveFile(p, liveFiles);
+    info.hasLiveChildren = folderPrefixHasLiveHead(p, liveHeads);
+    return info;
+  });
+}
+function folderPrefixHasLiveFile(folder, liveFiles) {
+  const prefix = folder + "/";
+  for (const f of liveFiles) {
+    if (f.startsWith(prefix)) return true;
+  }
+  return false;
+}
+function folderPrefixHasLiveHead(folder, liveHeads) {
+  const prefix = folder + "/";
+  for (const f of liveHeads) {
+    if (f.startsWith(prefix)) return true;
+  }
+  return false;
+}
+function folderShouldSkipDelete(info) {
+  if (!info) return "unknown";
+  if (info.hasLiveFiles === true || info.hasLiveChildren === true) return true;
+  if (info.hasLiveFiles === false || info.hasLiveChildren === false) return false;
+  return "unknown";
+}
+function remoteLiveFromPathStatus(infos) {
+  const out = /* @__PURE__ */ new Set();
+  for (const i of infos) {
+    if (i.kind === "live" && !i.dir) out.add(i.path);
+  }
+  return out;
+}
+function pathStatusesReadyForPull(infos) {
+  var _a;
+  for (const i of infos) {
+    if (i.kind === "live" && !i.dir && !((_a = i.entry) == null ? void 0 : _a.hash)) return false;
+  }
+  return true;
+}
+var QUEUE_TMP_SUFFIX = ".tmp";
+var QUEUE_BAK_SUFFIX = ".bak";
+function isDestExistsError(e) {
+  var _a, _b;
+  const msg = String((_b = (_a = e == null ? void 0 : e.message) != null ? _a : e) != null ? _b : "");
+  return /already exists|EEXIST|file exists|destination.*exists/i.test(msg);
+}
+function parseQueueSnapshot(raw) {
+  try {
+    const q = JSON.parse(raw);
+    if (!q || typeof q !== "object" || Array.isArray(q)) return null;
+    return q;
+  } catch (e) {
+    return null;
+  }
+}
+function chooseQueueFile(dest, tmp, bak) {
+  if (tmp.ok && dest.ok) return tmp.mtime >= dest.mtime ? "tmp" : "dest";
+  if (tmp.ok) return "tmp";
+  if (dest.ok) return "dest";
+  if (bak == null ? void 0 : bak.ok) return "bak";
+  return "none";
+}
+async function ignoreFail(fn) {
+  try {
+    await fn();
+  } catch (e) {
+  }
+}
+async function writeClobber(adapter, path, data) {
+  try {
+    await adapter.write(path, data);
+  } catch (e) {
+    if (!isDestExistsError(e)) throw e;
+    await ignoreFail(() => adapter.remove(path));
+    await adapter.write(path, data);
+  }
+}
+async function atomicWriteText(adapter, dest, data) {
+  const tmp = dest + QUEUE_TMP_SUFFIX;
+  const bak = dest + QUEUE_BAK_SUFFIX;
+  await writeClobber(adapter, tmp, data);
+  let destExists = false;
+  try {
+    destExists = await adapter.exists(dest);
+  } catch (e) {
+    destExists = false;
+  }
+  if (destExists) {
+    await ignoreFail(() => adapter.remove(bak));
+    try {
+      await adapter.rename(dest, bak);
+    } catch (e) {
+      await ignoreFail(() => adapter.remove(dest));
+    }
+  }
+  try {
+    await adapter.rename(tmp, dest);
+  } catch (e) {
+    if (!destExists && !isDestExistsError(e)) {
+      const still = await adapter.exists(dest).catch(() => false);
+      if (!still) throw e;
+    }
+    try {
+      await writeClobber(adapter, dest, data);
+    } catch (writeErr) {
+      throw writeErr;
+    }
+    await ignoreFail(() => adapter.remove(tmp));
+  }
+  await ignoreFail(() => adapter.remove(bak));
+}
+function formatSpeed(bytesPerSec) {
+  if (!Number.isFinite(bytesPerSec) || bytesPerSec <= 0) return "";
+  if (bytesPerSec >= 1048576) return (bytesPerSec / 1048576).toFixed(1) + "MB/s";
+  if (bytesPerSec >= 1024) return Math.round(bytesPerSec / 1024) + "KB/s";
+  return Math.round(bytesPerSec) + "B/s";
+}
+var SPEED_WINDOW_MS = 1e4;
+var SPEED_KEEP_MS = 15e3;
+function computeSpeedBps(samples, now = Date.now(), windowMs = SPEED_WINDOW_MS) {
+  if (!samples.length) return null;
+  const cutoff = now - windowMs;
+  let first = samples[0];
+  for (const s of samples) {
+    if (s.t >= cutoff) {
+      first = s;
+      break;
+    }
+    first = s;
+  }
+  const last = samples[samples.length - 1];
+  const dt = last.t - first.t;
+  const db = last.bytes - first.bytes;
+  if (dt < 200 || db <= 0) return null;
+  return db * 1e3 / dt;
+}
+function pushSpeedSample(samples, bytes, now = Date.now(), keepMs = SPEED_KEEP_MS) {
+  const last = samples[samples.length - 1];
+  if (last && last.bytes === bytes && now - last.t < 200) return samples;
+  const next = samples.concat([{ t: now, bytes }]);
+  const cutoff = now - keepMs;
+  let i = 0;
+  while (i < next.length - 1 && next[i].t < cutoff) i++;
+  return i ? next.slice(i) : next;
+}
+function formatProgressStatus(opts) {
+  if (!opts.phase) return "";
+  const label = opts.phase === "push" ? "\u4E0A\u4F20" : opts.phase === "scan" ? "\u626B\u63CF" : "\u4E0B\u8F7D";
+  const left = Math.max(0, opts.total - opts.done);
+  let text = `\u540C\u6B65\u4E2D \xB7 ${label} \u5DF2\u540C\u6B65 ${opts.done} / \u5F85\u540C\u6B65 ${left}`;
+  const sp = opts.speedBps != null ? formatSpeed(opts.speedBps) : "";
+  if (sp) text += ` \xB7 ${sp}`;
+  return text;
+}
+var COMPACT_PROGRESS_SEG_CLASS = "cms-explorer-seg";
+function compactProgressParts(opts) {
+  if (!opts.phase) return [];
+  const parts = [];
+  if (opts.phase === "push") parts.push({ kind: "push", text: "\u2191" });
+  else if (opts.phase === "scan") parts.push({ kind: "scan", text: "\u626B\u63CF" });
+  else parts.push({ kind: "pull", text: "\u2193" });
+  const done = Math.max(0, opts.done || 0);
+  const left = Math.max(0, (opts.total || 0) - done);
+  parts.push({ kind: "done", text: "\u2713" + done });
+  parts.push({ kind: "pending", text: "\u25CB" + left });
+  if (opts.phase !== "scan" && opts.speedBps != null) {
+    const sp = formatSpeed(opts.speedBps);
+    if (sp) parts.push({ kind: "speed", text: sp });
+  }
+  return parts;
+}
+function compactProgressText(parts) {
+  return parts.map((p) => p.text).join(" ");
+}
+function clearChildren(el) {
+  if (!el) return;
+  if (typeof el.empty === "function") {
+    el.empty();
+    return;
+  }
+  if (typeof el.replaceChildren === "function") {
+    el.replaceChildren();
+    return;
+  }
+  while (el.firstChild && typeof el.removeChild === "function") el.removeChild(el.firstChild);
+  el.textContent = "";
+}
+function setPlainText(el, text) {
+  if (typeof el.setText === "function") el.setText(text);
+  else el.textContent = text;
+}
+function renderExplorerStatusContent(el, content) {
+  var _a, _b, _c, _d, _e, _f, _g, _h;
+  if (!el) return;
+  const parts = content.parts && content.parts.length ? content.parts : null;
+  clearChildren(el);
+  if (parts) {
+    const doc = el.ownerDocument || (typeof document !== "undefined" ? document : null);
+    for (const p of parts) {
+      const cls = COMPACT_PROGRESS_SEG_CLASS + " is-" + p.kind;
+      let span = null;
+      if (typeof el.createEl === "function") {
+        span = el.createEl("span", { cls, text: p.text });
+      }
+      if (!span && (doc == null ? void 0 : doc.createElement)) {
+        span = doc.createElement("span");
+        span.className = cls;
+        span.textContent = p.text;
+        (_a = el.appendChild) == null ? void 0 : _a.call(el, span);
+      }
+      if (span) {
+        if (p.text && !span.textContent) span.textContent = p.text;
+        if (span.className != null && !String(span.className).includes(COMPACT_PROGRESS_SEG_CLASS)) {
+          span.className = (span.className ? span.className + " " : "") + cls;
+        }
+      }
+    }
+    (_c = (_b = el.classList) == null ? void 0 : _b.add) == null ? void 0 : _c.call(_b, "is-compact");
+  } else {
+    setPlainText(el, content.text);
+    (_e = (_d = el.classList) == null ? void 0 : _d.remove) == null ? void 0 : _e.call(_d, "is-compact");
+  }
+  try {
+    const label = (_f = content.ariaLabel) != null ? _f : parts ? compactProgressText(parts) : content.text;
+    if (label) (_g = el.setAttribute) == null ? void 0 : _g.call(el, "aria-label", label);
+    else (_h = el.removeAttribute) == null ? void 0 : _h.call(el, "aria-label");
+  } catch (e) {
+  }
+}
+function shortFailReason(msg, max = 40) {
+  const one = String(msg || "\u540C\u6B65\u5931\u8D25").replace(/\s+/g, " ").trim();
+  if (one.length <= max) return one;
+  return one.slice(0, max - 1) + "\u2026";
+}
+var EXPLORER_COUNT_HOST_SELECTOR = ".workspace-drawer-header-info";
+var EXPLORER_SYNC_STATUS_CLASS = "cms-explorer-sync-status";
+function findExplorerCountHost(root) {
+  var _a;
+  if (!(root == null ? void 0 : root.querySelector)) return null;
+  try {
+    return (_a = root.querySelector(EXPLORER_COUNT_HOST_SELECTOR)) != null ? _a : null;
+  } catch (e) {
+    return null;
+  }
+}
+function ensureExplorerSyncStatusEl(host, className = EXPLORER_SYNC_STATUS_CLASS) {
+  var _a, _b, _c, _d, _e, _f;
+  if (!host) return null;
+  try {
+    const existing = typeof host.querySelector === "function" ? host.querySelector(":scope > ." + className) || host.querySelector("." + className) : null;
+    if (existing) return existing;
+    const doc = host.ownerDocument || (typeof document !== "undefined" ? document : null);
+    const el = ((_a = host.createDiv) == null ? void 0 : _a.call(host, { cls: className })) || (doc ? doc.createElement("div") : null);
+    if (!el) return null;
+    if (!((_c = (_b = el.classList) == null ? void 0 : _b.contains) == null ? void 0 : _c.call(_b, className))) {
+      if (el.className != null) el.className = (el.className ? el.className + " " : "") + className;
+      else (_e = (_d = el.classList) == null ? void 0 : _d.add) == null ? void 0 : _e.call(_d, className);
+    }
+    if (!el.parentNode) (_f = host.appendChild) == null ? void 0 : _f.call(host, el);
+    return el;
+  } catch (e) {
+    return null;
+  }
+}
+
+// src/plugin/events.ts
+function registerVaultEvents(plugin) {
+  const vault = plugin.app.vault;
+  const watch = (evt, fn) => {
+    try {
+      plugin.registerEvent(vault.on(evt, fn));
+    } catch (e) {
+    }
+  };
+  watch("modify", (f) => {
+    if (f instanceof import_obsidian16.TFile) plugin.noteChange(f.path);
+  });
+  watch("create", (f) => {
+    var _a;
+    if (f instanceof import_obsidian16.TFile) plugin.noteChange(f.path);
+    else if (f instanceof import_obsidian16.TFolder || Array.isArray(f == null ? void 0 : f.children)) plugin.noteFolderCreate(String((_a = f == null ? void 0 : f.path) != null ? _a : ""));
+  });
+  watch("delete", (f) => {
+    if (f == null ? void 0 : f.path) plugin.noteDeleted(f.path);
+  });
+  watch("rename", (f, oldPath) => {
+    var _a, _b;
+    if (f instanceof import_obsidian16.TFolder || Array.isArray(f == null ? void 0 : f.children)) plugin.noteFolderRename(String((_a = f == null ? void 0 : f.path) != null ? _a : ""), oldPath);
+    else if (f instanceof import_obsidian16.TFile || typeof (f == null ? void 0 : f.extension) === "string") plugin.noteRename(String((_b = f == null ? void 0 : f.path) != null ? _b : ""), oldPath);
+  });
+}
+function isSelfEvent(plugin, path) {
+  if (!path) return Date.now() < plugin.suppressEventsUntil;
+  const until = plugin.remoteWriteUntil.get(path);
+  if (!until) return false;
+  if (Date.now() < until) return true;
+  plugin.remoteWriteUntil.delete(path);
+  return false;
+}
+function beginRemoteWrite(plugin, path) {
+  plugin.suppressEventsUntil = Date.now() + 1500;
+  if (path) {
+    const until = Date.now() + 5e3;
+    plugin.remoteWriteUntil.set(path, until);
+    let i = path.indexOf("/");
+    while (i > 0) {
+      plugin.remoteWriteUntil.set(path.slice(0, i), until);
+      i = path.indexOf("/", i + 1);
+    }
+  }
+  if (plugin.remoteWriteUntil.size > 512) {
+    const now = Date.now();
+    for (const [p, t] of plugin.remoteWriteUntil) {
+      if (t <= now) plugin.remoteWriteUntil.delete(p);
+    }
+  }
+}
+function isSelfDelete(plugin, path) {
+  if (!path) return false;
+  const now = Date.now();
+  let p = path;
+  for (; ; ) {
+    const until = plugin.remoteDeleteUntil.get(p);
+    if (until) {
+      if (now < until) return true;
+      plugin.remoteDeleteUntil.delete(p);
+    }
+    const i = p.lastIndexOf("/");
+    if (i < 0) break;
+    p = p.slice(0, i);
+  }
+  return false;
+}
+function beginRemoteDelete(plugin, path) {
+  if (!path) return;
+  const until = Date.now() + 5e3;
+  plugin.remoteDeleteUntil.set(path, until);
+  let i = path.indexOf("/");
+  while (i > 0) {
+    plugin.remoteDeleteUntil.set(path.slice(0, i), until);
+    i = path.indexOf("/", i + 1);
+  }
+  if (plugin.remoteDeleteUntil.size > 512) {
+    const now = Date.now();
+    for (const [p, t] of plugin.remoteDeleteUntil) {
+      if (t <= now) plugin.remoteDeleteUntil.delete(p);
+    }
+  }
+}
+function noteChange(plugin, path) {
+  if (shouldIgnoreNoteEvent({
+    selfEvent: plugin.isSelfEvent(path),
+    excluded: plugin.isExcluded(path),
+    conflictCopy: plugin.isConflictCopyPath(path),
+    localBackup: plugin.isLocalBackupPath(path)
+  }))
+    return;
+  if (plugin.heldLocal.has(path)) {
+    plugin.heldLocal.delete(path);
+    plugin.scheduleQueuePersist();
+  }
+  let cancelled = plugin.dirtyDeleted.delete(path);
+  let restoredDir = plugin.remoteDeletedDirs.delete(path);
+  let i = path.indexOf("/");
+  while (i > 0) {
+    if (plugin.dirtyDeleted.delete(path.slice(0, i))) cancelled = true;
+    if (plugin.remoteDeletedDirs.delete(path.slice(0, i))) restoredDir = true;
+    i = path.indexOf("/", i + 1);
+  }
+  plugin.dirty.add(path);
+  plugin.scheduleEditSync();
+  plugin.scheduleQueuePersist();
+  if (cancelled) plugin.schedulePersist();
+  if (restoredDir) plugin.scheduleQueuePersist();
+}
+function noteDeleted(plugin, path) {
+  if (shouldIgnoreNoteEvent({
+    selfEvent: plugin.isSelfDelete(path),
+    excluded: plugin.isExcluded(path),
+    conflictCopy: plugin.isConflictCopyPath(path),
+    localBackup: plugin.isLocalBackupPath(path)
+  }))
+    return;
+  const kept = folderDirtyAfterDelete(plugin.folderDirty, path);
+  if (kept.length !== plugin.folderDirty.size) plugin.folderDirty = new Set(kept);
+  plugin.heldLocal.delete(path);
+  plugin.dirtyDeleted.add(path);
+  plugin.dirty.delete(path);
+  plugin.scheduleEditSync();
+  plugin.schedulePersist();
+  plugin.scheduleQueuePersist();
+}
+function noteRename(plugin, to, from) {
+  if (plugin.isSelfEvent(to) || plugin.isSelfEvent(from) || !to || !from) return;
+  if (plugin.isExcluded(to) || plugin.isExcluded(from)) return;
+  plugin.remoteDeletedDirs.delete(to);
+  plugin.remoteDeletedDirs.delete(from);
+  plugin.renames.push({ from, to });
+  plugin.dirty.add(to);
+  plugin.dirtyDeleted.add(from);
+  plugin.scheduleEditSync();
+  plugin.schedulePersist();
+}
+function noteFolderRename(plugin, to, from) {
+  if (plugin.isSelfEvent(to) || plugin.isSelfEvent(from) || !to || !from) return;
+  if (plugin.isExcluded(to) || plugin.isExcluded(from)) return;
+  plugin.remoteDeletedDirs.delete(to);
+  plugin.remoteDeletedDirs.delete(from);
+  plugin.renames.push({ from, to });
+  plugin.dirtyDeleted.add(from);
+  plugin.scheduleEditSync();
+  plugin.schedulePersist();
+}
+function scheduleEditSync(plugin) {
+  if (!plugin.settings.syncOnEdit || !plugin.settings.serverUrl) return;
+  if (plugin.editTimer !== null) globalThis.clearTimeout(plugin.editTimer);
+  plugin.editTimer = globalThis.setTimeout(() => {
+    plugin.editTimer = null;
+    void plugin.sync(false, true, true, "edit");
+  }, 4e3);
+}
+function noteFolderCreate(plugin, path) {
+  if (!path || plugin.isSelfEvent(path) || plugin.isExcluded(path)) return;
+  const restored = plugin.remoteDeletedDirs.delete(path);
+  if (restored) plugin.scheduleQueuePersist();
+  if (plugin.folders[path] || plugin.folderDirty.has(path)) return;
+  plugin.folderDirty.add(path);
+  plugin.scheduleQueuePersist();
+  plugin.scheduleEditSync();
+}
+
 // src/plugin/tokens.ts
 async function listDevices(plugin) {
   var _a, _b, _c, _d;
@@ -2601,7 +2770,7 @@ function refreshConnectionSettings(plugin) {
 }
 
 // src/plugin/update.ts
-var import_obsidian16 = require("obsidian");
+var import_obsidian17 = require("obsidian");
 
 // src/changelog.ts
 var CHANGELOG = [
@@ -3323,27 +3492,27 @@ async function checkUpdate(plugin, silent, manual = false) {
       plugin.remoteNotes = (pack == null ? void 0 : pack.source) === "server" && Array.isArray(info == null ? void 0 : info.notes) ? info.notes.map((x) => String(x)) : [];
     }
     if (!remote) {
-      if (!silent || plugin.updateUserClicked) new import_obsidian16.Notice("\u68C0\u67E5\u66F4\u65B0\u5931\u8D25\uFF1A\u670D\u52A1\u5668\u548C GitHub \u90FD\u8FDE\u4E0D\u4E0A", 6e3);
+      if (!silent || plugin.updateUserClicked) new import_obsidian17.Notice("\u68C0\u67E5\u66F4\u65B0\u5931\u8D25\uFF1A\u670D\u52A1\u5668\u548C GitHub \u90FD\u8FDE\u4E0D\u4E0A", 6e3);
       return;
     }
     const cur = await plugin.readDiskVersion();
     const done = (_f = plugin.settings.installedVersion) != null ? _f : "";
     const baseline = isNewerVersion(done, cur) ? done : cur;
     if (!remote || !isNewerVersion(remote, baseline)) {
-      if (!silent || plugin.updateUserClicked) new import_obsidian16.Notice(`\u5DF2\u662F\u6700\u65B0\u7248\u672C ${cur}`);
+      if (!silent || plugin.updateUserClicked) new import_obsidian17.Notice(`\u5DF2\u662F\u6700\u65B0\u7248\u672C ${cur}`);
       return;
     }
     if (plugin.updateMode() === "notify" && !manual && !plugin.updateUserClicked) {
-      new import_obsidian16.Notice(`\u53D1\u73B0\u65B0\u7248\u672C ${remote}\uFF0C\u53EF\u5728\u8BBE\u7F6E\u91CC\u624B\u52A8\u66F4\u65B0`, 8e3);
+      new import_obsidian17.Notice(`\u53D1\u73B0\u65B0\u7248\u672C ${remote}\uFF0C\u53EF\u5728\u8BBE\u7F6E\u91CC\u624B\u52A8\u66F4\u65B0`, 8e3);
       return;
     }
     const needApp = String((_h = (_g = pack == null ? void 0 : pack.manifest) == null ? void 0 : _g.minAppVersion) != null ? _h : "");
     const haveApp = String((_i = plugin.app.appVersion) != null ? _i : "");
     if (needApp && haveApp && isNewerVersion(needApp, haveApp)) {
-      new import_obsidian16.Notice(`\u65B0\u7248\u672C\u9700\u8981 Obsidian ${needApp}\uFF0C\u5F53\u524D\u662F ${haveApp}\uFF0C\u5DF2\u8DF3\u8FC7`, 1e4);
+      new import_obsidian17.Notice(`\u65B0\u7248\u672C\u9700\u8981 Obsidian ${needApp}\uFF0C\u5F53\u524D\u662F ${haveApp}\uFF0C\u5DF2\u8DF3\u8FC7`, 1e4);
       return;
     }
-    updNotice = new import_obsidian16.Notice(`\u6B63\u5728\u66F4\u65B0\u5230 ${remote}\u2026`, 0);
+    updNotice = new import_obsidian17.Notice(`\u6B63\u5728\u66F4\u65B0\u5230 ${remote}\u2026`, 0);
     const expected = String((_j = pack == null ? void 0 : pack.sha256) != null ? _j : "");
     const expectSize = Number((_k = pack == null ? void 0 : pack.size) != null ? _k : 0);
     const buf = await plugin.getBin(pack.mainUrl, 18e4);
@@ -3388,14 +3557,14 @@ async function checkUpdate(plugin, silent, manual = false) {
       try {
         new UpdateReadyModal(this, remote).open();
       } catch (e) {
-        new import_obsidian16.Notice(`\u63D2\u4EF6\u5DF2\u66F4\u65B0\u5230 ${remote}\uFF0C\u91CD\u542F Obsidian \u540E\u751F\u6548`, 1e4);
+        new import_obsidian17.Notice(`\u63D2\u4EF6\u5DF2\u66F4\u65B0\u5230 ${remote}\uFF0C\u91CD\u542F Obsidian \u540E\u751F\u6548`, 1e4);
       }
     } else {
-      new import_obsidian16.Notice(`\u63D2\u4EF6\u5DF2\u66F4\u65B0\u5230 ${remote}\uFF0C\u91CD\u542F Obsidian \u540E\u751F\u6548`, 1e4);
+      new import_obsidian17.Notice(`\u63D2\u4EF6\u5DF2\u66F4\u65B0\u5230 ${remote}\uFF0C\u91CD\u542F Obsidian \u540E\u751F\u6548`, 1e4);
     }
   } catch (e) {
     if (!silent || plugin.updateUserClicked) {
-      new import_obsidian16.Notice(`\u66F4\u65B0\u5931\u8D25\uFF1A${(_l = e == null ? void 0 : e.message) != null ? _l : e}\uFF1B\u53EF\u4EE5\u5728 BRAT \u91CC\u70B9 Check for updates \u66F4\u65B0`, 12e3);
+      new import_obsidian17.Notice(`\u66F4\u65B0\u5931\u8D25\uFF1A${(_l = e == null ? void 0 : e.message) != null ? _l : e}\uFF1B\u53EF\u4EE5\u5728 BRAT \u91CC\u70B9 Check for updates \u66F4\u65B0`, 12e3);
     }
   } finally {
     try {
@@ -3418,7 +3587,7 @@ function changelogEntries(plugin) {
 }
 
 // src/plugin/schedule.ts
-var import_obsidian17 = require("obsidian");
+var import_obsidian18 = require("obsidian");
 function restartTimer(plugin) {
   plugin.stopTimer();
   if (plugin.settings.paused) return;
@@ -3458,7 +3627,7 @@ function watchBackoff(plugin) {
     plugin.stopWatch();
     plugin.restartTimer();
     plugin.setStatus("\u4E91\u540C\u6B65 \xB7 \u5B9E\u65F6\u964D\u7EA7\uFF0C\u6BCF 5 \u5206\u949F\u68C0\u67E5");
-    new import_obsidian17.Notice("\u5B9E\u65F6\u540C\u6B65\u8FDE\u7EED\u5931\u8D25\uFF0C\u5DF2\u964D\u7EA7\u4E3A\u6BCF 5 \u5206\u949F\u68C0\u67E5\uFF1B\u6062\u590D\u540E\u81EA\u52A8\u56DE\u5230\u5B9E\u65F6", 8e3);
+    new import_obsidian18.Notice("\u5B9E\u65F6\u540C\u6B65\u8FDE\u7EED\u5931\u8D25\uFF0C\u5DF2\u964D\u7EA7\u4E3A\u6BCF 5 \u5206\u949F\u68C0\u67E5\uFF1B\u6062\u590D\u540E\u81EA\u52A8\u56DE\u5230\u5B9E\u65F6", 8e3);
     return false;
   }
   return true;
@@ -3493,7 +3662,7 @@ async function watchLoop(plugin, gen) {
       } else if (res.status === 401 || res.status === 403) {
         plugin.stopWatch();
         plugin.setStatus("\u4E91\u540C\u6B65 \xB7 \u4EE4\u724C\u5931\u6548");
-        new import_obsidian17.Notice("\u540C\u6B65\u4EE4\u724C\u5DF2\u5931\u6548\uFF08401/403\uFF09\uFF0C\u5B9E\u65F6\u540C\u6B65\u5DF2\u505C\u6B62\uFF1B\u8BF7\u5230\u63D2\u4EF6\u8BBE\u7F6E\u66F4\u65B0\u4EE4\u724C", 12e3);
+        new import_obsidian18.Notice("\u540C\u6B65\u4EE4\u724C\u5DF2\u5931\u6548\uFF08401/403\uFF09\uFF0C\u5B9E\u65F6\u540C\u6B65\u5DF2\u505C\u6B62\uFF1B\u8BF7\u5230\u63D2\u4EF6\u8BBE\u7F6E\u66F4\u65B0\u4EE4\u724C", 12e3);
         return;
       } else if (isSoftWatchHttpStatus(res.status)) {
         await sleep(1200);
@@ -3541,7 +3710,7 @@ async function ensureConnectionState(plugin) {
       plugin.fullRescan = true;
       plugin.pendingFullReconcile = true;
       await plugin.persist();
-      new import_obsidian17.Notice("\u9996\u6B21\u542F\u7528\u8FDE\u63A5\u6821\u9A8C\uFF0C\u5DF2\u91CD\u7F6E\u540C\u6B65\u6E38\u6807\u5E76\u5168\u91CF\u5BF9\u8D26\u4E00\u6B21", 8e3);
+      new import_obsidian18.Notice("\u9996\u6B21\u542F\u7528\u8FDE\u63A5\u6821\u9A8C\uFF0C\u5DF2\u91CD\u7F6E\u540C\u6B65\u6E38\u6807\u5E76\u5168\u91CF\u5BF9\u8D26\u4E00\u6B21", 8e3);
     }
     return;
   }
@@ -3573,7 +3742,7 @@ async function ensureConnectionState(plugin) {
   await plugin.persist();
   await plugin.persistQueue();
   plugin.refreshConflictBadge();
-  new import_obsidian17.Notice("\u670D\u52A1\u5668\u6216\u4ED3\u5E93\u5DF2\u53D8\u66F4\uFF0C\u5DF2\u91CD\u7F6E\u540C\u6B65\u7D22\u5F15\uFF1B\u672C\u8F6E\u4F1A\u5168\u91CF\u62C9\u53D6", 8e3);
+  new import_obsidian18.Notice("\u670D\u52A1\u5668\u6216\u4ED3\u5E93\u5DF2\u53D8\u66F4\uFF0C\u5DF2\u91CD\u7F6E\u540C\u6B65\u7D22\u5F15\uFF1B\u672C\u8F6E\u4F1A\u5168\u91CF\u62C9\u53D6", 8e3);
 }
 async function setReadOnlyGate(plugin, reason, serverEpoch = "") {
   if (plugin.readOnlyGate === reason) return;
@@ -3585,14 +3754,14 @@ async function setReadOnlyGate(plugin, reason, serverEpoch = "") {
   await plugin.persistQueue();
   plugin.setStatus("\u4E91\u540C\u6B65 \xB7 \u9700\u786E\u8BA4");
   const why = reason === "epoch" ? "\u670D\u52A1\u5668\u4ED3\u5E93\u88AB\u91CD\u5EFA\uFF08\u6362\u5E93\uFF09" : reason === "rollback" ? "\u670D\u52A1\u5668\u7248\u672C\u56DE\u9000" : "\u79BB\u7EBF\u8FC7\u4E45\uFF0C\u90E8\u5206\u5220\u9664\u8BB0\u5F55\u5DF2\u8FC7\u671F";
-  new import_obsidian17.Notice(
+  new import_obsidian18.Notice(
     `\u540C\u6B65\u4FDD\u62A4\uFF1A${why}\u3002\u786E\u8BA4\u524D\u4E0D\u4F1A\u63A8\u9001\u6216\u5220\u9664\u3002\u8BF7\u8FD0\u884C\u547D\u4EE4\u300C\u786E\u8BA4\u5E76\u91CD\u5EFA\u540C\u6B65\u57FA\u7EBF\u300D\u6216\u5728\u8BBE\u7F6E\u91CC\u70B9\u6309\u94AE\u6062\u590D\u3002`,
     15e3
   );
 }
 async function confirmRebuildBaseline(plugin) {
   if (!plugin.readOnlyGate) {
-    new import_obsidian17.Notice("\u5F53\u524D\u6CA1\u6709\u5F85\u786E\u8BA4\u7684\u540C\u6B65\u4FDD\u62A4");
+    new import_obsidian18.Notice("\u5F53\u524D\u6CA1\u6709\u5F85\u786E\u8BA4\u7684\u540C\u6B65\u4FDD\u62A4");
     return;
   }
   if (plugin.pendingEpoch) plugin.vaultEpoch = plugin.pendingEpoch;
@@ -3646,29 +3815,29 @@ async function sync(plugin, manual, incremental = false, quiet = false, trigger 
   var _a, _b, _c, _d;
   if (plugin.readOnlyGate) {
     plugin.setStatus("\u4E91\u540C\u6B65 \xB7 \u9700\u786E\u8BA4");
-    if (manual) new import_obsidian17.Notice("\u540C\u6B65\u4FDD\u62A4\u4E2D\uFF1A\u8BF7\u5148\u8FD0\u884C\u300C\u786E\u8BA4\u5E76\u91CD\u5EFA\u540C\u6B65\u57FA\u7EBF\u300D", 8e3);
+    if (manual) new import_obsidian18.Notice("\u540C\u6B65\u4FDD\u62A4\u4E2D\uFF1A\u8BF7\u5148\u8FD0\u884C\u300C\u786E\u8BA4\u5E76\u91CD\u5EFA\u540C\u6B65\u57FA\u7EBF\u300D", 8e3);
     return;
   }
   if (plugin.settings.paused && !manual) return;
   if (plugin.syncing) {
     plugin.enqueueSync(manual, quiet, trigger || (manual ? "manual" : ""));
-    if (manual) new import_obsidian17.Notice("\u6B63\u5728\u540C\u6B65\u4E2D\uFF0C\u5B8C\u6210\u540E\u518D\u8DD1\u4E00\u8F6E");
+    if (manual) new import_obsidian18.Notice("\u6B63\u5728\u540C\u6B65\u4E2D\uFF0C\u5B8C\u6210\u540E\u518D\u8DD1\u4E00\u8F6E");
     return;
   }
   if (!plugin.settings.serverUrl) {
-    if (manual) new import_obsidian17.Notice("\u5148\u5230\u63D2\u4EF6\u8BBE\u7F6E\u91CC\u586B\u670D\u52A1\u5668\u5730\u5740");
+    if (manual) new import_obsidian18.Notice("\u5148\u5230\u63D2\u4EF6\u8BBE\u7F6E\u91CC\u586B\u670D\u52A1\u5668\u5730\u5740");
     return;
   }
   plugin.cancelRequested = false;
   await plugin.ensureConnectionState();
   if (plugin.syncing) {
     plugin.enqueueSync(manual, quiet, trigger || (manual ? "manual" : ""));
-    if (manual) new import_obsidian17.Notice("\u6B63\u5728\u540C\u6B65\u4E2D\uFF0C\u5B8C\u6210\u540E\u518D\u8DD1\u4E00\u8F6E");
+    if (manual) new import_obsidian18.Notice("\u6B63\u5728\u540C\u6B65\u4E2D\uFF0C\u5B8C\u6210\u540E\u518D\u8DD1\u4E00\u8F6E");
     return;
   }
   if (plugin.cancelRequested) {
     plugin.cancelRequested = false;
-    if (manual) new import_obsidian17.Notice("\u5DF2\u53D6\u6D88\u672C\u8F6E\u540C\u6B65", 4e3);
+    if (manual) new import_obsidian18.Notice("\u5DF2\u53D6\u6D88\u672C\u8F6E\u540C\u6B65", 4e3);
     return;
   }
   const legacy = plugin.settings.schedulerMode === "legacy";
@@ -3776,7 +3945,7 @@ async function sync(plugin, manual, incremental = false, quiet = false, trigger 
     if (manual && plugin.settings.conflictPolicy === "manual" && plugin.conflicts.length > 0) {
       plugin.showConflicts();
     } else if (!manual && plugin.settings.conflictPolicy === "manual" && plugin.conflicts.length > plugin.conflictNoticeCount) {
-      new import_obsidian17.Notice(
+      new import_obsidian18.Notice(
         `\u6709 ${plugin.conflicts.length} \u4E2A\u672A\u5904\u7406\u51B2\u7A81\uFF0C\u6253\u5F00\u547D\u4EE4\u9762\u677F\u300C\u67E5\u770B\u672A\u5904\u7406\u7684\u51B2\u7A81\u300D\u5904\u7406`,
         8e3
       );
@@ -3895,7 +4064,7 @@ function resumeFromBackground(plugin) {
 }
 
 // src/plugin/pull.ts
-var import_obsidian18 = require("obsidian");
+var import_obsidian19 = require("obsidian");
 async function pullChanges(plugin, forceFull = false) {
   var _a, _b, _c;
   const token = plugin.runToken;
@@ -4028,7 +4197,7 @@ async function listDirCounts(plugin, p) {
   let files = 0;
   let folders = 0;
   for (const c of kids) {
-    if (c instanceof import_obsidian18.TFolder || Array.isArray(c == null ? void 0 : c.children)) folders++;
+    if (c instanceof import_obsidian19.TFolder || Array.isArray(c == null ? void 0 : c.children)) folders++;
     else files++;
   }
   return { files, folders };
@@ -4041,7 +4210,7 @@ async function cleanupDeletedDirs(plugin) {
     if (token !== plugin.runToken) throw new Error(SUPERSEDED);
     if (!plugin.remoteDeletedDirs.has(p)) continue;
     const af = plugin.app.vault.getAbstractFileByPath(p);
-    if (!af || !(af instanceof import_obsidian18.TFolder) && !Array.isArray(af.children)) {
+    if (!af || !(af instanceof import_obsidian19.TFolder) && !Array.isArray(af.children)) {
       plugin.remoteDeletedDirs.delete(p);
       changed = true;
       continue;
@@ -4145,7 +4314,7 @@ async function pullOne(plugin, e) {
     );
     const af2 = plugin.app.vault.getAbstractFileByPath(e.path);
     const rec2 = plugin.files[e.path];
-    if (af2 && !(af2 instanceof import_obsidian18.TFile)) return plugin.skipEntry(e);
+    if (af2 && !(af2 instanceof import_obsidian19.TFile)) return plugin.skipEntry(e);
     let localChanged = false;
     if (af2 && rec2) {
       localChanged = !await plugin.localMatchesRecord(af2, e.path, rec2);
@@ -4160,9 +4329,9 @@ async function pullOne(plugin, e) {
       return "applied";
     }
     if (af2 && !rec2) {
-      if (!(af2 instanceof import_obsidian18.TFile)) return plugin.skipEntry(e);
+      if (!(af2 instanceof import_obsidian19.TFile)) return plugin.skipEntry(e);
       let rebuilt = false;
-      if (af2 instanceof import_obsidian18.TFile) {
+      if (af2 instanceof import_obsidian19.TFile) {
         try {
           const cur = await plugin.mtimeOf(e.path);
           rebuilt = cur > Number((_a = e.mtime) != null ? _a : 0) + 5e3;
@@ -4182,7 +4351,7 @@ async function pullOne(plugin, e) {
       plugin.dirty.delete(e.path);
       return "applied";
     }
-    if (af2 instanceof import_obsidian18.TFile) {
+    if (af2 instanceof import_obsidian19.TFile) {
       plugin.beginRemoteWrite(e.path);
       plugin.beginRemoteDelete(e.path);
       try {
@@ -4200,7 +4369,7 @@ async function pullOne(plugin, e) {
   }
   const rec = plugin.files[e.path];
   const af = plugin.app.vault.getAbstractFileByPath(e.path);
-  if (rec && rec.hash === e.hash && af instanceof import_obsidian18.TFile) return "noop";
+  if (rec && rec.hash === e.hash && af instanceof import_obsidian19.TFile) return "noop";
   if (af && rec && !await plugin.localMatchesRecord(af, e.path, rec)) {
     plugin.dirty.add(e.path);
     return plugin.skipEntry(e);
@@ -4286,7 +4455,7 @@ async function writeBinary(plugin, path, buf) {
   await plugin.ensureFolder(path);
   plugin.beginRemoteWrite(path);
   const af = plugin.app.vault.getAbstractFileByPath(path);
-  if (af instanceof import_obsidian18.TFile) {
+  if (af instanceof import_obsidian19.TFile) {
     await plugin.app.vault.modifyBinary(af, buf);
   } else {
     try {
@@ -4304,7 +4473,7 @@ async function fetchBlob(plugin, hash) {
 }
 
 // src/plugin/push.ts
-var import_obsidian19 = require("obsidian");
+var import_obsidian20 = require("obsidian");
 function isUnpushablePath(plugin, p) {
   return plugin.isExcluded(p) || plugin.isConflictCopyPath(p) || plugin.isLocalBackupPath(p) || plugin.heldLocal.has(p);
 }
@@ -4353,7 +4522,7 @@ async function localReconcile(plugin, mode) {
   const localFiles = plugin.app.vault.getFiles();
   const localFolders2 = /* @__PURE__ */ new Set();
   for (const f of plugin.app.vault.getAllLoadedFiles()) {
-    if (f instanceof import_obsidian19.TFolder) localFolders2.add(f.path);
+    if (f instanceof import_obsidian20.TFolder) localFolders2.add(f.path);
   }
   for (const f of localFiles) {
     if (plugin.isUnpushablePath(f.path)) continue;
@@ -4410,7 +4579,7 @@ async function localReconcile(plugin, mode) {
     try {
       const a = plugin.app.vault.getAbstractFileByPath(r.from);
       const b = plugin.app.vault.getAbstractFileByPath(r.to);
-      if (a instanceof import_obsidian19.TFile && b instanceof import_obsidian19.TFile && a.stat.size === b.stat.size) {
+      if (a instanceof import_obsidian20.TFile && b instanceof import_obsidian20.TFile && a.stat.size === b.stat.size) {
         const ha = await plugin.hashOf(await plugin.app.vault.readBinary(a), a.path);
         const hb = await plugin.hashOf(await plugin.app.vault.readBinary(b), b.path);
         same = !!ha && ha === hb;
@@ -4802,7 +4971,7 @@ async function pushFolderDeletes(plugin, folderDeletes) {
     } catch (e) {
       if (plugin.isBulkDeleteBlocked(e)) {
         plugin.stats.failed++;
-        new import_obsidian19.Notice(`\u670D\u52A1\u7AEF\u62D2\u7EDD\u6279\u91CF\u5220\u9664\uFF1A${plugin.serverErrorText(e)}`, 1e4);
+        new import_obsidian20.Notice(`\u670D\u52A1\u7AEF\u62D2\u7EDD\u6279\u91CF\u5220\u9664\uFF1A${plugin.serverErrorText(e)}`, 1e4);
         aborted = true;
         break;
       }
@@ -4819,7 +4988,7 @@ async function pushFolderDeletes(plugin, folderDeletes) {
           const err = String(
             (_d = info.error) != null ? _d : "\u76EE\u5F55\u91CC\u8FD8\u6709\u672A\u540C\u6B65\u6216\u5DF2\u88AB\u6539\u52A8\u7684\u6587\u4EF6\uFF0C\u5DF2\u4FDD\u7559\uFF1B\u8BF7\u5148\u5904\u7406\u8FD9\u4E9B\u6587\u4EF6"
           );
-          new import_obsidian19.Notice(`\u300C${p}\u300D${err}${childCount > 0 ? `\uFF08\u670D\u52A1\u7AEF\u8FD8\u6709 ${childCount} \u4E2A\u5B58\u6D3B\u5B50\u9879\uFF09` : ""}`, 1e4);
+          new import_obsidian20.Notice(`\u300C${p}\u300D${err}${childCount > 0 ? `\uFF08\u670D\u52A1\u7AEF\u8FD8\u6709 ${childCount} \u4E2A\u5B58\u6D3B\u5B50\u9879\uFF09` : ""}`, 1e4);
         }
         continue;
       }
@@ -5031,7 +5200,7 @@ async function pushFolderCreates(plugin) {
       continue;
     }
     const af = plugin.app.vault.getAbstractFileByPath(p);
-    if (!(af instanceof import_obsidian19.TFolder) && !Array.isArray(af == null ? void 0 : af.children)) {
+    if (!(af instanceof import_obsidian20.TFolder) && !Array.isArray(af == null ? void 0 : af.children)) {
       plugin.folderDirty.delete(p);
       continue;
     }
@@ -5104,7 +5273,7 @@ async function pushExplicitDeletes(plugin) {
           if (!waitedForWindow && !waited.has(p)) {
             waitedForWindow = true;
             waited.add(p);
-            new import_obsidian19.Notice("\u670D\u52A1\u7AEF\u6279\u91CF\u5220\u9664\u4FDD\u62A4\uFF1A\u7B49\u5F85 10 \u79D2\u7A97\u53E3\u540E\u7EE7\u7EED\u5220\u9664\u5269\u4F59\u6761\u76EE\u2026", 8e3);
+            new import_obsidian20.Notice("\u670D\u52A1\u7AEF\u6279\u91CF\u5220\u9664\u4FDD\u62A4\uFF1A\u7B49\u5F85 10 \u79D2\u7A97\u53E3\u540E\u7EE7\u7EED\u5220\u9664\u5269\u4F59\u6761\u76EE\u2026", 8e3);
             await sleep(10500);
             if (token !== plugin.runToken) throw new Error(SUPERSEDED);
             continue;
@@ -5131,7 +5300,7 @@ async function pushExplicitDeletes(plugin) {
     } catch (e) {
       if (plugin.isBulkDeleteBlocked(e)) {
         plugin.stats.failed++;
-        new import_obsidian19.Notice(`\u670D\u52A1\u7AEF\u62D2\u7EDD\u6279\u91CF\u5220\u9664\uFF1A${plugin.serverErrorText(e)}`, 1e4);
+        new import_obsidian20.Notice(`\u670D\u52A1\u7AEF\u62D2\u7EDD\u6279\u91CF\u5220\u9664\uFF1A${plugin.serverErrorText(e)}`, 1e4);
         aborted = true;
         break;
       }
@@ -5203,7 +5372,7 @@ async function pushDirty(plugin) {
     }
     if (plugin.pullFailed.has(p)) continue;
     const af = plugin.app.vault.getAbstractFileByPath(p);
-    if (!(af instanceof import_obsidian19.TFile)) {
+    if (!(af instanceof import_obsidian20.TFile)) {
       plugin.dirty.delete(p);
       if (plugin.files[p]) plugin.pendingInferredDeletes.add(p);
       continue;
@@ -5256,7 +5425,7 @@ async function pushDirty(plugin) {
     const files = plugin.app.vault.getFiles();
     let loaded = files.length;
     for (const f of plugin.app.vault.getAllLoadedFiles()) {
-      if (f instanceof import_obsidian19.TFolder || Array.isArray(f == null ? void 0 : f.children)) loaded++;
+      if (f instanceof import_obsidian20.TFolder || Array.isArray(f == null ? void 0 : f.children)) loaded++;
     }
     await plugin.processInferredFileDeletes(Array.from(plugin.pendingInferredDeletes), files.length, loaded);
   }
@@ -5357,7 +5526,7 @@ async function pushChanges(plugin, incremental) {
       let same = false;
       if (explicit && rec) {
         const af = plugin.app.vault.getAbstractFileByPath(p);
-        if (af instanceof import_obsidian19.TFile) {
+        if (af instanceof import_obsidian20.TFile) {
           try {
             same = await plugin.localMatchesRecord(af, p, rec);
           } catch (e) {
@@ -5424,7 +5593,7 @@ async function pushChanges(plugin, incremental) {
     if (repaired.size) {
       deletes = deletes.filter((p) => !repaired.has(p));
       folderDeletes = folderDeletes.filter((p) => !repaired.has(p));
-      new import_obsidian19.Notice(
+      new import_obsidian20.Notice(
         `\u68C0\u6D4B\u5230 ${repaired.size} \u4E2A\u672C\u5730\u7F3A\u5931\u7684\u670D\u52A1\u7AEF\u6761\u76EE\uFF0C\u5DF2\u6309\u670D\u52A1\u7AEF\u6E05\u5355\u6838\u5BF9\uFF08\u80FD\u62C9\u56DE\u7684\u5DF2\u62C9\u56DE\uFF0C\u672A\u5220\u9664\u4E91\u7AEF\u6587\u4EF6\uFF09`,
         8e3
       );
@@ -5495,7 +5664,7 @@ async function pushChanges(plugin, incremental) {
     } catch (e) {
       if (plugin.isBulkDeleteBlocked(e)) {
         plugin.stats.failed++;
-        new import_obsidian19.Notice(`\u670D\u52A1\u7AEF\u62D2\u7EDD\u6279\u91CF\u5220\u9664\uFF1A${plugin.serverErrorText(e)}`, 1e4);
+        new import_obsidian20.Notice(`\u670D\u52A1\u7AEF\u62D2\u7EDD\u6279\u91CF\u5220\u9664\uFF1A${plugin.serverErrorText(e)}`, 1e4);
         deleteAborted = true;
         break;
       }
@@ -5517,7 +5686,7 @@ async function pushChanges(plugin, incremental) {
 }
 
 // src/plugin/conflict.ts
-var import_obsidian20 = require("obsidian");
+var import_obsidian21 = require("obsidian");
 function isConflictCopyPath(plugin, path) {
   return !!plugin.conflictMainPath(path);
 }
@@ -5633,7 +5802,7 @@ async function showHistory(plugin, file) {
     const data = await plugin.getJson(q);
     new HistoryModal(this, file.path, data).open();
   } catch (e) {
-    new import_obsidian20.Notice("\u53D6\u5386\u53F2\u5931\u8D25\uFF1A" + ((_a = e == null ? void 0 : e.message) != null ? _a : e), 6e3);
+    new import_obsidian21.Notice("\u53D6\u5386\u53F2\u5931\u8D25\uFF1A" + ((_a = e == null ? void 0 : e.message) != null ? _a : e), 6e3);
   }
 }
 async function loadDiff(plugin, fromHash, toHash) {
@@ -5664,7 +5833,7 @@ async function restoreVersion(plugin, path, hash, conflictPath = "") {
   }
   await plugin.persist();
   plugin.refreshConflictBadge();
-  new import_obsidian20.Notice(copyDeleted ? "\u5DF2\u6062\u590D\uFF0C\u6B63\u5728\u62C9\u53D6\u5230\u672C\u5730\u2026" : "\u5DF2\u6062\u590D\u4E3B\u6587\u4EF6\uFF0C\u4F46\u51B2\u7A81\u526F\u672C\u5220\u9664\u5931\u8D25\uFF0C\u53EF\u5728\u51B2\u7A81\u5217\u8868\u91CC\u91CD\u8BD5", 8e3);
+  new import_obsidian21.Notice(copyDeleted ? "\u5DF2\u6062\u590D\uFF0C\u6B63\u5728\u62C9\u53D6\u5230\u672C\u5730\u2026" : "\u5DF2\u6062\u590D\u4E3B\u6587\u4EF6\uFF0C\u4F46\u51B2\u7A81\u526F\u672C\u5220\u9664\u5931\u8D25\uFF0C\u53EF\u5728\u51B2\u7A81\u5217\u8868\u91CC\u91CD\u8BD5", 8e3);
   await plugin.sync(false, true, true, "restore");
 }
 async function restoreFolder(plugin, path) {
@@ -5677,7 +5846,7 @@ async function restoreFolder(plugin, path) {
   });
   await plugin.persist();
   const n = Number((_a = res == null ? void 0 : res.count) != null ? _a : 0);
-  new import_obsidian20.Notice(n > 1 ? `\u5DF2\u6062\u590D\u6574\u76EE\u5F55\uFF08\u542B ${n - 1} \u4E2A\u5B50\u9879\uFF09\uFF0C\u6B63\u5728\u62C9\u53D6\u5230\u672C\u5730\u2026` : "\u5DF2\u6062\u590D\u6574\u76EE\u5F55\uFF0C\u6B63\u5728\u62C9\u53D6\u5230\u672C\u5730\u2026");
+  new import_obsidian21.Notice(n > 1 ? `\u5DF2\u6062\u590D\u6574\u76EE\u5F55\uFF08\u542B ${n - 1} \u4E2A\u5B50\u9879\uFF09\uFF0C\u6B63\u5728\u62C9\u53D6\u5230\u672C\u5730\u2026` : "\u5DF2\u6062\u590D\u6574\u76EE\u5F55\uFF0C\u6B63\u5728\u62C9\u53D6\u5230\u672C\u5730\u2026");
   await plugin.sync(false, true, true, "restore");
 }
 function showConflicts(plugin) {
@@ -5688,12 +5857,12 @@ async function deleteConflictCopy(plugin, rec, removeRecord = true) {
   const copyPath = String((_a = rec.conflictPath) != null ? _a : "");
   if (!copyPath) return true;
   const af = plugin.app.vault.getAbstractFileByPath(copyPath);
-  if (af && !(af instanceof import_obsidian20.TFile)) {
-    new import_obsidian20.Notice("\u672C\u5730\u540C\u8DEF\u5F84\u662F\u76EE\u5F55\uFF0C\u4E0D\u80FD\u6309\u51B2\u7A81\u526F\u672C\u5220\u9664\uFF1B\u8BF7\u5148\u786E\u8BA4\u8FD9\u4E2A\u76EE\u5F55\u662F\u4EC0\u4E48", 8e3);
+  if (af && !(af instanceof import_obsidian21.TFile)) {
+    new import_obsidian21.Notice("\u672C\u5730\u540C\u8DEF\u5F84\u662F\u76EE\u5F55\uFF0C\u4E0D\u80FD\u6309\u51B2\u7A81\u526F\u672C\u5220\u9664\uFF1B\u8BF7\u5148\u786E\u8BA4\u8FD9\u4E2A\u76EE\u5F55\u662F\u4EC0\u4E48", 8e3);
     return false;
   }
   let base = (_c = (_b = plugin.files[copyPath]) == null ? void 0 : _b.hash) != null ? _c : "";
-  if (!base && af instanceof import_obsidian20.TFile) {
+  if (!base && af instanceof import_obsidian21.TFile) {
     try {
       base = await hashForCompare(copyPath, await plugin.app.vault.readBinary(af));
     } catch (e) {
@@ -5716,19 +5885,19 @@ async function deleteConflictCopy(plugin, rec, removeRecord = true) {
       );
     }
     if ((res == null ? void 0 : res.status) === "conflict") {
-      new import_obsidian20.Notice("\u526F\u672C\u5728\u670D\u52A1\u7AEF\u5DF2\u7ECF\u53D8\u4E86\uFF0C\u5148\u540C\u6B65\u4E00\u6B21\u518D\u5220", 6e3);
+      new import_obsidian21.Notice("\u526F\u672C\u5728\u670D\u52A1\u7AEF\u5DF2\u7ECF\u53D8\u4E86\uFF0C\u5148\u540C\u6B65\u4E00\u6B21\u518D\u5220", 6e3);
       return false;
     }
     if ((res == null ? void 0 : res.status) === "need-children") {
-      new import_obsidian20.Notice("\u8FD9\u4E2A\u526F\u672C\u8DEF\u5F84\u5728\u670D\u52A1\u7AEF\u662F\u76EE\u5F55\uFF0C\u4E0D\u80FD\u6309\u6587\u4EF6\u5220\u9664", 8e3);
+      new import_obsidian21.Notice("\u8FD9\u4E2A\u526F\u672C\u8DEF\u5F84\u5728\u670D\u52A1\u7AEF\u662F\u76EE\u5F55\uFF0C\u4E0D\u80FD\u6309\u6587\u4EF6\u5220\u9664", 8e3);
       return false;
     }
   } catch (e) {
-    new import_obsidian20.Notice("\u5220\u9664\u526F\u672C\u5931\u8D25\uFF1A" + ((_d = e == null ? void 0 : e.message) != null ? _d : e), 8e3);
+    new import_obsidian21.Notice("\u5220\u9664\u526F\u672C\u5931\u8D25\uFF1A" + ((_d = e == null ? void 0 : e.message) != null ? _d : e), 8e3);
     return false;
   }
   let localRemoved = !af;
-  if (af instanceof import_obsidian20.TFile) {
+  if (af instanceof import_obsidian21.TFile) {
     try {
       plugin.beginRemoteWrite(copyPath);
       plugin.beginRemoteDelete(copyPath);
@@ -5747,7 +5916,7 @@ async function deleteConflictCopy(plugin, rec, removeRecord = true) {
     if (!localRemoved) {
       await plugin.persist();
       plugin.refreshConflictBadge();
-      new import_obsidian20.Notice("\u526F\u672C\u5DF2\u4ECE\u4E91\u7AEF\u5220\u9664\uFF0C\u4F46\u672C\u5730\u6587\u4EF6\u5220\u4E0D\u6389\uFF1B\u8BB0\u5F55\u4FDD\u7559\uFF0C\u7A0D\u540E\u53EF\u518D\u8BD5", 8e3);
+      new import_obsidian21.Notice("\u526F\u672C\u5DF2\u4ECE\u4E91\u7AEF\u5220\u9664\uFF0C\u4F46\u672C\u5730\u6587\u4EF6\u5220\u4E0D\u6389\uFF1B\u8BB0\u5F55\u4FDD\u7559\uFF0C\u7A0D\u540E\u53EF\u518D\u8BD5", 8e3);
       return false;
     }
     plugin.conflicts = plugin.conflicts.filter((c) => {
@@ -5780,7 +5949,7 @@ async function archiveConflictCopies(plugin) {
   for (const f of copies) {
     const mainPath = plugin.conflictMainPath(f.path);
     const main = plugin.app.vault.getAbstractFileByPath(mainPath);
-    if (!(main instanceof import_obsidian20.TFile)) {
+    if (!(main instanceof import_obsidian21.TFile)) {
       kept++;
       continue;
     }
@@ -5849,7 +6018,7 @@ async function openConflictResolver(plugin, file, conflictPath = "") {
   try {
     text = await plugin.app.vault.read(file);
   } catch (e) {
-    new import_obsidian20.Notice("\u8BFB\u53D6\u6587\u4EF6\u5931\u8D25\uFF1A" + ((_a = e == null ? void 0 : e.message) != null ? _a : e));
+    new import_obsidian21.Notice("\u8BFB\u53D6\u6587\u4EF6\u5931\u8D25\uFF1A" + ((_a = e == null ? void 0 : e.message) != null ? _a : e));
     return;
   }
   const hunks = parseConflictHunks(text);
@@ -5862,7 +6031,7 @@ async function openConflictResolver(plugin, file, conflictPath = "") {
       new ConflictCompareModal(this, rec).open();
       return;
     }
-    new import_obsidian20.Notice("\u8FD9\u4E2A\u6587\u4EF6\u6CA1\u6709\u51B2\u7A81\u6807\u8BB0\uFF0C\u4E5F\u6CA1\u6709\u627E\u5230\u5BF9\u5E94\u7684\u51B2\u7A81\u526F\u672C\u8BB0\u5F55");
+    new import_obsidian21.Notice("\u8FD9\u4E2A\u6587\u4EF6\u6CA1\u6709\u51B2\u7A81\u6807\u8BB0\uFF0C\u4E5F\u6CA1\u6709\u627E\u5230\u5BF9\u5E94\u7684\u51B2\u7A81\u526F\u672C\u8BB0\u5F55");
     return;
   }
   new ConflictResolveModal(this, file, text, hunks, conflictPath || (rec == null ? void 0 : rec.conflictPath) || "").open();
@@ -5877,7 +6046,7 @@ async function checkOpenFileConflict(plugin, file) {
     const rec = plugin.conflicts.find((c) => c.path === file.path && !!c.conflictPath);
     if (!hasMarkers && !rec) return;
     plugin.conflictNoticeAt[file.path] = now;
-    new import_obsidian20.Notice(
+    new import_obsidian21.Notice(
       hasMarkers ? `\u300C${file.path}\u300D\u6709\u672A\u89E3\u51B3\u7684\u51B2\u7A81\uFF0C\u8FD0\u884C\u547D\u4EE4\u9762\u677F\u91CC\u7684\u300C\u89E3\u51B3\u5F53\u524D\u6587\u4EF6\u7684\u51B2\u7A81\u300D` : `\u300C${file.path}\u300D\u6709\u672A\u5904\u7406\u7684\u51B2\u7A81\uFF0C\u672C\u5730\u7A3F\u5728\u526F\u672C\u91CC\uFF1B\u8FD0\u884C\u300C\u89E3\u51B3\u5F53\u524D\u6587\u4EF6\u7684\u51B2\u7A81\u300D\u53EF\u5E76\u6392\u5BF9\u6BD4`,
       1e4
     );
@@ -5886,11 +6055,11 @@ async function checkOpenFileConflict(plugin, file) {
 }
 
 // src/plugin/delete-ops.ts
-var import_obsidian21 = require("obsidian");
+var import_obsidian22 = require("obsidian");
 async function settleDeleteIntent(plugin, p) {
   const af = plugin.app.vault.getAbstractFileByPath(p);
   if (!af) return;
-  const isFolder = af instanceof import_obsidian21.TFolder || !(af instanceof import_obsidian21.TFile) && (Array.isArray(af.children) || !!plugin.folders[p]);
+  const isFolder = af instanceof import_obsidian22.TFolder || !(af instanceof import_obsidian22.TFile) && (Array.isArray(af.children) || !!plugin.folders[p]);
   if (isFolder) {
     let counts;
     try {
@@ -5913,7 +6082,7 @@ async function settleDeleteIntent(plugin, p) {
     return;
   }
   plugin.dirtyDeleted.delete(p);
-  if (af instanceof import_obsidian21.TFile) {
+  if (af instanceof import_obsidian22.TFile) {
     const rec = plugin.files[p];
     let same = false;
     if (rec) {
@@ -6119,7 +6288,7 @@ function localFolders(plugin) {
   const all = typeof vault.getAllLoadedFiles === "function" ? vault.getAllLoadedFiles() : [];
   const dirs = /* @__PURE__ */ new Set();
   for (const f of all) {
-    if (!(f instanceof import_obsidian21.TFolder) && !Array.isArray(f.children)) continue;
+    if (!(f instanceof import_obsidian22.TFolder) && !Array.isArray(f.children)) continue;
     const p = String((_a = f.path) != null ? _a : "");
     if (!p || p === "/" || plugin.isExcluded(p)) continue;
     dirs.add(p);
@@ -6146,7 +6315,7 @@ async function processInferredFileDeletes(plugin, paths, localFiles, localEntrie
     if (repaired.size) {
       deletes = deletes.filter((p) => !repaired.has(p));
       for (const p of repaired) plugin.pendingInferredDeletes.delete(p);
-      new import_obsidian21.Notice(
+      new import_obsidian22.Notice(
         `\u68C0\u6D4B\u5230 ${repaired.size} \u4E2A\u672C\u5730\u7F3A\u5931\u7684\u670D\u52A1\u7AEF\u6761\u76EE\uFF0C\u5DF2\u6309\u670D\u52A1\u7AEF\u6E05\u5355\u6838\u5BF9\uFF08\u80FD\u62C9\u56DE\u7684\u5DF2\u62C9\u56DE\uFF0C\u672A\u5220\u9664\u4E91\u7AEF\u6587\u4EF6\uFF09`,
         8e3
       );
@@ -6190,7 +6359,7 @@ async function processInferredFileDeletes(plugin, paths, localFiles, localEntrie
     } catch (e) {
       if (plugin.isBulkDeleteBlocked(e)) {
         plugin.stats.failed++;
-        new import_obsidian21.Notice(`\u670D\u52A1\u7AEF\u62D2\u7EDD\u6279\u91CF\u5220\u9664\uFF1A${plugin.serverErrorText(e)}`, 1e4);
+        new import_obsidian22.Notice(`\u670D\u52A1\u7AEF\u62D2\u7EDD\u6279\u91CF\u5220\u9664\uFF1A${plugin.serverErrorText(e)}`, 1e4);
         break;
       }
       if (plugin.isFatal(e)) throw e;
@@ -6223,7 +6392,7 @@ async function preserveLocalCopy(plugin, path, af) {
 }
 
 // src/plugin/network.ts
-var import_obsidian22 = require("obsidian");
+var import_obsidian23 = require("obsidian");
 function url(plugin, p) {
   if (/^https?:\/\//i.test(p)) return p;
   return plugin.settings.serverUrl.replace(/\/+$/, "") + p;
@@ -6258,7 +6427,7 @@ async function req(plugin, opt, timeoutMs) {
     timer = globalThis.setTimeout(() => reject(new Error("\u7F51\u7EDC\u8D85\u65F6\uFF08\u8FDE\u63A5\u88AB\u6302\u8D77\uFF09")), timeoutMs);
   });
   try {
-    return await Promise.race([(0, import_obsidian22.requestUrl)(opt), timeout]);
+    return await Promise.race([(0, import_obsidian23.requestUrl)(opt), timeout]);
   } finally {
     globalThis.clearTimeout(timer);
     plugin.lastTick = Date.now();
@@ -6662,7 +6831,7 @@ async function persist(plugin) {
 }
 
 // src/cloud-merge-sync.ts
-var CloudMergeSync = class extends import_obsidian23.Plugin {
+var CloudMergeSync = class extends import_obsidian24.Plugin {
   constructor() {
     super(...arguments);
     this.settings = { ...DEFAULTS };
@@ -6901,7 +7070,7 @@ var CloudMergeSync = class extends import_obsidian23.Plugin {
         this.settings.paused = !this.settings.paused;
         await this.persist();
         this.setStatus(this.settings.paused ? "\u4E91\u540C\u6B65 \xB7 \u5DF2\u6682\u505C" : "\u4E91\u540C\u6B65 \xB7 \u5F85\u547D");
-        new import_obsidian23.Notice(this.settings.paused ? "\u5DF2\u6682\u505C\u81EA\u52A8\u540C\u6B65\uFF1B\u624B\u52A8\u300C\u7ACB\u5373\u540C\u6B65\u300D\u4ECD\u7136\u53EF\u7528" : "\u5DF2\u6062\u590D\u81EA\u52A8\u540C\u6B65");
+        new import_obsidian24.Notice(this.settings.paused ? "\u5DF2\u6682\u505C\u81EA\u52A8\u540C\u6B65\uFF1B\u624B\u52A8\u300C\u7ACB\u5373\u540C\u6B65\u300D\u4ECD\u7136\u53EF\u7528" : "\u5DF2\u6062\u590D\u81EA\u52A8\u540C\u6B65");
         this.startWatch();
         this.restartTimer();
       }
@@ -6917,10 +7086,10 @@ var CloudMergeSync = class extends import_obsidian23.Plugin {
             (item) => item.setTitle(covered ? "\u4E91\u540C\u6B65\uFF1A\u6062\u590D\u540C\u6B65" : "\u4E91\u540C\u6B65\uFF1A\u4E0D\u540C\u6B65\u8FD9\u4E2A").setIcon(covered ? "refresh-cw" : "eye-off").onClick(async () => {
               if (covered) {
                 await this.setExcludeList(list.filter((x) => !(p === x || p.startsWith(x + "/"))));
-                new import_obsidian23.Notice(`\u300C${p}\u300D\u5DF2\u6062\u590D\u540C\u6B65`);
+                new import_obsidian24.Notice(`\u300C${p}\u300D\u5DF2\u6062\u590D\u540C\u6B65`);
               } else {
                 await this.setExcludeList([...list, p]);
-                new import_obsidian23.Notice(`\u300C${p}\u300D\u5DF2\u6392\u9664\uFF0C\u4E0D\u518D\u4E0A\u4F20\u4E0B\u8F7D`);
+                new import_obsidian24.Notice(`\u300C${p}\u300D\u5DF2\u6392\u9664\uFF0C\u4E0D\u518D\u4E0A\u4F20\u4E0B\u8F7D`);
               }
             })
           );
@@ -6933,7 +7102,7 @@ var CloudMergeSync = class extends import_obsidian23.Plugin {
       name: "\u67E5\u770B\u540C\u6B65\u72B6\u6001",
       callback: () => {
         const n = Object.keys(this.files).length;
-        new import_obsidian23.Notice(
+        new import_obsidian24.Notice(
           `rev=${this.settings.lastRev}\uFF5C\u8DDF\u8E2A ${n} \u4E2A\u6587\u4EF6\uFF5C\u4E0A\u6B21\u540C\u6B65 ${this.settings.lastSync ? new Date(this.settings.lastSync).toLocaleString() : "\u4ECE\u672A"}`
         );
       }
@@ -6986,7 +7155,7 @@ var CloudMergeSync = class extends import_obsidian23.Plugin {
     try {
       this.registerEvent(
         this.app.workspace.on("file-open", (f) => {
-          if (f instanceof import_obsidian23.TFile) void this.checkOpenFileConflict(f);
+          if (f instanceof import_obsidian24.TFile) void this.checkOpenFileConflict(f);
         })
       );
     } catch (e) {
@@ -7071,173 +7240,42 @@ var CloudMergeSync = class extends import_obsidian23.Plugin {
   }
   /** 监听仓库改动：停笔 4 秒后只把改动过的文件推上去 */
   registerVaultEvents() {
-    const vault = this.app.vault;
-    const watch = (evt, fn) => {
-      try {
-        this.registerEvent(vault.on(evt, fn));
-      } catch (e) {
-      }
-    };
-    watch("modify", (f) => {
-      if (f instanceof import_obsidian23.TFile) this.noteChange(f.path);
-    });
-    watch("create", (f) => {
-      var _a;
-      if (f instanceof import_obsidian23.TFile) this.noteChange(f.path);
-      else if (f instanceof import_obsidian23.TFolder || Array.isArray(f == null ? void 0 : f.children)) this.noteFolderCreate(String((_a = f == null ? void 0 : f.path) != null ? _a : ""));
-    });
-    watch("delete", (f) => {
-      if (f == null ? void 0 : f.path) this.noteDeleted(f.path);
-    });
-    watch("rename", (f, oldPath) => {
-      var _a, _b;
-      if (f instanceof import_obsidian23.TFolder || Array.isArray(f == null ? void 0 : f.children)) this.noteFolderRename(String((_a = f == null ? void 0 : f.path) != null ? _a : ""), oldPath);
-      else if (f instanceof import_obsidian23.TFile || typeof (f == null ? void 0 : f.extension) === "string") this.noteRename(String((_b = f == null ? void 0 : f.path) != null ? _b : ""), oldPath);
-    });
+    return registerVaultEvents(this);
   }
   isSelfEvent(path) {
-    if (!path) return Date.now() < this.suppressEventsUntil;
-    const until = this.remoteWriteUntil.get(path);
-    if (!until) return false;
-    if (Date.now() < until) return true;
-    this.remoteWriteUntil.delete(path);
-    return false;
+    return isSelfEvent(this, path);
   }
   /** 远端写盘会触发 modify/create，别把它当成用户编辑；path 精确到文件，避免大文件写盘超时后自激 */
   beginRemoteWrite(path) {
-    this.suppressEventsUntil = Date.now() + 1500;
-    if (path) {
-      const until = Date.now() + 5e3;
-      this.remoteWriteUntil.set(path, until);
-      let i = path.indexOf("/");
-      while (i > 0) {
-        this.remoteWriteUntil.set(path.slice(0, i), until);
-        i = path.indexOf("/", i + 1);
-      }
-    }
-    if (this.remoteWriteUntil.size > 512) {
-      const now = Date.now();
-      for (const [p, t] of this.remoteWriteUntil) {
-        if (t <= now) this.remoteWriteUntil.delete(p);
-      }
-    }
+    return beginRemoteWrite(this, path);
   }
   /** 只判断这次删除是不是插件自己 trash/rmdir 触发的；不能用写盘抑制窗口代替 */
   isSelfDelete(path) {
-    if (!path) return false;
-    const now = Date.now();
-    let p = path;
-    for (; ; ) {
-      const until = this.remoteDeleteUntil.get(p);
-      if (until) {
-        if (now < until) return true;
-        this.remoteDeleteUntil.delete(p);
-      }
-      const i = p.lastIndexOf("/");
-      if (i < 0) break;
-      p = p.slice(0, i);
-    }
-    return false;
+    return isSelfDelete(this, path);
   }
   /** 插件主动 trash/rmdir 前调用：只抑制这条路径（及其子项）的 delete 事件 */
   beginRemoteDelete(path) {
-    if (!path) return;
-    const until = Date.now() + 5e3;
-    this.remoteDeleteUntil.set(path, until);
-    let i = path.indexOf("/");
-    while (i > 0) {
-      this.remoteDeleteUntil.set(path.slice(0, i), until);
-      i = path.indexOf("/", i + 1);
-    }
-    if (this.remoteDeleteUntil.size > 512) {
-      const now = Date.now();
-      for (const [p, t] of this.remoteDeleteUntil) {
-        if (t <= now) this.remoteDeleteUntil.delete(p);
-      }
-    }
+    return beginRemoteDelete(this, path);
   }
   noteChange(path) {
-    if (shouldIgnoreNoteEvent({
-      selfEvent: this.isSelfEvent(path),
-      excluded: this.isExcluded(path),
-      conflictCopy: this.isConflictCopyPath(path),
-      localBackup: this.isLocalBackupPath(path)
-    }))
-      return;
-    if (this.heldLocal.has(path)) {
-      this.heldLocal.delete(path);
-      this.scheduleQueuePersist();
-    }
-    let cancelled = this.dirtyDeleted.delete(path);
-    let restoredDir = this.remoteDeletedDirs.delete(path);
-    let i = path.indexOf("/");
-    while (i > 0) {
-      if (this.dirtyDeleted.delete(path.slice(0, i))) cancelled = true;
-      if (this.remoteDeletedDirs.delete(path.slice(0, i))) restoredDir = true;
-      i = path.indexOf("/", i + 1);
-    }
-    this.dirty.add(path);
-    this.scheduleEditSync();
-    this.scheduleQueuePersist();
-    if (cancelled) this.schedulePersist();
-    if (restoredDir) this.scheduleQueuePersist();
+    return noteChange(this, path);
   }
   noteDeleted(path) {
-    if (shouldIgnoreNoteEvent({
-      selfEvent: this.isSelfDelete(path),
-      excluded: this.isExcluded(path),
-      conflictCopy: this.isConflictCopyPath(path),
-      localBackup: this.isLocalBackupPath(path)
-    }))
-      return;
-    const kept = folderDirtyAfterDelete(this.folderDirty, path);
-    if (kept.length !== this.folderDirty.size) this.folderDirty = new Set(kept);
-    this.heldLocal.delete(path);
-    this.dirtyDeleted.add(path);
-    this.dirty.delete(path);
-    this.scheduleEditSync();
-    this.schedulePersist();
-    this.scheduleQueuePersist();
+    return noteDeleted(this, path);
   }
   noteRename(to, from) {
-    if (this.isSelfEvent(to) || this.isSelfEvent(from) || !to || !from) return;
-    if (this.isExcluded(to) || this.isExcluded(from)) return;
-    this.remoteDeletedDirs.delete(to);
-    this.remoteDeletedDirs.delete(from);
-    this.renames.push({ from, to });
-    this.dirty.add(to);
-    this.dirtyDeleted.add(from);
-    this.scheduleEditSync();
-    this.schedulePersist();
+    return noteRename(this, to, from);
   }
   /** 目录改名：复用 /v1/rename，服务端会递归迁移子路径和历史；文件/目录前缀的记录由 pushRenames 搬 */
   noteFolderRename(to, from) {
-    if (this.isSelfEvent(to) || this.isSelfEvent(from) || !to || !from) return;
-    if (this.isExcluded(to) || this.isExcluded(from)) return;
-    this.remoteDeletedDirs.delete(to);
-    this.remoteDeletedDirs.delete(from);
-    this.renames.push({ from, to });
-    this.dirtyDeleted.add(from);
-    this.scheduleEditSync();
-    this.schedulePersist();
+    return noteFolderRename(this, to, from);
   }
   scheduleEditSync() {
-    if (!this.settings.syncOnEdit || !this.settings.serverUrl) return;
-    if (this.editTimer !== null) globalThis.clearTimeout(this.editTimer);
-    this.editTimer = globalThis.setTimeout(() => {
-      this.editTimer = null;
-      void this.sync(false, true, true, "edit");
-    }, 4e3);
+    return scheduleEditSync(this);
   }
   /** 新建空目录：入队等增量轮创建，不再依赖 localFolders() 全树扫描（A5） */
   noteFolderCreate(path) {
-    if (!path || this.isSelfEvent(path) || this.isExcluded(path)) return;
-    const restored = this.remoteDeletedDirs.delete(path);
-    if (restored) this.scheduleQueuePersist();
-    if (this.folders[path] || this.folderDirty.has(path)) return;
-    this.folderDirty.add(path);
-    this.scheduleQueuePersist();
-    this.scheduleEditSync();
+    return noteFolderCreate(this, path);
   }
   /** 永不参与上传的路径：排除项/冲突副本/本地备份/D3 留本地 */
   isUnpushablePath(p) {
@@ -7992,7 +8030,7 @@ var CloudMergeSync = class extends import_obsidian23.Plugin {
       const list = await this.listDeleted();
       new DeletedModal(this, list).open();
     } catch (e) {
-      new import_obsidian23.Notice("\u53D6\u6700\u8FD1\u5220\u9664\u5931\u8D25\uFF1A" + ((_a = e == null ? void 0 : e.message) != null ? _a : e), 6e3);
+      new import_obsidian24.Notice("\u53D6\u6700\u8FD1\u5220\u9664\u5931\u8D25\uFF1A" + ((_a = e == null ? void 0 : e.message) != null ? _a : e), 6e3);
     }
   }
   async openConflictResolver(file, conflictPath = "") {

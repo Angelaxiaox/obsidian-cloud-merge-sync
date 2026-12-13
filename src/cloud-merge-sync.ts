@@ -86,6 +86,7 @@ BulkDeleteConfirmModal,
 	SyncSettingTab,
 	UpdateReadyModal,
 } from "./ui";
+import * as events from "./plugin/events";
 import * as tokens from "./plugin/tokens";
 import * as update from "./plugin/update";
 import * as schedule from "./plugin/schedule";
@@ -513,200 +514,52 @@ export default class CloudMergeSync extends Plugin {
 
 	/** 监听仓库改动：停笔 4 秒后只把改动过的文件推上去 */
 	registerVaultEvents(): void {
-		const vault: any = this.app.vault;
-		const watch = (evt: string, fn: (...args: any[]) => void) => {
-			try {
-				this.registerEvent(vault.on(evt, fn));
-			} catch {
-				/* 老版本没有这个事件 */
-			}
-		};
-
-		watch("modify", (f: any) => {
-			if (f instanceof TFile) this.noteChange(f.path);
-		});
-		watch("create", (f: any) => {
-			if (f instanceof TFile) this.noteChange(f.path);
-			else if (f instanceof TFolder || Array.isArray(f?.children)) this.noteFolderCreate(String(f?.path ?? ""));
-		});
-		watch("delete", (f: any) => {
-			if (f?.path) this.noteDeleted(f.path);
-		});
-		watch("rename", (f: any, oldPath: string) => {
-			// 真机里是 TFile / TFolder；测试桩跨模块时 instanceof 会失效，按 children/extension 兜底
-			if (f instanceof TFolder || Array.isArray(f?.children)) this.noteFolderRename(String(f?.path ?? ""), oldPath);
-			else if (f instanceof TFile || typeof f?.extension === "string") this.noteRename(String(f?.path ?? ""), oldPath);
-		});
+		return events.registerVaultEvents(this);
 	}
 
 	isSelfEvent(path?: string): boolean {
-		// 没有路径的事件（极少）才用全局窗口兜底；有路径时必须按路径判断，
-		// 否则同步大文件期间用户改别的笔记，modify 事件会被一起吞掉。
-		if (!path) return Date.now() < this.suppressEventsUntil;
-		const until = this.remoteWriteUntil.get(path);
-		if (!until) return false;
-		if (Date.now() < until) return true;
-		this.remoteWriteUntil.delete(path);
-		return false;
+		return events.isSelfEvent(this, path);
 	}
 
 	/** 远端写盘会触发 modify/create，别把它当成用户编辑；path 精确到文件，避免大文件写盘超时后自激 */
 	beginRemoteWrite(path?: string): void {
-		this.suppressEventsUntil = Date.now() + 1500;
-		if (path) {
-			const until = Date.now() + 5000;
-			this.remoteWriteUntil.set(path, until);
-			// pull 创建的祖先目录也会触发 create 事件：一并抑制，防 folderDirty 自激（D8）
-			let i = path.indexOf("/");
-			while (i > 0) {
-				this.remoteWriteUntil.set(path.slice(0, i), until);
-				i = path.indexOf("/", i + 1);
-			}
-		}
-		// 路径抑制表只增不减会漏内存：过期的顺手清掉
-		if (this.remoteWriteUntil.size > 512) {
-			const now = Date.now();
-			for (const [p, t] of this.remoteWriteUntil) {
-				if (t <= now) this.remoteWriteUntil.delete(p);
-			}
-		}
+		return events.beginRemoteWrite(this, path);
 	}
 
 	/** 只判断这次删除是不是插件自己 trash/rmdir 触发的；不能用写盘抑制窗口代替 */
 	isSelfDelete(path?: string): boolean {
-		if (!path) return false;
-		const now = Date.now();
-		let p = path;
-		for (;;) {
-			const until = this.remoteDeleteUntil.get(p);
-			if (until) {
-				if (now < until) return true;
-				this.remoteDeleteUntil.delete(p);
-			}
-			const i = p.lastIndexOf("/");
-			if (i < 0) break;
-			p = p.slice(0, i);
-		}
-		return false;
+		return events.isSelfDelete(this, path);
 	}
 
 	/** 插件主动 trash/rmdir 前调用：只抑制这条路径（及其子项）的 delete 事件 */
 	beginRemoteDelete(path?: string): void {
-		if (!path) return;
-		const until = Date.now() + 5000;
-		this.remoteDeleteUntil.set(path, until);
-		let i = path.indexOf("/");
-		while (i > 0) {
-			this.remoteDeleteUntil.set(path.slice(0, i), until);
-			i = path.indexOf("/", i + 1);
-		}
-		if (this.remoteDeleteUntil.size > 512) {
-			const now = Date.now();
-			for (const [p, t] of this.remoteDeleteUntil) {
-				if (t <= now) this.remoteDeleteUntil.delete(p);
-			}
-		}
+		return events.beginRemoteDelete(this, path);
 	}
 
 	noteChange(path: string): void {
-		if (
-			shouldIgnoreNoteEvent({
-				selfEvent: this.isSelfEvent(path),
-				excluded: this.isExcluded(path),
-				conflictCopy: this.isConflictCopyPath(path),
-				localBackup: this.isLocalBackupPath(path),
-			})
-		)
-			return;
-		// D3 留本地的文件被用户再编辑：视为要上传，从 heldLocal 拿掉
-		if (this.heldLocal.has(path)) {
-			this.heldLocal.delete(path);
-			this.scheduleQueuePersist();
-		}
-		// 删除后又出现同名文件：这是用户重建，撤销待删意图，不能反手再删一次。
-		// 目录也一样：目录里新建/改动了文件，说明用户要把这个目录留下来。
-		let cancelled = this.dirtyDeleted.delete(path);
-		let restoredDir = this.remoteDeletedDirs.delete(path);
-		let i = path.indexOf("/");
-		while (i > 0) {
-			if (this.dirtyDeleted.delete(path.slice(0, i))) cancelled = true;
-			if (this.remoteDeletedDirs.delete(path.slice(0, i))) restoredDir = true;
-			i = path.indexOf("/", i + 1);
-		}
-		this.dirty.add(path);
-		this.scheduleEditSync();
-		// dirty 必须真持久化（I4）：队列文件 1 秒防抖，硬杀进程由启动对账兜底
-		this.scheduleQueuePersist();
-		// 只有撤销了待删意图才需要立刻落盘；普通编辑不用每 500ms 重写一遍 files 索引
-		if (cancelled) this.schedulePersist();
-		if (restoredDir) this.scheduleQueuePersist();
+		return events.noteChange(this, path);
 	}
 
 	noteDeleted(path: string): void {
-		if (
-			shouldIgnoreNoteEvent({
-				selfEvent: this.isSelfDelete(path),
-				excluded: this.isExcluded(path),
-				conflictCopy: this.isConflictCopyPath(path),
-				localBackup: this.isLocalBackupPath(path),
-			})
-		)
-			return;
-		const kept = folderDirtyAfterDelete(this.folderDirty, path);
-		if (kept.length !== this.folderDirty.size) this.folderDirty = new Set(kept);
-		this.heldLocal.delete(path);
-		this.dirtyDeleted.add(path);
-		this.dirty.delete(path);
-		this.scheduleEditSync();
-		this.schedulePersist();
-		this.scheduleQueuePersist();
+		return events.noteDeleted(this, path);
 	}
 
 	noteRename(to: string, from: string): void {
-		if (this.isSelfEvent(to) || this.isSelfEvent(from) || !to || !from) return;
-		if (this.isExcluded(to) || this.isExcluded(from)) return;
-		this.remoteDeletedDirs.delete(to);
-		this.remoteDeletedDirs.delete(from);
-		this.renames.push({ from, to });
-		this.dirty.add(to);
-		// 改名接口失败时还要靠普通的“建新 + 删旧”兜底，所以旧路径先记着
-		this.dirtyDeleted.add(from);
-		this.scheduleEditSync();
-		this.schedulePersist();
+		return events.noteRename(this, to, from);
 	}
 
 	/** 目录改名：复用 /v1/rename，服务端会递归迁移子路径和历史；文件/目录前缀的记录由 pushRenames 搬 */
 	noteFolderRename(to: string, from: string): void {
-		if (this.isSelfEvent(to) || this.isSelfEvent(from) || !to || !from) return;
-		if (this.isExcluded(to) || this.isExcluded(from)) return;
-		this.remoteDeletedDirs.delete(to);
-		this.remoteDeletedDirs.delete(from);
-		this.renames.push({ from, to });
-		// 目录改名失败时靠“建新 + 删旧”兜底；成功时 pushRenames 会清掉这条意图
-		this.dirtyDeleted.add(from);
-		this.scheduleEditSync();
-		this.schedulePersist();
+		return events.noteFolderRename(this, to, from);
 	}
 
 	scheduleEditSync(): void {
-		if (!this.settings.syncOnEdit || !this.settings.serverUrl) return;
-		if (this.editTimer !== null) globalThis.clearTimeout(this.editTimer);
-		this.editTimer = globalThis.setTimeout(() => {
-			this.editTimer = null;
-			// 编辑触发的同步不弹成功提示，否则每写一段就弹一条
-			void this.sync(false, true, true, "edit");
-		}, 4000);
+		return events.scheduleEditSync(this);
 	}
 
 	/** 新建空目录：入队等增量轮创建，不再依赖 localFolders() 全树扫描（A5） */
 	noteFolderCreate(path: string): void {
-		if (!path || this.isSelfEvent(path) || this.isExcluded(path)) return;
-		const restored = this.remoteDeletedDirs.delete(path);
-		if (restored) this.scheduleQueuePersist();
-		if (this.folders[path] || this.folderDirty.has(path)) return;
-		this.folderDirty.add(path);
-		this.scheduleQueuePersist();
-		this.scheduleEditSync();
+		return events.noteFolderCreate(this, path);
 	}
 
 	/** 永不参与上传的路径：排除项/冲突副本/本地备份/D3 留本地 */
