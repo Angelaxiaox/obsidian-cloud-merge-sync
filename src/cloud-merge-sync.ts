@@ -86,6 +86,7 @@ BulkDeleteConfirmModal,
 	SyncSettingTab,
 	UpdateReadyModal,
 } from "./ui";
+import * as deleteOps from "./plugin/delete-ops";
 import * as network from "./plugin/network";
 import * as status from "./plugin/status";
 import * as persist from "./plugin/persist";
@@ -871,48 +872,7 @@ export default class CloudMergeSync extends Plugin {
 
 	/** 启动对账第 3 步：处理一条待删意图。文件夹和文件分开，避免把空壳当成用户重建。 */
 	async settleDeleteIntent(p: string): Promise<void> {
-		const af: any = this.app.vault.getAbstractFileByPath(p);
-		if (!af) return;
-		const isFolder =
-			af instanceof TFolder ||
-			(!(af instanceof TFile) && (Array.isArray(af.children) || !!this.folders[p]));
-		if (isFolder) {
-			// 文件夹删除意图：只有真空壳要主动删掉，不能因为“目录还存在”就取消删除。
-			// 里面有内容说明用户重新放了东西，才按重建处理。
-			let counts: { files: number; folders: number };
-			try {
-				counts = await this.listDirCounts(p);
-			} catch {
-				return; // 读不到就保留意图，下一轮再试
-			}
-			if (counts.files === 0 && counts.folders === 0) {
-				try {
-					this.beginRemoteWrite(p);
-					this.beginRemoteDelete(p);
-					await (this.app.vault.adapter as any).rmdir(p, false);
-				} catch (e) {
-					console.warn("云同步：启动清理空目录失败，保留删除意图", p, e);
-				}
-				return; // 空壳已删或删失败，两种情况都保留删除意图
-			}
-			this.dirtyDeleted.delete(p);
-			this.stats.kept++;
-			return;
-		}
-		this.dirtyDeleted.delete(p);
-		if (af instanceof TFile) {
-			const rec = this.files[p];
-			let same = false;
-			if (rec) {
-				try {
-					same = await this.localMatchesRecord(af, p, rec);
-				} catch {
-					same = false;
-				}
-			}
-			if (!same) this.dirty.add(p);
-		}
-		this.stats.kept++;
+		return deleteOps.settleDeleteIntent(this, p);
 	}
 
 	/* -------------------------- 定时器 -------------------------- */
@@ -2374,49 +2334,7 @@ export default class CloudMergeSync extends Plugin {
 
 	/** 服务端返回 deleted-remotely：不复活墓碑；本地没改就删，改过就留本地副本 */
 	async handleDeletedRemotely(f: TFile, res: any): Promise<void> {
-		const rec = this.files[f.path];
-		let same = false;
-		try {
-			const buf = await this.app.vault.readBinary(f);
-			const h = await hashForCompare(f.path, buf);
-			same = !!h && (h === res.hash || (!!rec && h === rec.hash));
-		} catch {
-			same = false;
-		}
-		if (same) {
-			this.beginRemoteWrite(f.path);
-			this.beginRemoteDelete(f.path);
-			try {
-				await this.app.vault.trash(f, true);
-				this.stats.del++;
-			} catch (e) {
-				// iOS 文件提供者/回收站偶尔会拒绝删除。这里绝不能清 files 记录：
-				// 记录一清，下一轮扫描就会把这个“还躺在本地”的旧文件当成用户新建，
-				// 再上传一次，服务端刚建好的墓碑就被推活了。保留记录 + 墓碑重试。
-				console.warn("[cloud-merge-sync] 本地删除失败，保留墓碑下轮重试", f.path, e);
-				this.deferred.set(f.path, { path: f.path, deleted: true, hash: res.hash, mtime: res.mtime });
-				this.noteIssue("deleteRefused", f.path);
-				this.dirty.delete(f.path);
-				return;
-			}
-			delete this.files[f.path];
-			this.dirty.delete(f.path);
-			this.deferred.delete(f.path);
-			return;
-		}
-		const copy = await this.preserveLocalCopy(f.path, f);
-		if (!copy) {
-			// 备份失败：保留现状，下一轮再试，绝不直接删本地
-			this.noteIssue("backup", f.path);
-			this.dirty.add(f.path);
-			return;
-		}
-		this.stats.kept++;
-		this.noteIssue("backup", f.path);
-		// 服务端是墓碑、本地是改过的版本：内容在 copy 里，不写没有对比意义的冲突记录
-		delete this.files[f.path];
-		this.dirty.delete(f.path);
-		this.deferred.delete(f.path);
+		return deleteOps.handleDeletedRemotely(this, f, res);
 	}
 
 	/** 只有网络/超时、鉴权失败和 5xx 才值得中断整轮；4xx 和本地写盘错误都只影响单个文件 */
@@ -2481,16 +2399,12 @@ export default class CloudMergeSync extends Plugin {
 	}
 
 	bulkDeleteHeaders(): Record<string, string> {
-		return this.settings.allowBulkDelete ? { "X-Bulk-Delete-Confirm": "1" } : {};
+		return deleteOps.bulkDeleteHeaders(this);
 	}
 
 	/** 服务端批量删除保护：优先按 JSON code 识别（0.11.8+），兼容旧文案正则 */
 	isBulkDeleteBlocked(e: any): boolean {
-		return (
-			Number(e?.status) === 409 &&
-			(e?.json?.code === "batch-delete-protect" ||
-				/批量删除保护/.test(String(e?.json?.error ?? e?.text ?? e?.message ?? "")))
-		);
+		return deleteOps.isBulkDeleteBlocked(this, e);
 	}
 
 	/** 尽量取服务端 JSON 里的 error 文案，取不到再退回整条消息 */
@@ -2509,57 +2423,11 @@ export default class CloudMergeSync extends Plugin {
 		paths: string[],
 		opts: { needEntry?: boolean } = {}
 	): Promise<RemotePathInfo[]> {
-		const unique = Array.from(new Set(paths.filter(Boolean)));
-		if (!unique.length) return [];
-		if (!this.pathStatusMissing) {
-			try {
-				const merged: RemotePathInfo[] = [];
-				for (const batch of chunkPaths(unique, PATH_STATUS_BATCH)) {
-					const body = await this.post(PATH_STATUS_ENDPOINT, {
-						vault: this.settings.vaultId,
-						paths: batch,
-					});
-					const parsed = parsePathStatusResponse(body, batch);
-					if (!parsed) {
-						const err: any = new Error("path-status 响应无法解析");
-						err.status = 400;
-						throw err;
-					}
-					const manRev = Number(body?.rev);
-					if (manRev > 0) this.lastKnownServerRev = Math.max(this.lastKnownServerRev, manRev);
-					merged.push(...parsed);
-				}
-				if (!opts.needEntry || pathStatusesReadyForPull(merged)) return merged;
-				console.warn("[cloud-merge-sync] path-status 缺 hash，改用完整清单");
-			} catch (e: any) {
-				const status = Number(e?.status ?? 0);
-				if (isPathStatusUnsupported(status)) {
-					this.pathStatusMissing = true;
-					console.warn("[cloud-merge-sync] 服务端没有 path-status，改用完整清单");
-				} else if (status === 401 || status === 403) {
-					throw e;
-				} else if (this.isFatal(e) && status !== 400) {
-					throw e;
-				} else {
-					console.warn("[cloud-merge-sync] path-status 失败，改用完整清单:", e);
-				}
-			}
-		}
-		return this.queryRemotePathsViaManifest(unique);
+		return deleteOps.queryRemotePaths(this, paths, opts);
 	}
 
 	async queryRemotePathsViaManifest(paths: string[]): Promise<RemotePathInfo[]> {
-		const man = await this.getJson(
-			`/v1/manifest?vault=${encodeURIComponent(this.settings.vaultId)}&since=0`
-		);
-		const entries = Array.isArray(man?.entries) ? man.entries : [];
-		this.lastFullManifestLive = new Set<string>();
-		for (const e of entries) {
-			if (!e?.deleted && !e?.dir && e?.path) this.lastFullManifestLive.add(String(e.path));
-		}
-		const manRev = Number(man.rev);
-		if (manRev > 0) this.lastKnownServerRev = Math.max(this.lastKnownServerRev, manRev);
-		return pathStatusFromManifest(entries, paths);
+		return deleteOps.queryRemotePathsViaManifest(this, paths);
 	}
 
 	/**
@@ -2570,38 +2438,7 @@ export default class CloudMergeSync extends Plugin {
 	 * 这样 12 个 manifest + 11 个 _resources 目录不会再凑成 23 条把整轮同步卡死。
 	 */
 	async repairInferredMissing(fileDeletes: string[], folderDeletes: string[]): Promise<Set<string>> {
-		const repaired = new Set<string>();
-		const token = this.runToken;
-		const all = Array.from(new Set([...fileDeletes, ...folderDeletes]));
-		if (!all.length) return repaired;
-		const infos = await this.queryRemotePaths(all, { needEntry: true });
-		const byPath = new Map(infos.map((i) => [i.path, i]));
-		for (const p of all) {
-			if (token !== this.runToken) throw new Error(SUPERSEDED);
-			const info = byPath.get(p) ?? { path: p, kind: "absent" as const, dir: false };
-			if (info.kind === "absent") {
-				delete this.files[p];
-				delete this.folders[p];
-				repaired.add(p);
-				continue;
-			}
-			const entry = info.entry ?? {
-				path: p,
-				deleted: info.kind === "deleted",
-				dir: info.dir,
-			};
-			try {
-				await this.pullOne(entry);
-				repaired.add(p);
-			} catch (err) {
-				if (this.isFatal(err)) throw err;
-				this.noteFailure(p, err);
-				// 拉不回来也不能退化成“删云端”；保留服务端，下一轮继续核对。
-				repaired.add(p);
-			}
-		}
-		await this.cleanupDeletedDirs();
-		return repaired;
+		return deleteOps.repairInferredMissing(this, fileDeletes, folderDeletes);
 	}
 
 	/**
@@ -2616,80 +2453,12 @@ export default class CloudMergeSync extends Plugin {
 		fileDeletes: string[],
 		folderDeletes: string[] = []
 	): void {
-		if (this.settings.allowBulkDelete) return;
-		const trackedFiles = Object.keys(this.files).length;
-		const trackedFolders = Object.keys(this.folders).length;
-		const tracked = trackedFiles + trackedFolders;
-		const totalDeletes = fileDeletes.length + folderDeletes.length;
-		const fail = (detail: string) => {
-			throw new Error(
-				`安全检查：${detail}，已中止本轮同步，未删除任何云端文件。` +
-					`请确认 Obsidian 已完成加载；如确实要批量删除，请在插件设置里临时打开「允许批量删除（危险）」。`
-			);
-		};
-
-		// 绝对阈值（C7）：推断删除 >20 条先停，让人确认；
-		// 大库再加 5% 比例线（tracked>=100 才启用，避免小库删 1 个就被拦）。
-		if (totalDeletes > 20) {
-			throw new Error(
-				`安全检查：本轮推断出 ${totalDeletes} 个删除（超过单轮上限 20 条），已中止，未删除任何云端文件。` +
-					`这多半是本地索引缺失，或文件在 Obsidian 外被删。请先用清理清单逐条核对，确认后再处理；不要直接打开「允许批量删除」。`
-			);
-		}
-		if (tracked >= 100 && totalDeletes / tracked > 0.05) {
-			fail(
-				`本轮推断出 ${totalDeletes} 个删除，占跟踪条目 ${Math.round((totalDeletes / tracked) * 100)}%（超过 5%），疑似索引不完整`
-			);
-		}
-
-		// 已经同步过、却一个本地文件/目录都扫不到：十有八九是索引没加载完，整轮直接中止
-		if (this.settings.lastRev > 0 && tracked > 0 && localEntries === 0) {
-			fail(`本地扫描到 0 个文件/目录，但跟踪记录里还有 ${tracked} 个，疑似 vault 索引尚未加载`);
-		}
-		if (tracked >= 30 && localFiles === 0 && totalDeletes > 0) {
-			fail(`本地扫描到 0 个文件，但跟踪记录里还有 ${tracked} 个，疑似 vault 索引尚未加载`);
-		}
-		if (tracked >= 200 && totalDeletes >= 50 && localFiles < trackedFiles) {
-			fail(
-				`本轮要删除 ${totalDeletes} 个云端条目，而本地只扫描到 ${localFiles} 个（跟踪 ${tracked} 个），` +
-					`疑似文件索引不完整`
-			);
-		}
-		if (tracked >= 50) {
-			const ratio = totalDeletes / tracked;
-			if (totalDeletes >= 20 && (ratio >= 0.2 || localFiles < trackedFiles * 0.6)) {
-				fail(
-					`本轮要删除 ${totalDeletes} 个云端条目（文件+目录，占跟踪条目 ${Math.round(ratio * 100)}%），` +
-						`本地只扫描到 ${localFiles} 个`
-				);
-			}
-			if (totalDeletes >= 30 && ratio >= 0.25) {
-				fail(
-					`本轮要删除 ${totalDeletes} 个云端条目（文件+目录），占跟踪条目 ${Math.round(ratio * 100)}%`
-				);
-			}
-		}
-		if (trackedFolders >= 20) {
-			const ratio = folderDeletes.length / trackedFolders;
-			if (folderDeletes.length >= 10 && ratio >= 0.2) {
-				fail(`本轮要删除 ${folderDeletes.length} 个云端目录（占跟踪目录 ${Math.round(ratio * 100)}%）`);
-			}
-		}
+		return deleteOps.assertDeleteSafety(this, localFiles, localEntries, fileDeletes, folderDeletes);
 	}
 
 	/** 本地目录树：目录集合 + getAllLoadedFiles 数量，供建目录和删除闸门共用 */
 	localFolders(): { dirs: Set<string>; loaded: number } {
-		const vault: any = this.app.vault;
-		const all: any[] = typeof vault.getAllLoadedFiles === "function" ? vault.getAllLoadedFiles() : [];
-		const dirs = new Set<string>();
-		for (const f of all) {
-			// 真机里是 TFolder；测试桩跨模块时 instanceof 会失效，用 children 兜底
-			if (!(f instanceof TFolder) && !Array.isArray((f as any).children)) continue;
-			const p = String(f.path ?? "");
-			if (!p || p === "/" || this.isExcluded(p)) continue;
-			dirs.add(p);
-		}
-		return { dirs, loaded: all.length };
+		return deleteOps.localFolders(this);
 	}
 
 	/** 同步空目录：服务端只存文件时，新建仓库后空文件夹会消失 */
@@ -3264,76 +3033,7 @@ export default class CloudMergeSync extends Plugin {
 		localFiles: number,
 		localEntries: number
 	): Promise<void> {
-		const token = this.runToken;
-		let deletes: string[] = [];
-		for (const p of paths) {
-			if (this.isExcluded(p) || this.folders[p] || this.pullFailed.has(p) || !this.files[p]) {
-				this.pendingInferredDeletes.delete(p);
-				continue;
-			}
-			if (await this.pathExists(p)) {
-				this.pendingInferredDeletes.delete(p);
-				continue;
-			}
-			deletes.push(p);
-		}
-		if (!deletes.length) return;
-		if (!this.settings.allowBulkDelete && deletes.length <= 200) {
-			const repaired = await this.repairInferredMissing(deletes, []);
-			if (repaired.size) {
-				deletes = deletes.filter((p) => !repaired.has(p));
-				for (const p of repaired) this.pendingInferredDeletes.delete(p);
-				new Notice(
-					`检测到 ${repaired.size} 个本地缺失的服务端条目，已按服务端清单核对（能拉回的已拉回，未删除云端文件）`,
-					8000
-				);
-			}
-		}
-		if (!deletes.length) return;
-		this.assertDeleteSafety(localFiles, localEntries, deletes, []);
-		for (const p of deletes) {
-			if (token !== this.runToken) throw new Error(SUPERSEDED);
-			const rec = this.files[p];
-			if (!rec) {
-				this.pendingInferredDeletes.delete(p);
-				continue;
-			}
-			try {
-				const res = await this.post(
-					"/v1/delete",
-					{
-						vault: this.settings.vaultId,
-						path: p,
-						device: this.settings.deviceName,
-						base: rec.hash,
-					},
-					120000,
-					this.bulkDeleteHeaders()
-				);
-				if (res.status === "conflict") {
-					this.noteIssue("deleteRefused", p);
-					this.pendingInferredDeletes.delete(p);
-					try {
-						await this.pullOne({ path: p, hash: res.hash, mtime: res.mtime, deleted: false });
-					} catch (e: any) {
-						this.noteFailure(p, e);
-					}
-				} else {
-					delete this.files[p];
-					this.deferred.delete(p);
-					this.pendingInferredDeletes.delete(p);
-					this.stats.del++;
-				}
-			} catch (e: any) {
-				if (this.isBulkDeleteBlocked(e)) {
-					this.stats.failed++;
-					new Notice(`服务端拒绝批量删除：${this.serverErrorText(e)}`, 10000);
-					break;
-				}
-				if (this.isFatal(e)) throw e;
-				this.noteFailure(p, e);
-			}
-		}
+		return deleteOps.processInferredFileDeletes(this, paths, localFiles, localEntries);
 	}
 
 	/**
@@ -4122,12 +3822,7 @@ export default class CloudMergeSync extends Plugin {
 	}
 
 	hasPendingDeleteAncestor(p: string): boolean {
-		let i = p.indexOf("/");
-		while (i > 0) {
-			if (this.dirtyDeleted.has(p.slice(0, i))) return true;
-			i = p.indexOf("/", i + 1);
-		}
-		return false;
+		return deleteOps.hasPendingDeleteAncestor(this, p);
 	}
 
 	skipEntry(e: any): "skipped" {
@@ -4137,20 +3832,7 @@ export default class CloudMergeSync extends Plugin {
 
 	/** 把本地文件复制成同目录副本，再把主路径删掉；失败返回空串，调用方必须 skip，不能继续删 */
 	async preserveLocalCopy(path: string, af: any): Promise<string> {
-		try {
-			this.beginRemoteWrite(path);
-			// 同一主文件已有内容相同的 (local …) 备份就复用：trash 反复失败时不越攒越多
-			const existing = await this.findExistingLocalBackup(path, af);
-			const backup = existing || (await this.backupLocalFile(path, af));
-			this.beginRemoteWrite(path);
-			this.beginRemoteDelete(path);
-			await this.app.vault.trash(af, true);
-			this.stats.del++;
-			return backup;
-		} catch (e) {
-			console.warn("[cloud-merge-sync] 保留本地副本失败，暂不处理这条删除:", path, e);
-			return "";
-		}
+		return deleteOps.preserveLocalCopy(this, path, af);
 	}
 
 	async pullOne(e: any): Promise<"applied" | "noop" | "skipped"> {

@@ -392,6 +392,10 @@ def extract_group(module: str, names: list[str], alias: str | None = None):
 
 if __name__ == "__main__":
     if len(sys.argv) < 3:
-        print("usage: extract_methods.py <module> <name> [name...]")
+        print("usage: extract_methods.py <module[:alias]> <name> [name...]")
         sys.exit(2)
-    extract_group(sys.argv[1], sys.argv[2:])
+    mod = sys.argv[1]
+    alias = None
+    if ":" in mod:
+        mod, alias = mod.split(":", 1)
+    extract_group(mod, sys.argv[2:], alias=alias)
