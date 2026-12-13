@@ -251,6 +251,8 @@ export function parseConflictHunks(text: string): ConflictHunk[] {
 /* 超过这个大小就走分块上传，断了能续 */
 export const BIG_THRESHOLD = 4 * 1024 * 1024;
 export const CHUNK_SIZE = 1024 * 1024;
+/** 首次同步「先小后大」的分界：小于这个的先拉，用户能马上开始看笔记 */
+export const SMALL_FILE = 256 * 1024;
 /** 这一轮同步被新一轮接管时的内部信号 */
 export const SUPERSEDED = "__superseded__";
 /** 插件发布在 GitHub：服务器没放新包时，用它兜底检查更新 */

@@ -1183,9 +1183,6 @@ export default class CloudMergeSync extends Plugin {
 
 	/* ---------- 下载：服务端为准 ---------- */
 
-	/** 首次同步"先小后大"的分界线：小于这个的先拉，用户能马上开始看笔记 */
-	static readonly SMALL_FILE = 256 * 1024;
-
 	async pullChanges(forceFull = false): Promise<boolean> {
 		return pull.pullChanges(this, forceFull);
 	}

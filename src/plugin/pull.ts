@@ -3,7 +3,7 @@ import { TFile, TFolder } from "obsidian";
 import {
 	isDestExistsError,
 } from "../sync-logic";
-import { sha256Hex, hashForCompare, BIG_THRESHOLD, SUPERSEDED, pathDepth, type FileRec } from "../types";
+import { sha256Hex, hashForCompare, BIG_THRESHOLD, SMALL_FILE, SUPERSEDED, pathDepth, type FileRec } from "../types";
 
 export async function pullChanges(plugin: CloudMergeSync, forceFull = false) : Promise<boolean> {
 	const token = plugin.runToken;
@@ -72,8 +72,8 @@ export async function pullChanges(plugin: CloudMergeSync, forceFull = false) : P
 	if (plugin.settings.lastRev === 0) {
 		// 首次同步：先把一两千个小 Markdown 拉下来（几 MB、几十秒），
 		// 几十 MB 的 PDF / 图片放第二阶段慢慢补，不挡着用户看笔记
-		const small = entries.filter((e) => !e.deleted && !e.dir && (e.size ?? 0) <= ((plugin.constructor as any).SMALL_FILE));
-		const rest = entries.filter((e) => e.deleted || e.dir || (e.size ?? 0) > ((plugin.constructor as any).SMALL_FILE));
+		const small = entries.filter((e) => !e.deleted && !e.dir && (e.size ?? 0) <= SMALL_FILE);
+		const rest = entries.filter((e) => e.deleted || e.dir || (e.size ?? 0) > SMALL_FILE);
 		await plugin.pullBatch(small, 4);
 		await plugin.pullBatch(rest, 1);
 	} else {

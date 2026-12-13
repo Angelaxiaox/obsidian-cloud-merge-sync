@@ -165,6 +165,7 @@ function parseConflictHunks(text) {
 }
 var BIG_THRESHOLD = 4 * 1024 * 1024;
 var CHUNK_SIZE = 1024 * 1024;
+var SMALL_FILE = 256 * 1024;
 var SUPERSEDED = "__superseded__";
 var GITHUB_REPO = "Angelaxiaox/obsidian-cloud-merge-sync";
 var GITHUB_DL_LATEST = `https://github.com/${GITHUB_REPO}/releases/latest/download`;
@@ -4261,11 +4262,11 @@ async function pullChanges(plugin, forceFull = false) {
   if (plugin.settings.lastRev === 0) {
     const small = entries.filter((e) => {
       var _a2;
-      return !e.deleted && !e.dir && ((_a2 = e.size) != null ? _a2 : 0) <= plugin.constructor.SMALL_FILE;
+      return !e.deleted && !e.dir && ((_a2 = e.size) != null ? _a2 : 0) <= SMALL_FILE;
     });
     const rest = entries.filter((e) => {
       var _a2;
-      return e.deleted || e.dir || ((_a2 = e.size) != null ? _a2 : 0) > plugin.constructor.SMALL_FILE;
+      return e.deleted || e.dir || ((_a2 = e.size) != null ? _a2 : 0) > SMALL_FILE;
     });
     await plugin.pullBatch(small, 4);
     await plugin.pullBatch(rest, 1);
@@ -7921,6 +7922,7 @@ var CloudMergeSync = class extends import_obsidian25.Plugin {
   async pushChanges(incremental) {
     return pushChanges(this, incremental);
   }
+  /* ---------- 下载：服务端为准 ---------- */
   async pullChanges(forceFull = false) {
     return pullChanges(this, forceFull);
   }
@@ -8132,9 +8134,6 @@ var CloudMergeSync = class extends import_obsidian25.Plugin {
     return refreshConnectionSettings(this);
   }
 };
-/* ---------- 下载：服务端为准 ---------- */
-/** 首次同步"先小后大"的分界线：小于这个的先拉，用户能马上开始看笔记 */
-CloudMergeSync.SMALL_FILE = 256 * 1024;
 
 // src/main.ts
 var main_default = CloudMergeSync;
