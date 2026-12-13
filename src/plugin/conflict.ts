@@ -133,7 +133,7 @@ export async function showHistory(plugin: CloudMergeSync, file: TFile) : Promise
 			`/v1/versions?vault=${encodeURIComponent(plugin.settings.vaultId)}` +
 			`&path=${encodeURIComponent(file.path)}`;
 		const data = await ops.getJson(plugin, q);
-		new HistoryModal(this, file.path, data).open();
+		new HistoryModal(plugin, file.path, data).open();
 	} catch (e: any) {
 		new Notice("取历史失败：" + (e?.message ?? e), 6000);
 	}
@@ -191,7 +191,7 @@ export async function restoreFolder(plugin: CloudMergeSync, path: string) : Prom
 }
 
 export function showConflicts(plugin: CloudMergeSync) : void {
-	new ConflictListModal(this).open();
+	new ConflictListModal(plugin).open();
 }
 
 export async function deleteConflictCopy(plugin: CloudMergeSync, rec: ConflictRec, removeRecord = true) : Promise<boolean> {
@@ -380,13 +380,13 @@ export async function openConflictResolver(plugin: CloudMergeSync, file: TFile, 
 		// 本地稿在 (conflict …) 副本里，直接进并排对比，别再说“没有冲突标记”。
 		if (rec?.conflictPath) {
 			if (!rec.oursHash) rec.oursHash = plugin.index.files[rec.path]?.hash ?? "";
-			new ConflictCompareModal(this, rec).open();
+			new ConflictCompareModal(plugin, rec).open();
 			return;
 		}
 		new Notice("这个文件没有冲突标记，也没有找到对应的冲突副本记录");
 		return;
 	}
-	new ConflictResolveModal(this, file, text, hunks, conflictPath || rec?.conflictPath || "").open();
+	new ConflictResolveModal(plugin, file, text, hunks, conflictPath || rec?.conflictPath || "").open();
 }
 
 export async function checkOpenFileConflict(plugin: CloudMergeSync, file: TFile) : Promise<void> {

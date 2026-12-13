@@ -45,7 +45,7 @@ export async function revokeToken(plugin: CloudMergeSync, idOrName: string, name
 }
 
 export function showTokens(plugin: CloudMergeSync) : void {
-	new DeviceTokenModal(this).open();
+	new DeviceTokenModal(plugin).open();
 }
 
 export async function testConnection(plugin: CloudMergeSync) : Promise<string> {

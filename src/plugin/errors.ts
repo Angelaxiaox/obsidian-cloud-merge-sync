@@ -140,11 +140,11 @@ export async function pathExists(plugin: CloudMergeSync, p: string) : Promise<bo
 }
 
 export function showLog(plugin: CloudMergeSync) : void {
-	new LogModal(this).open();
+	new LogModal(plugin).open();
 }
 
 export function showFailedFiles(plugin: CloudMergeSync) : void {
-	new FailedPathsModal(this).open();
+	new FailedPathsModal(plugin).open();
 }
 
 export async function listDeleted(plugin: CloudMergeSync) : Promise<any[]> {
@@ -155,7 +155,7 @@ export async function listDeleted(plugin: CloudMergeSync) : Promise<any[]> {
 export async function showDeleted(plugin: CloudMergeSync) : Promise<void> {
 	try {
 		const list = await ops.listDeleted(plugin);
-		new DeletedModal(this, list).open();
+		new DeletedModal(plugin, list).open();
 	} catch (e: any) {
 		new Notice("取最近删除失败：" + (e?.message ?? e), 6000);
 	}

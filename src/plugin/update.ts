@@ -197,7 +197,7 @@ export async function checkUpdate(plugin: CloudMergeSync, silent: boolean, manua
 		updNotice.hide();
 		if (!silent || plugin.updates.userClicked) {
 			try {
-				new UpdateReadyModal(this, remote).open();
+				new UpdateReadyModal(plugin, remote).open();
 			} catch {
 				new Notice(`插件已更新到 ${remote}，重启 Obsidian 后生效`, 10000);
 			}
