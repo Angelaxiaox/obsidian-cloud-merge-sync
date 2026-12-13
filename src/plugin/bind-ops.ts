@@ -14,7 +14,7 @@ import * as update from "./update";
 
 let bound = false;
 
-/** 把各模块导出填进 ops.impl。只在加载时调用一次。 */
+/** 把各模块导出填进 ops.impl。只在加载时调用一次。须与 ops.ts 的 ModuleFns 列表保持同步。 */
 export function bindOps(): void {
 	if (bound) return;
 	bound = true;
