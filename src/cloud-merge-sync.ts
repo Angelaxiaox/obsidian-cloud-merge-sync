@@ -86,6 +86,7 @@ BulkDeleteConfirmModal,
 	SyncSettingTab,
 	UpdateReadyModal,
 } from "./ui";
+import * as errors from "./plugin/errors";
 import * as events from "./plugin/events";
 import * as tokens from "./plugin/tokens";
 import * as update from "./plugin/update";
@@ -990,74 +991,28 @@ export default class CloudMergeSync extends Plugin {
 	}
 
 	recordLog(ok: boolean, msg: string): void {
-		const s = this.stats;
-		this.logs.unshift({
-			ts: Date.now(),
-			push: s.push,
-			pull: s.pull,
-			del: s.del,
-			conflict: s.conflict,
-			rev: this.settings.lastRev,
-			ok,
-			msg,
-		});
-		if (this.logs.length > 50) this.logs.length = 50;
-		void this.persist();
+		return errors.recordLog(this, ok, msg);
 	}
 
 	getExcludeList(): string[] {
-		return this.settings.excluded
-			.split(",")
-			.map((s) => s.trim())
-			.filter(Boolean);
+		return errors.getExcludeList(this);
 	}
 
 	async setExcludeList(list: string[]): Promise<void> {
-		const uniq = Array.from(
-			new Set(list.map((s) => s.trim().replace(/^\/+|\/+$/g, "")).filter(Boolean))
-		);
-		this.settings.excluded = uniq.join(", ");
-		// 排除项变了就从头对一遍清单，否则被跳过的文件永远补不回来。
-		// 这里不能把 lastRev 清零：那会误走“首次同步”分支，把本地已经删掉的文件又从云端拉回来。
-		this.fullRescan = true;
-		this.pendingFullReconcile = true;
-		await this.persist();
-		await this.persistQueue();
+		return errors.setExcludeList(this, list);
 	}
 
 	isExcluded(p: string): boolean {
-		// .git / .obsidian / .trash 不管在第几层都不同步：服务端也会拒绝这些目录，
-		// 而且嵌套仓库的 .git 里全是对象文件，传上去只会刷失败。
-		const segs = p.split("/");
-		if (segs.includes(".git") || segs.includes(".obsidian") || segs.includes(".trash")) return true;
-		return this.getExcludeList().some((x) => p === x || p.startsWith(x + "/"));
+		return errors.isExcluded(this, p);
 	}
 
 	async mtimeOf(path: string): Promise<number> {
-		try {
-			const st = await this.app.vault.adapter.stat(path);
-			return st ? Number(st.mtime ?? 0) : 0;
-		} catch {
-			// 读不到就是读不到，不能返回 Date.now()；否则一次临时失败会被当成“本地刚改过”，永久跳过拉取。
-			return 0;
-		}
+		return errors.mtimeOf(this, path);
 	}
 
 	/** 索引里看不到不代表文件没了：删除前直接问文件系统 */
 	async pathExists(p: string): Promise<boolean> {
-		if (this.app.vault.getAbstractFileByPath(p)) return true;
-		try {
-			const st = await this.app.vault.adapter.stat(p);
-			if (st) return true;
-		} catch {
-			/* 文件不存在 */
-		}
-		try {
-			const listed = await (this.app.vault.adapter as any).list(p);
-			return !!listed;
-		} catch {
-			return false;
-		}
+		return errors.pathExists(this, p);
 	}
 
 	/* ---------- 上传：只送改动，服务端负责合并 ---------- */
@@ -1111,63 +1066,30 @@ export default class CloudMergeSync extends Plugin {
 
 	/** 只有网络/超时、鉴权失败和 5xx 才值得中断整轮；4xx 和本地写盘错误都只影响单个文件 */
 	isFatal(e: any): boolean {
-		const raw = String(e?.message ?? e);
-		if (this.isMissingFileError(e)) return false;
-		if (this.isLocalError(e)) return false;
-		const m = /HTTP (\d{3})/.exec(raw);
-		if (!m) return true; // 网络错误/超时/协议异常：整轮停下来重试更稳
-		const code = Number(m[1]);
-		if (code === 401 || code === 403) return true;
-		if (code >= 500) return true; // 507 磁盘满也走这里
-		// 其余 4xx（400 坏路径、409 类型冲突/need-children、429 限流）都按单文件失败处理
-		return false;
+		return errors.isFatal(this, e);
 	}
 
 	/** 本地磁盘/文件名/文件提供者错误：只跳过这个文件，不要中断整轮 */
 	isLocalError(e: any): boolean {
-		const raw = String(e?.message ?? e);
-		// 网络/超时类单独归类：不能因为文本里带 timeout / net:: 就误判成本地写盘错误
-		if (/已超时|网络超时|net::|timeout|timed out|ETIMEDOUT|ECONNRESET|ECONNREFUSED|ENETUNREACH|EHOSTUNREACH|EAI_AGAIN|EPIPE|socket hang up|fetch failed/i.test(raw)) {
-			return false;
-		}
-		return /ENOSPC|EACCES|EPERM|EROFS|EBUSY|EINVAL|ENAMETOOLONG|EILSEQ|ENOTDIR|EISDIR|EEXIST|already exists|destination file already exists|invalid (?:file|path|name)|filename|文件名|非法|路径不合法|file provider|NSFileProvider|iCloud|文件提供者/i.test(
-			raw
-		);
+		return errors.isLocalError(this, e);
 	}
 
 	/** Obsidian/iOS 在文件被回收、iCloud 未下载完时抛出的“不存在”类错误 */
 	isMissingFileError(e: any): boolean {
-		return /doesn'?t exist|does not exist|not found|ENOENT|no such file|不存在|未能打开文件/i.test(
-			String(e?.message ?? e)
-		);
+		return errors.isMissingFileError(this, e);
 	}
 
 	noteFailure(path: string, e: any): void {
-		this.stats.failed++;
-		this.failedPaths.add(path);
-		console.warn("[cloud-merge-sync] 单文件失败:", path, e);
+		return errors.noteFailure(this, path, e);
 	}
 
 	/** 逐文件的问题只计数，结束时合并成一条提示，避免一轮弹十几个窗 */
 	noteIssue(kind: "conflict" | "backup" | "deleteRefused" | "oversize", path: string): void {
-		this.runIssues[kind]++;
-		if (this.runIssues.sample.length < 3 && !this.runIssues.sample.includes(path)) {
-			this.runIssues.sample.push(path);
-		}
+		return errors.noteIssue(this, kind, path);
 	}
 
 	issueSummary(): string {
-		const r = this.runIssues;
-		const parts: string[] = [];
-		// 冲突数已经在主摘要里，这里只补其它问题，避免重复
-		if (r.backup) parts.push(`备份 ${r.backup}`);
-		if (r.deleteRefused) parts.push(`拒绝删除 ${r.deleteRefused}`);
-		if (r.oversize) parts.push(`超限 ${r.oversize}`);
-		if (!parts.length) return "";
-		const sample = r.sample.length
-			? `（${r.sample.slice(0, 2).join("、")}${r.sample.length > 2 ? " 等" : ""}）`
-			: "";
-		return parts.join("｜") + sample;
+		return errors.issueSummary(this);
 	}
 
 	bulkDeleteHeaders(): Record<string, string> {
@@ -1181,10 +1103,7 @@ export default class CloudMergeSync extends Plugin {
 
 	/** 尽量取服务端 JSON 里的 error 文案，取不到再退回整条消息 */
 	serverErrorText(e: any): string {
-		const j = e?.json;
-		if (j && typeof j === "object") return String(j.error ?? j.message ?? JSON.stringify(j));
-		if (e?.text) return String(e.text);
-		return String(e?.message ?? e);
+		return errors.serverErrorText(this, e);
 	}
 
 	/**
@@ -1551,25 +1470,19 @@ export default class CloudMergeSync extends Plugin {
 	}
 
 	showLog(): void {
-		new LogModal(this).open();
+		return errors.showLog(this);
 	}
 
 	showFailedFiles(): void {
-		new FailedPathsModal(this).open();
+		return errors.showFailedFiles(this);
 	}
 
 	async listDeleted(): Promise<any[]> {
-		const d = await this.getJson(`/v1/deleted?vault=${encodeURIComponent(this.settings.vaultId)}`);
-		return d.entries ?? [];
+		return errors.listDeleted(this);
 	}
 
 	async showDeleted(): Promise<void> {
-		try {
-			const list = await this.listDeleted();
-			new DeletedModal(this, list).open();
-		} catch (e: any) {
-			new Notice("取最近删除失败：" + (e?.message ?? e), 6000);
-		}
+		return errors.showDeleted(this);
 	}
 
 	async openConflictResolver(file: TFile, conflictPath = ""): Promise<void> {
