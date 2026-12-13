@@ -86,6 +86,7 @@ BulkDeleteConfirmModal,
 	SyncSettingTab,
 	UpdateReadyModal,
 } from "./ui";
+import * as tokens from "./plugin/tokens";
 import * as update from "./plugin/update";
 import * as schedule from "./plugin/schedule";
 import * as pull from "./plugin/pull";
@@ -1736,73 +1737,34 @@ export default class CloudMergeSync extends Plugin {
 		supportedDevices: boolean;
 		serverVersion: string;
 	}> {
-		const d = await this.getJson("/v1/tokens");
-		let serverVersion = String(d.server_version ?? "");
-		if (!serverVersion) {
-			try {
-				const h = await this.getJson("/v1/health", 6000);
-				serverVersion = String(h?.version ?? "");
-			} catch {
-				/* 老服务端没有版本字段时就算了 */
-			}
-		}
-		return {
-			tokens: d.tokens ?? [],
-			devices: Array.isArray(d.devices) ? d.devices : [],
-			mainDevices: d.main_devices ?? [],
-			supportedDevices: Array.isArray(d.devices),
-			serverVersion,
-		};
+		return tokens.listDevices(this);
 	}
 
 	async listTokens(): Promise<any[]> {
-		return (await this.listDevices()).tokens;
+		return tokens.listTokens(this);
 	}
 
 	async createToken(name: string): Promise<string> {
-		const d = await this.post("/v1/tokens", { name });
-		return d.token;
+		return tokens.createToken(this, name);
 	}
 
 	/** 新服务端按短 ID 精确吊销；只传名字时退回按名字（兼容旧调用） */
 	async revokeToken(idOrName: string, name?: string): Promise<void> {
-		const id = name !== undefined ? idOrName : "";
-		const nm = name !== undefined ? name : idOrName;
-		if (id) await this.post("/v1/tokens", { revoke_id: id });
-		else await this.post("/v1/tokens", { revoke: nm });
+		return tokens.revokeToken(this, idOrName, name);
 	}
 
 	showTokens(): void {
-		new DeviceTokenModal(this).open();
+		return tokens.showTokens(this);
 	}
 
 	/** 设置页「测试连接」：直接打 /v1/health，返回一句人话 */
 	async testConnection(): Promise<string> {
-		if (!this.settings.serverUrl) return "先填服务器地址";
-		try {
-			const res = await this.req(
-				{ url: this.url("/v1/health"), method: "GET", headers: this.headers(), throw: false },
-				12000
-			);
-			if (res.status === 200) {
-				const v = String(res.json?.version ?? "");
-				return v ? `连接正常（服务端 ${v}）` : "连接正常";
-			}
-			if (res.status === 401) return "通了，但令牌不对（401）";
-			if (res.status === 403) return "通了，但这个令牌没有权限（403）";
-			return `服务器返回 HTTP ${res.status}`;
-		} catch (e: any) {
-			return "连不上：" + (e?.message ?? e);
-		}
+		return tokens.testConnection(this);
 	}
 
 	/** 服务器地址 / 令牌改了：清掉失败缓存和停止状态，重启长轮询 */
 	refreshConnectionSettings(): void {
-		this.failedPaths.clear();
-		this.clearRetry();
-		this.stopWatch();
-		this.startWatch();
-		if (!this.syncing) this.setStatus(this.settings.paused ? "云同步 · 已暂停" : "云同步 · 待命");
+		return tokens.refreshConnectionSettings(this);
 	}
 }
 

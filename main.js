@@ -2537,6 +2537,69 @@ var SyncSettingTab = class extends import_obsidian15.PluginSettingTab {
   }
 };
 
+// src/plugin/tokens.ts
+async function listDevices(plugin) {
+  var _a, _b, _c, _d;
+  const d = await plugin.getJson("/v1/tokens");
+  let serverVersion = String((_a = d.server_version) != null ? _a : "");
+  if (!serverVersion) {
+    try {
+      const h = await plugin.getJson("/v1/health", 6e3);
+      serverVersion = String((_b = h == null ? void 0 : h.version) != null ? _b : "");
+    } catch (e) {
+    }
+  }
+  return {
+    tokens: (_c = d.tokens) != null ? _c : [],
+    devices: Array.isArray(d.devices) ? d.devices : [],
+    mainDevices: (_d = d.main_devices) != null ? _d : [],
+    supportedDevices: Array.isArray(d.devices),
+    serverVersion
+  };
+}
+async function listTokens(plugin) {
+  return (await plugin.listDevices()).tokens;
+}
+async function createToken(plugin, name) {
+  const d = await plugin.post("/v1/tokens", { name });
+  return d.token;
+}
+async function revokeToken(plugin, idOrName, name) {
+  const id = name !== void 0 ? idOrName : "";
+  const nm = name !== void 0 ? name : idOrName;
+  if (id) await plugin.post("/v1/tokens", { revoke_id: id });
+  else await plugin.post("/v1/tokens", { revoke: nm });
+}
+function showTokens(plugin) {
+  new DeviceTokenModal(this).open();
+}
+async function testConnection(plugin) {
+  var _a, _b, _c;
+  if (!plugin.settings.serverUrl) return "\u5148\u586B\u670D\u52A1\u5668\u5730\u5740";
+  try {
+    const res = await plugin.req(
+      { url: plugin.url("/v1/health"), method: "GET", headers: plugin.headers(), throw: false },
+      12e3
+    );
+    if (res.status === 200) {
+      const v = String((_b = (_a = res.json) == null ? void 0 : _a.version) != null ? _b : "");
+      return v ? `\u8FDE\u63A5\u6B63\u5E38\uFF08\u670D\u52A1\u7AEF ${v}\uFF09` : "\u8FDE\u63A5\u6B63\u5E38";
+    }
+    if (res.status === 401) return "\u901A\u4E86\uFF0C\u4F46\u4EE4\u724C\u4E0D\u5BF9\uFF08401\uFF09";
+    if (res.status === 403) return "\u901A\u4E86\uFF0C\u4F46\u8FD9\u4E2A\u4EE4\u724C\u6CA1\u6709\u6743\u9650\uFF08403\uFF09";
+    return `\u670D\u52A1\u5668\u8FD4\u56DE HTTP ${res.status}`;
+  } catch (e) {
+    return "\u8FDE\u4E0D\u4E0A\uFF1A" + ((_c = e == null ? void 0 : e.message) != null ? _c : e);
+  }
+}
+function refreshConnectionSettings(plugin) {
+  plugin.failedPaths.clear();
+  plugin.clearRetry();
+  plugin.stopWatch();
+  plugin.startWatch();
+  if (!plugin.syncing) plugin.setStatus(plugin.settings.paused ? "\u4E91\u540C\u6B65 \xB7 \u5DF2\u6682\u505C" : "\u4E91\u540C\u6B65 \xB7 \u5F85\u547D");
+}
+
 // src/plugin/update.ts
 var import_obsidian16 = require("obsidian");
 
@@ -7941,68 +8004,28 @@ var CloudMergeSync = class extends import_obsidian23.Plugin {
   }
   /* ------------------------ 设备令牌 ------------------------ */
   async listDevices() {
-    var _a, _b, _c, _d;
-    const d = await this.getJson("/v1/tokens");
-    let serverVersion = String((_a = d.server_version) != null ? _a : "");
-    if (!serverVersion) {
-      try {
-        const h = await this.getJson("/v1/health", 6e3);
-        serverVersion = String((_b = h == null ? void 0 : h.version) != null ? _b : "");
-      } catch (e) {
-      }
-    }
-    return {
-      tokens: (_c = d.tokens) != null ? _c : [],
-      devices: Array.isArray(d.devices) ? d.devices : [],
-      mainDevices: (_d = d.main_devices) != null ? _d : [],
-      supportedDevices: Array.isArray(d.devices),
-      serverVersion
-    };
+    return listDevices(this);
   }
   async listTokens() {
-    return (await this.listDevices()).tokens;
+    return listTokens(this);
   }
   async createToken(name) {
-    const d = await this.post("/v1/tokens", { name });
-    return d.token;
+    return createToken(this, name);
   }
   /** 新服务端按短 ID 精确吊销；只传名字时退回按名字（兼容旧调用） */
   async revokeToken(idOrName, name) {
-    const id = name !== void 0 ? idOrName : "";
-    const nm = name !== void 0 ? name : idOrName;
-    if (id) await this.post("/v1/tokens", { revoke_id: id });
-    else await this.post("/v1/tokens", { revoke: nm });
+    return revokeToken(this, idOrName, name);
   }
   showTokens() {
-    new DeviceTokenModal(this).open();
+    return showTokens(this);
   }
   /** 设置页「测试连接」：直接打 /v1/health，返回一句人话 */
   async testConnection() {
-    var _a, _b, _c;
-    if (!this.settings.serverUrl) return "\u5148\u586B\u670D\u52A1\u5668\u5730\u5740";
-    try {
-      const res = await this.req(
-        { url: this.url("/v1/health"), method: "GET", headers: this.headers(), throw: false },
-        12e3
-      );
-      if (res.status === 200) {
-        const v = String((_b = (_a = res.json) == null ? void 0 : _a.version) != null ? _b : "");
-        return v ? `\u8FDE\u63A5\u6B63\u5E38\uFF08\u670D\u52A1\u7AEF ${v}\uFF09` : "\u8FDE\u63A5\u6B63\u5E38";
-      }
-      if (res.status === 401) return "\u901A\u4E86\uFF0C\u4F46\u4EE4\u724C\u4E0D\u5BF9\uFF08401\uFF09";
-      if (res.status === 403) return "\u901A\u4E86\uFF0C\u4F46\u8FD9\u4E2A\u4EE4\u724C\u6CA1\u6709\u6743\u9650\uFF08403\uFF09";
-      return `\u670D\u52A1\u5668\u8FD4\u56DE HTTP ${res.status}`;
-    } catch (e) {
-      return "\u8FDE\u4E0D\u4E0A\uFF1A" + ((_c = e == null ? void 0 : e.message) != null ? _c : e);
-    }
+    return testConnection(this);
   }
   /** 服务器地址 / 令牌改了：清掉失败缓存和停止状态，重启长轮询 */
   refreshConnectionSettings() {
-    this.failedPaths.clear();
-    this.clearRetry();
-    this.stopWatch();
-    this.startWatch();
-    if (!this.syncing) this.setStatus(this.settings.paused ? "\u4E91\u540C\u6B65 \xB7 \u5DF2\u6682\u505C" : "\u4E91\u540C\u6B65 \xB7 \u5F85\u547D");
+    return refreshConnectionSettings(this);
   }
 };
 /* ---------- 下载：服务端为准 ---------- */
