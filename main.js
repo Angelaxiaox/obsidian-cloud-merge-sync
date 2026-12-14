@@ -2990,6 +2990,17 @@ var import_obsidian18 = require("obsidian");
 // src/changelog.ts
 var CHANGELOG = [
   {
+    version: "1.0.0",
+    date: "2026-12-14",
+    items: [
+      "\u7ED3\u6784\u8FC1\u79FB\u540E\u7684\u6B63\u5F0F\u7248\uFF1A\u6E90\u7801\u6309\u804C\u8D23\u62C6\u5206",
+      "\u7ED9\u6A21\u5757\u8C03\u7528\u5165\u53E3\u8865\u4E86\u7C7B\u578B"
+    ],
+    fixes: [
+      "\u72EC\u7ACB\u51FD\u6570\u91CC\u5F39\u7A97\u8BEF\u7528 this\uFF1A\u6253\u5305\u540E this \u4E0D\u662F\u63D2\u4EF6\u5B9E\u4F8B\uFF0C\u5DF2\u6539\u4E3A\u4F20\u5165 plugin"
+    ]
+  },
+  {
     version: "0.11.8",
     date: "2026-12-11",
     items: [

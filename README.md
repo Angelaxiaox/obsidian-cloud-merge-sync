@@ -2,7 +2,7 @@
 
 一个 Obsidian 同步插件。笔记改动先上传到自建的 obsync 服务端，服务端合并后再发回各台设备；冲突的两份都会保留。
 
-服务端和插件都不对外，这个仓库放插件源码和 Release 成品。
+服务端和插件都不对外，这个仓库放插件源码和 Release 成品。当前版本 **1.0.0**。
 
 ## 功能
 
@@ -22,6 +22,18 @@
 - 设备令牌：每台设备一个独立令牌，丢设备只吊销那一台
 - 笔记搜索：编辑、阅读页面右上角的放大镜，输入即搜「当前笔记 / 全部笔记」，结果带行号，↑↓ 选择、Enter 跳转；最近搜索自动记 12 条
 
+## 源码结构
+
+1.0 按职责拆开源码，同步行为、协议、存储格式和持久化文件名与 0.11.8 一致。
+
+- `src/main.ts`：Obsidian 插件入口，导出主类
+- `src/cloud-merge-sync.ts`：插件主类
+- `src/plugin/`：同步、网络、冲突、删除、持久化等模块
+- `src/ui/`：设置页和弹窗
+- `src/types.ts`、`src/sync-logic.ts`、`src/changelog.ts`：类型、纯逻辑和版本说明
+
+构建产物仍是仓库根目录的 `main.js`、`manifest.json`、`styles.css`。
+
 ## 安装
 
 这个插件要连一台自建的 obsync 服务端；没有服务端的话，装上也没有地方同步。
@@ -37,6 +49,8 @@
 
 把 `main.js`、`manifest.json`、`styles.css` 放进 `<仓库>/.obsidian/plugins/obsidian-cloud-merge-sync/`。
 桌面端可行；iOS 上 `.obsidian` 不可见，做不到。
+
+GitHub Release 里有同名 zip，解压后也是这三份文件。
 
 ## 配置
 
@@ -58,10 +72,15 @@ https://你的同步服务/obsync#你的令牌
 
 设置页最下面的「检查更新」会同时看服务器和 GitHub Release；也可以直接用 BRAT 更新。
 
+手动安装的，用新版 `main.js`、`manifest.json`、`styles.css` 覆盖插件目录后，重启 Obsidian。
+
 ## 构建
 
 ```bash
 bash scripts/deploy.sh   # 装依赖、类型检查、构建，成品输出到 dist/
+npm run typecheck
+npm run build            # 生成仓库根目录的 main.js
+npm test
 ```
 
 发版流程见 [MAINTAINING.md](MAINTAINING.md)。
