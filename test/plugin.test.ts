@@ -3,6 +3,12 @@ import { describe, it } from "node:test";
 import CloudMergeSync, { BaselineOrphanModal } from "../src/main";
 import { TFile, TFolder, notices } from "obsidian";
 import { mergeInferredDeletes, PATH_STATUS_BATCH, PATH_STATUS_ENDPOINT } from "../src/sync-logic";
+import * as deleteOps from "../src/plugin/delete-ops";
+import * as errors from "../src/plugin/errors";
+import * as events from "../src/plugin/events";
+import * as pull from "../src/plugin/pull";
+import * as push from "../src/plugin/push";
+import * as status from "../src/plugin/status";
 
 function officialPathStatus(order: string[], extra: Record<string, Record<string, unknown>> = {}) {
 	return {
@@ -81,68 +87,68 @@ function plugin(files: { path: string }[] = []): CloudMergeSync {
 describe("noteDeleted (issue 4)", () => {
 	it("ignores conflict copies and (local) backups like noteChange", () => {
 		const p = plugin();
-		(p as any).noteDeleted("Note (conflict phone 20261209-120000).md");
-		(p as any).noteDeleted("Note (local ipad 20261209-090000).md");
-		assert.equal((p as any).dirtyDeleted.size, 0);
+		events.noteDeleted(p, "Note (conflict phone 20261209-120000).md");
+		events.noteDeleted(p, "Note (local ipad 20261209-090000).md");
+		assert.equal((p as any).queue.dirtyDeleted.size, 0);
 	});
 
 	it("records a normal file delete", () => {
 		const p = plugin();
-		(p as any).dirty.add("a.md");
-		(p as any).noteDeleted("a.md");
-		assert.ok((p as any).dirtyDeleted.has("a.md"));
-		assert.ok(!(p as any).dirty.has("a.md"));
+		(p as any).queue.dirty.add("a.md");
+		events.noteDeleted(p, "a.md");
+		assert.ok((p as any).queue.dirtyDeleted.has("a.md"));
+		assert.ok(!(p as any).queue.dirty.has("a.md"));
 	});
 
 	it("clears folderDirty for the path and descendants", () => {
 		const p = plugin();
-		(p as any).folderDirty = new Set(["proj", "proj/sub", "other"]);
-		(p as any).noteDeleted("proj");
-		assert.deepEqual(Array.from((p as any).folderDirty).sort(), ["other"]);
+		(p as any).queue.folderDirty = new Set(["proj", "proj/sub", "other"]);
+		events.noteDeleted(p, "proj");
+		assert.deepEqual(Array.from((p as any).queue.folderDirty).sort(), ["other"]);
 	});
 });
 
 describe("queued watch rerun (issue 2)", () => {
 	it("watch while syncing keeps quiet and trigger=watch", () => {
 		const p = plugin();
-		p.syncing = true;
+		p.run.syncing = true;
 		(p as any).enqueueSync(false, true, "watch");
-		assert.equal((p as any).pendingSync, true);
-		assert.equal((p as any).pendingQuiet, true);
-		assert.equal((p as any).pendingTrigger, "watch");
-		assert.equal((p as any).pendingManual, false);
+		assert.equal((p as any).run.pendingSync, true);
+		assert.equal((p as any).run.pendingQuiet, true);
+		assert.equal((p as any).run.pendingTrigger, "watch");
+		assert.equal((p as any).run.pendingManual, false);
 	});
 
 	it("does not let a later edit overwrite an already-queued watch trigger", () => {
 		const p = plugin();
-		p.syncing = true;
+		p.run.syncing = true;
 		(p as any).enqueueSync(false, true, "watch");
 		(p as any).enqueueSync(false, true, "edit");
-		assert.equal((p as any).pendingTrigger, "watch");
-		assert.equal((p as any).pendingQuiet, true);
+		assert.equal((p as any).run.pendingTrigger, "watch");
+		assert.equal((p as any).run.pendingQuiet, true);
 	});
 });
 
 describe("D3 baseline decisions (issue 1)", () => {
 	it("keep stores heldLocal so later push would skip the file", () => {
 		const p = plugin();
-		(p as any).dirty.add("ghost.md");
-		(p as any).files["ghost.md"] = { hash: "abc", mtime: 1, size: 3 };
-		return (p as any).applyBaselineDecisions(["ghost.md"], { "ghost.md": "keep" }).then(() => {
-			assert.ok((p as any).heldLocal.has("ghost.md"));
-			assert.ok((p as any).isUnpushablePath("ghost.md"));
-			assert.ok(!(p as any).dirty.has("ghost.md"));
-			assert.equal((p as any).files["ghost.md"].hash, "abc");
+		(p as any).queue.dirty.add("ghost.md");
+		(p as any).index.files["ghost.md"] = { hash: "abc", mtime: 1, size: 3 };
+		return push.applyBaselineDecisions(p, ["ghost.md"], { "ghost.md": "keep" }).then(() => {
+			assert.ok((p as any).queue.heldLocal.has("ghost.md"));
+			assert.ok(push.isUnpushablePath(p, "ghost.md"));
+			assert.ok(!(p as any).queue.dirty.has("ghost.md"));
+			assert.equal((p as any).index.files["ghost.md"].hash, "abc");
 		});
 	});
 
 	it("upload clears the old files index so hash-noop cannot skip PutFile", () => {
 		const p = plugin();
-		(p as any).files["ghost.md"] = { hash: "abc", mtime: 1, size: 3 };
-		return (p as any).applyBaselineDecisions(["ghost.md"], { "ghost.md": "upload" }).then(() => {
-			assert.ok((p as any).dirty.has("ghost.md"));
-			assert.equal((p as any).files["ghost.md"], undefined);
-			assert.ok(!(p as any).heldLocal.has("ghost.md"));
+		(p as any).index.files["ghost.md"] = { hash: "abc", mtime: 1, size: 3 };
+		return push.applyBaselineDecisions(p, ["ghost.md"], { "ghost.md": "upload" }).then(() => {
+			assert.ok((p as any).queue.dirty.has("ghost.md"));
+			assert.equal((p as any).index.files["ghost.md"], undefined);
+			assert.ok(!(p as any).queue.heldLocal.has("ghost.md"));
 		});
 	});
 
@@ -167,13 +173,13 @@ describe("pendingInferredDeletes consume (issue 3)", () => {
 
 	it("drops pending when the file is still on disk, and never POSTs delete", async () => {
 		const p = plugin([{ path: "still.md" }]);
-		(p as any).files["still.md"] = { hash: "x", mtime: 1, size: 1 };
-		(p as any).pendingInferredDeletes = new Set(["still.md"]);
+		(p as any).index.files["still.md"] = { hash: "x", mtime: 1, size: 1 };
+		(p as any).queue.pendingInferredDeletes = new Set(["still.md"]);
 		(p as any).post = async () => {
 			throw new Error("must not POST /v1/delete for a path that still exists");
 		};
-		await (p as any).processInferredFileDeletes(["still.md"], 1, 1);
-		assert.equal((p as any).pendingInferredDeletes.size, 0);
+		await deleteOps.processInferredFileDeletes(p, ["still.md"], 1, 1);
+		assert.equal((p as any).queue.pendingInferredDeletes.size, 0);
 	});
 });
 
@@ -302,9 +308,9 @@ describe("watch + fullRescan pulls restored file incrementally (incident 9337/93
 	it("does not GET since=0; downloads the restored md and advances lastRev", async () => {
 		const { p, byPath } = livePlugin();
 		p.settings.lastRev = 9337;
-		(p as any).fullRescan = true;
-		(p as any).pendingFullReconcile = true;
-		(p as any).lastKnownServerRev = 9339;
+		(p as any).sched.fullRescan = true;
+		(p as any).sched.pendingFullReconcile = true;
+		(p as any).sched.lastKnownServerRev = 9339;
 
 		const seenSince: number[] = [];
 		const blobGets: string[] = [];
@@ -332,16 +338,16 @@ describe("watch + fullRescan pulls restored file incrementally (incident 9337/93
 		assert.ok(!blobGets.includes("img9337"), "already-synced images must not be re-fetched");
 		assert.equal(p.settings.lastRev, 9339);
 		assert.ok(byPath.has("左传/005-定公五年.md"));
-		assert.equal((p as any).fullRescan, true, "incremental success must not clear the pending full flag");
-		assert.equal((p as any).stats.mode, "incremental");
+		assert.equal((p as any).sched.fullRescan, true, "incremental success must not clear the pending full flag");
+		assert.equal((p as any).run.stats.mode, "incremental");
 	});
 
 	it("timer with a small known gap also stays incremental and pulls the restore", async () => {
 		const { p, byPath } = livePlugin();
 		p.settings.lastRev = 9337;
-		(p as any).fullRescan = true;
-		(p as any).pendingFullReconcile = true;
-		(p as any).lastKnownServerRev = 9339;
+		(p as any).sched.fullRescan = true;
+		(p as any).sched.pendingFullReconcile = true;
+		(p as any).sched.lastKnownServerRev = 9339;
 		const seenSince: number[] = [];
 		(p as any).getJson = async (q: string) => {
 			const since = Number(new URL("http://x" + q).searchParams.get("since") ?? "0");
@@ -366,7 +372,7 @@ describe("watch + fullRescan pulls restored file incrementally (incident 9337/93
 		const { p } = livePlugin();
 		p.settings.lastRev = 9337;
 		p.settings.autoRetry = true;
-		(p as any).fullRescan = true;
+		(p as any).sched.fullRescan = true;
 		notices.length = 0;
 		(p as any).getJson = async () => {
 			throw new Error("网络超时（连接被挂起）");
@@ -387,7 +393,7 @@ describe("watch + fullRescan pulls restored file incrementally (incident 9337/93
 		p.settings.autoRetry = true;
 		notices.length = 0;
 		const texts: string[] = [];
-		(p as any).statusEl = { setText(t: string) { texts.push(t); } };
+		(p as any).status.statusEl = { setText(t: string) { texts.push(t); } };
 		(p as any).getJson = async () => {
 			throw new Error("网络超时（连接被挂起）");
 		};
@@ -426,7 +432,7 @@ describe("watch + fullRescan pulls restored file incrementally (incident 9337/93
 		const { p } = livePlugin();
 		p.settings.lastRev = 9337;
 		p.settings.autoRetry = true;
-		(p as any).failCount = 8;
+		(p as any).sched.failCount = 8;
 		notices.length = 0;
 		(p as any).getJson = async () => {
 			throw new Error("Destination file already exists!");
@@ -447,7 +453,7 @@ describe("watch + fullRescan pulls restored file incrementally (incident 9337/93
 		p.settings.autoRetry = false;
 		notices.length = 0;
 		const texts: string[] = [];
-		(p as any).statusEl = { setText(t: string) { texts.push(t); } };
+		(p as any).status.statusEl = { setText(t: string) { texts.push(t); } };
 		(p as any).getJson = async () => {
 			throw new Error("Destination file already exists!");
 		};
@@ -468,33 +474,33 @@ describe("watch + fullRescan pulls restored file incrementally (incident 9337/93
 describe("persist fullRescan / backoff across restart", () => {
 	it("loadQueue restores fullRescan and backoff so a kill does not drop the upgrade full", async () => {
 		const { p } = livePlugin();
-		(p as any).fullRescan = true;
-		(p as any).pendingFullReconcile = true;
-		(p as any).lastFullFailAt = 42;
-		(p as any).fullFailStreak = 3;
-		(p as any).fullBackoffMs = 120000;
+		(p as any).sched.fullRescan = true;
+		(p as any).sched.pendingFullReconcile = true;
+		(p as any).sched.lastFullFailAt = 42;
+		(p as any).sched.fullFailStreak = 3;
+		(p as any).sched.fullBackoffMs = 120000;
 		await (p as any).persistQueue();
 
 		const { p: p2 } = livePlugin();
 		p2.app.vault.adapter = p.app.vault.adapter;
 		await (p2 as any).loadQueue();
-		assert.equal((p2 as any).fullRescan, true);
-		assert.equal((p2 as any).pendingFullReconcile, true);
-		assert.equal((p2 as any).lastFullFailAt, 42);
-		assert.equal((p2 as any).fullFailStreak, 3);
-		assert.equal((p2 as any).fullBackoffMs, 120000);
+		assert.equal((p2 as any).sched.fullRescan, true);
+		assert.equal((p2 as any).sched.pendingFullReconcile, true);
+		assert.equal((p2 as any).sched.lastFullFailAt, 42);
+		assert.equal((p2 as any).sched.fullFailStreak, 3);
+		assert.equal((p2 as any).sched.fullBackoffMs, 120000);
 	});
 });
 
 describe("persistQueue dest-exists + tmp recovery", () => {
 	it("persistQueue succeeds when dest already exists (Obsidian rename)", async () => {
 		const { p, disk } = livePlugin();
-		(p as any).dirty.add("first.md");
+		(p as any).queue.dirty.add("first.md");
 		await (p as any).persistQueue();
 		const qpath = (p as any).queuePath();
 		assert.ok(disk.has(qpath), "first persist must create dest");
 		assert.equal(disk.has(qpath + ".tmp"), false);
-		(p as any).dirty.add("second.md");
+		(p as any).queue.dirty.add("second.md");
 		await (p as any).persistQueue();
 		const q = JSON.parse(disk.get(qpath) ?? "{}");
 		assert.ok(q.dirty.includes("first.md"));
@@ -505,7 +511,7 @@ describe("persistQueue dest-exists + tmp recovery", () => {
 
 	it("loadQueue restores a newer valid tmp instead of stale dest", async () => {
 		const { p, disk } = livePlugin();
-		(p as any).pendingFullReconcile = true;
+		(p as any).sched.pendingFullReconcile = true;
 		await (p as any).persistQueue();
 		const qpath = (p as any).queuePath();
 		const dest = JSON.parse(disk.get(qpath) ?? "{}");
@@ -524,10 +530,10 @@ describe("persistQueue dest-exists + tmp recovery", () => {
 		const { p: p2 } = livePlugin();
 		p2.app.vault.adapter = p.app.vault.adapter;
 		await (p2 as any).loadQueue();
-		assert.ok((p2 as any).dirty.has("06.省考/03-法律常识.md"));
-		assert.ok((p2 as any).dirty.has("a.md"));
-		assert.equal((p2 as any).pendingFullReconcile, true);
-		assert.equal((p2 as any).fullRescan, true);
+		assert.ok((p2 as any).queue.dirty.has("06.省考/03-法律常识.md"));
+		assert.ok((p2 as any).queue.dirty.has("a.md"));
+		assert.equal((p2 as any).sched.pendingFullReconcile, true);
+		assert.equal((p2 as any).sched.fullRescan, true);
 		const rewritten = JSON.parse(disk.get(qpath) ?? "{}");
 		assert.ok(rewritten.dirty.includes("06.省考/03-法律常识.md"));
 		assert.equal(disk.has(qpath + ".tmp"), false);
@@ -535,7 +541,7 @@ describe("persistQueue dest-exists + tmp recovery", () => {
 
 	it("loadQueue keeps dest when dest is newer than tmp", async () => {
 		const { p, disk } = livePlugin();
-		(p as any).dirty.add("kept.md");
+		(p as any).queue.dirty.add("kept.md");
 		await (p as any).persistQueue();
 		const qpath = (p as any).queuePath();
 		const destBody = disk.get(qpath) ?? "";
@@ -548,8 +554,8 @@ describe("persistQueue dest-exists + tmp recovery", () => {
 		const { p: p2 } = livePlugin();
 		p2.app.vault.adapter = p.app.vault.adapter;
 		await (p2 as any).loadQueue();
-		assert.ok((p2 as any).dirty.has("kept.md"));
-		assert.equal((p2 as any).dirty.has("stale.md"), false);
+		assert.ok((p2 as any).queue.dirty.has("kept.md"));
+		assert.equal((p2 as any).queue.dirty.has("stale.md"), false);
 	});
 });
 
@@ -557,7 +563,7 @@ describe("0.11.4 data.json persist + already-exists hardening", () => {
 	it("persist writes data.json via atomicWriteText when saveData hits already exists", async () => {
 		const { p, disk } = livePlugin();
 		p.settings.lastRev = 9342;
-		(p as any).files = { "a.md": { hash: "h", mtime: 1, size: 1 } };
+		(p as any).index.files = { "a.md": { hash: "h", mtime: 1, size: 1 } };
 		(p as any).saveData = async () => {
 			throw new Error("Destination file already exists!");
 		};
@@ -625,7 +631,7 @@ describe("0.11.4 data.json persist + already-exists hardening", () => {
 			vault_epoch: "",
 			full_required: false,
 		});
-		const ok = await (p as any).pullChanges();
+		const ok = await pull.pullChanges(p);
 		assert.equal(ok, true);
 		assert.equal(p.settings.lastRev, 9400);
 		assert.ok(persistCalls >= 1, "checkpoint should have attempted persist");
@@ -634,9 +640,9 @@ describe("0.11.4 data.json persist + already-exists hardening", () => {
 	it("isLocalError / isFatal treat Destination file already exists as local", () => {
 		const p = plugin();
 		const err = new Error("Destination file already exists!");
-		assert.equal((p as any).isLocalError(err), true);
-		assert.equal((p as any).isFatal(err), false);
-		assert.equal((p as any).isLocalError(new Error("EEXIST")), true);
+		assert.equal(errors.isLocalError(p, err), true);
+		assert.equal(errors.isFatal(p, err), false);
+		assert.equal(errors.isLocalError(p, new Error("EEXIST")), true);
 	});
 
 	it("writeBinary falls back to adapter.writeBinary when createBinary hits already exists", async () => {
@@ -649,7 +655,7 @@ describe("0.11.4 data.json persist + already-exists hardening", () => {
 			wrote.push({ path, bytes: buf.byteLength });
 		};
 		const buf = new TextEncoder().encode("hello-ios").buffer;
-		await (p as any).writeBinary("ghost/on-disk.md", buf);
+		await pull.writeBinary(p, "ghost/on-disk.md", buf);
 		assert.equal(wrote.length, 1);
 		assert.equal(wrote[0].path, "ghost/on-disk.md");
 		assert.equal(wrote[0].bytes, buf.byteLength);
@@ -666,7 +672,7 @@ describe("queryRemotePaths + repair / folder deletes", () => {
 	it("repairInferredMissing prefers path-status: absent clears index, never POSTs delete", async () => {
 		const p = plugin();
 		p.settings.serverUrl = "http://127.0.0.1:9";
-		(p as any).files["gone.md"] = { hash: "abc", mtime: 1, size: 1 };
+		(p as any).index.files["gone.md"] = { hash: "abc", mtime: 1, size: 1 };
 		const posts: string[] = [];
 		const gets: string[] = [];
 		(p as any).post = async (url: string, body: any) => {
@@ -685,9 +691,9 @@ describe("queryRemotePaths + repair / folder deletes", () => {
 		(p as any).pullOne = async () => {
 			throw new Error("absent must not pull");
 		};
-		const repaired = await (p as any).repairInferredMissing(["gone.md"], []);
+		const repaired = await deleteOps.repairInferredMissing(p, ["gone.md"], []);
 		assert.ok(repaired.has("gone.md"));
-		assert.equal((p as any).files["gone.md"], undefined);
+		assert.equal((p as any).index.files["gone.md"], undefined);
 		assert.deepEqual(posts, [PATH_STATUS_ENDPOINT]);
 		assert.equal(gets.length, 0);
 	});
@@ -713,7 +719,7 @@ describe("queryRemotePaths + repair / folder deletes", () => {
 			pulled.push(e);
 			return "applied";
 		};
-		await (p as any).repairInferredMissing(["live.md", "tomb.md"], []);
+		await deleteOps.repairInferredMissing(p, ["live.md", "tomb.md"], []);
 		assert.equal(pulled.length, 2);
 		assert.equal(pulled[0].hash, "hhh");
 		assert.equal(pulled[1].deleted, true);
@@ -737,8 +743,8 @@ describe("queryRemotePaths + repair / folder deletes", () => {
 			pulled.push(e);
 			return "applied";
 		};
-		await (p as any).repairInferredMissing(["gone.md"], []);
-		await (p as any).repairInferredMissing(["gone.md"], []);
+		await deleteOps.repairInferredMissing(p, ["gone.md"], []);
+		await deleteOps.repairInferredMissing(p, ["gone.md"], []);
 		assert.equal(posts, 1, "404 should cache missing and not retry path-status");
 		assert.ok(gets.every((q) => q.includes("since=0")));
 		assert.equal(gets.length, 2);
@@ -755,17 +761,17 @@ describe("queryRemotePaths + repair / folder deletes", () => {
 		};
 		(p as any).getJson = async () => ({ rev: 1, entries: [{ path: "gone.md", deleted: true, hash: "g" }] });
 		(p as any).pullOne = async () => "applied";
-		await (p as any).repairInferredMissing(["gone.md"], []);
-		await (p as any).repairInferredMissing(["gone.md"], []);
+		await deleteOps.repairInferredMissing(p, ["gone.md"], []);
+		await deleteOps.repairInferredMissing(p, ["gone.md"], []);
 		assert.equal(posts, 1);
-		assert.equal((p as any).pathStatusMissing, true);
+		assert.equal((p as any).sched.pathStatusMissing, true);
 	});
 
 	it("pushFolderDeletes skips when has_live_files (original full-manifest filter)", async () => {
 		const p = plugin();
 		p.settings.serverUrl = "http://127.0.0.1:9";
-		(p as any).folders["proj"] = true;
-		(p as any).dirtyDeleted.add("proj");
+		(p as any).index.folders["proj"] = true;
+		(p as any).queue.dirtyDeleted.add("proj");
 		const deletes: string[] = [];
 		(p as any).post = async (url: string, body: any) => {
 			if (url === PATH_STATUS_ENDPOINT) {
@@ -784,17 +790,17 @@ describe("queryRemotePaths + repair / folder deletes", () => {
 			if (url === "/v1/delete") deletes.push(body.path);
 			return { status: "ok" };
 		};
-		await (p as any).pushFolderDeletes(["proj"]);
+		await push.pushFolderDeletes(p, ["proj"]);
 		assert.deepEqual(deletes, []);
-		assert.equal((p as any).folders["proj"], true);
-		assert.ok((p as any).dirtyDeleted.has("proj"));
+		assert.equal((p as any).index.folders["proj"], true);
+		assert.ok((p as any).queue.dirtyDeleted.has("proj"));
 	});
 
 	it("pushFolderDeletes skips nested live dirs (has_live_children, 409 need-children)", async () => {
 		const p = plugin();
 		p.settings.serverUrl = "http://127.0.0.1:9";
-		(p as any).folders["empty"] = true;
-		(p as any).dirtyDeleted.add("empty");
+		(p as any).index.folders["empty"] = true;
+		(p as any).queue.dirtyDeleted.add("empty");
 		const deletes: string[] = [];
 		(p as any).post = async (url: string, body: any) => {
 			if (url === PATH_STATUS_ENDPOINT) {
@@ -813,16 +819,16 @@ describe("queryRemotePaths + repair / folder deletes", () => {
 			if (url === "/v1/delete") deletes.push(body.path);
 			return { status: "ok" };
 		};
-		await (p as any).pushFolderDeletes(["empty"]);
+		await push.pushFolderDeletes(p, ["empty"]);
 		assert.deepEqual(deletes, []);
-		assert.ok((p as any).dirtyDeleted.has("empty"));
+		assert.ok((p as any).queue.dirtyDeleted.has("empty"));
 	});
 
 	it("pushFolderDeletes deletes when both live-file and live-child flags are false", async () => {
 		const p = plugin();
 		p.settings.serverUrl = "http://127.0.0.1:9";
-		(p as any).folders["empty"] = true;
-		(p as any).dirtyDeleted.add("empty");
+		(p as any).index.folders["empty"] = true;
+		(p as any).queue.dirtyDeleted.add("empty");
 		const deletes: string[] = [];
 		(p as any).post = async (url: string, body: any) => {
 			if (url === PATH_STATUS_ENDPOINT) {
@@ -837,9 +843,9 @@ describe("queryRemotePaths + repair / folder deletes", () => {
 			}
 			throw new Error("unexpected POST " + url);
 		};
-		await (p as any).pushFolderDeletes(["empty"]);
+		await push.pushFolderDeletes(p, ["empty"]);
 		assert.deepEqual(deletes, ["empty"]);
-		assert.equal((p as any).folders["empty"], undefined);
+		assert.equal((p as any).index.folders["empty"], undefined);
 	});
 
 	it("batches path-status at 2048 so a 2049-path query never 400s", async () => {
@@ -856,7 +862,7 @@ describe("queryRemotePaths + repair / folder deletes", () => {
 			throw new Error("should not fall back");
 		};
 		const paths = Array.from({ length: PATH_STATUS_BATCH + 1 }, (_, i) => `n${i}.md`);
-		const infos = await (p as any).queryRemotePaths(paths);
+		const infos = await deleteOps.queryRemotePaths(p, paths);
 		assert.deepEqual(sizes, [PATH_STATUS_BATCH, 1]);
 		assert.equal(infos.length, PATH_STATUS_BATCH + 1);
 	});
@@ -864,7 +870,7 @@ describe("queryRemotePaths + repair / folder deletes", () => {
 	it("baseline orphans use path-status of local files, not since=0, when the API exists", async () => {
 		const p = plugin([{ path: "keep.md" }]);
 		p.settings.serverUrl = "http://127.0.0.1:9";
-		(p as any).baselineOrphansPending = true;
+		(p as any).sched.baselineOrphansPending = true;
 		const gets: string[] = [];
 		(p as any).post = async (url: string, body: any) => {
 			if (url === PATH_STATUS_ENDPOINT) {
@@ -877,10 +883,10 @@ describe("queryRemotePaths + repair / folder deletes", () => {
 			gets.push(q);
 			throw new Error("should not GET since=0");
 		};
-		await (p as any).ensureBaselineOrphanDecisions();
+		await push.ensureBaselineOrphanDecisions(p);
 		assert.equal(gets.length, 0);
-		assert.equal((p as any).baselineOrphansPending, false);
-		assert.equal((p as any).lastFullManifestLive.size, 0, "must not pretend a partial query is the full live set");
+		assert.equal((p as any).sched.baselineOrphansPending, false);
+		assert.equal((p as any).sched.lastFullManifestLive.size, 0, "must not pretend a partial query is the full live set");
 	});
 });
 
@@ -888,14 +894,14 @@ describe("queryRemotePaths + repair / folder deletes", () => {
 describe("0.11.5 mobile status bar + background flush", () => {
 	it("progressText uses 已同步/待同步 and speed when available", () => {
 		const p = plugin();
-		p.progress = { phase: "pull", done: 3, total: 10, bytesDone: 0, bytesTotal: 1000 };
-		assert.equal(p.progressText(), "同步中 · 下载 已同步 3 / 待同步 7");
-		(p as any).speedSamples = [
+		p.run.progress = { phase: "pull", done: 3, total: 10, bytesDone: 0, bytesTotal: 1000 };
+		assert.equal(status.progressText(p), "同步中 · 下载 已同步 3 / 待同步 7");
+		(p as any).status.speedSamples = [
 			{ t: Date.now() - 1000, bytes: 0 },
 			{ t: Date.now(), bytes: 200 * 1024 },
 		];
-		p.progress.bytesDone = 200 * 1024;
-		const text = p.progressText();
+		p.run.progress.bytesDone = 200 * 1024;
+		const text = status.progressText(p);
 		assert.match(text, /已同步 3 \/ 待同步 7/);
 		assert.match(text, /KB\/s|MB\/s|B\/s/);
 	});
@@ -911,8 +917,8 @@ describe("0.11.5 mobile status bar + background flush", () => {
 		};
 		p.settings.serverUrl = "http://127.0.0.1:9";
 		p.settings.lastRev = 10;
-		(p as any).fullRescan = false;
-		(p as any).pendingFullReconcile = false;
+		(p as any).sched.fullRescan = false;
+		(p as any).sched.pendingFullReconcile = false;
 		(p as any).ensureConnectionState = async () => {};
 		(p as any).pullChanges = async () => true;
 		(p as any).pushDirty = async () => {};
@@ -932,7 +938,7 @@ describe("0.11.5 mobile status bar + background flush", () => {
 	it("flushQueue persists data.json cursor, not only the queue", async () => {
 		const { p, disk } = livePlugin();
 		p.settings.lastRev = 4242;
-		(p as any).files = { "a.md": { hash: "h", mtime: 1, size: 1 } };
+		(p as any).index.files = { "a.md": { hash: "h", mtime: 1, size: 1 } };
 		(p as any).saveData = async (data: any) => {
 			await p.app.vault.adapter.write((p as any).dataPath(), JSON.stringify(data));
 		};
@@ -952,22 +958,22 @@ describe("0.11.5 mobile status bar + background flush", () => {
 		const { p } = livePlugin();
 		p.settings.lastRev = 9001;
 		p.settings.syncOnFocus = false;
-		p.syncing = true;
-		p.lastTick = Date.now() - 120000;
+		p.run.syncing = true;
+		p.sched.lastTick = Date.now() - 120000;
 		(p as any).localReconcile = async () => {};
 		p.resumeFromBackground();
 		assert.equal(p.settings.lastRev, 9001);
-		assert.equal(p.syncing, false);
+		assert.equal(p.run.syncing, false);
 	});
 
 	it("hidden while syncing sets 后台已暂停 status text", () => {
 		const p = plugin();
-		p.syncing = true;
+		p.run.syncing = true;
 		const texts: string[] = [];
-		(p as any).statusEl = { setText(t: string) { texts.push(t); } };
+		(p as any).status.statusEl = { setText(t: string) { texts.push(t); } };
 		(p as any).setStatus("云同步 · 后台已暂停");
 		assert.ok(texts.some((t) => t.includes("后台已暂停")));
-		assert.equal((p as any).lastStatusText.includes("后台已暂停"), true);
+		assert.equal((p as any).status.lastStatusText.includes("后台已暂停"), true);
 	});
 });
 
@@ -979,21 +985,21 @@ describe("0.11.5 review fixes: result notice + transfer-only speed + file-only c
 	it("non-quiet load sync with transfers does not pop a result Notice; status bar gets summary", async () => {
 		const { p } = livePlugin();
 		p.settings.lastRev = 10;
-		(p as any).fullRescan = false;
-		(p as any).pendingFullReconcile = false;
+		(p as any).sched.fullRescan = false;
+		(p as any).sched.pendingFullReconcile = false;
 		notices.length = 0;
 		const texts: string[] = [];
-		(p as any).statusEl = { setText(t: string) { texts.push(t); } };
+		(p as any).status.statusEl = { setText(t: string) { texts.push(t); } };
 		(p as any).statSweep = () => {};
 		(p as any).pullChanges = async () => {
-			(p as any).stats.pull = 3;
+			(p as any).run.stats.pull = 3;
 			return true;
 		};
 		(p as any).pushDirty = async () => {
-			(p as any).stats.push = 2;
+			(p as any).run.stats.push = 2;
 		};
 		(p as any).pushChanges = async () => {
-			(p as any).stats.push = 2;
+			(p as any).run.stats.push = 2;
 		};
 		(p as any).persist = async () => {};
 		(p as any).persistQueue = async () => {};
@@ -1003,7 +1009,7 @@ describe("0.11.5 review fixes: result notice + transfer-only speed + file-only c
 			[],
 			"sync result must not pop, got " + JSON.stringify(notices)
 		);
-		const last = (p as any).lastStatusText as string;
+		const last = (p as any).status.lastStatusText as string;
 		assert.match(last, /已同步 \d{1,2}:\d{2}/);
 		assert.match(last, /上传 2/);
 		assert.match(last, /下载 3/);
@@ -1012,14 +1018,14 @@ describe("0.11.5 review fixes: result notice + transfer-only speed + file-only c
 	it("syncResultStatus: failures and issues go to status text", () => {
 		const p = plugin();
 		const base = { push: 0, pull: 1, del: 0, conflict: 0, failed: 2 };
-		assert.match(p.syncResultStatus(base), /部分完成，2 个失败 · 下载 1/);
-		assert.match(p.syncResultStatus({ ...base, failed: 0 }, "超限 1"), /已同步 .*下载 1 · 超限 1/);
+		assert.match(status.syncResultStatus(p, base), /部分完成，2 个失败 · 下载 1/);
+		assert.match(status.syncResultStatus(p, { ...base, failed: 0 }, "超限 1"), /已同步 .*下载 1 · 超限 1/);
 	});
 
 	it("pull progress counts only files (no dirs, no tombstones); speed ignores noop", async () => {
 		const { p } = livePlugin();
 		p.settings.lastRev = 10;
-		p.syncing = true;
+		p.run.syncing = true;
 		(p as any).cleanupDeletedDirs = async () => {};
 		(p as any).persist = async () => {};
 		(p as any).getJson = async () =>
@@ -1034,34 +1040,34 @@ describe("0.11.5 review fixes: result notice + transfer-only speed + file-only c
 			calls.push(e.path);
 			if (e.path === "new.md") {
 				// 模拟真正下载了 blob
-				(p as any).noteTransferBytes(100);
+				status.noteTransferBytes(p, 100);
 				return "applied";
 			}
 			if (e.path === "same.md") return "noop";
 			return "applied";
 		};
-		const ok = await (p as any).pullChanges();
+		const ok = await pull.pullChanges(p);
 		assert.equal(ok, true);
 		assert.equal(calls.length, 4, "all entries are still processed");
-		assert.equal(p.progress.total, 2, "total = live files only");
-		assert.equal(p.progress.done, 2, "done = processed live files");
-		assert.equal((p as any).transferBytes, 100, "noop/dir/tombstone add no transfer bytes");
+		assert.equal(p.run.progress.total, 2, "total = live files only");
+		assert.equal(p.run.progress.done, 2, "done = processed live files");
+		assert.equal((p as any).run.transferBytes, 100, "noop/dir/tombstone add no transfer bytes");
 	});
 
 	it("pullOne counts downloaded blob bytes once per GET", async () => {
 		const { p } = livePlugin();
-		p.syncing = true;
+		p.run.syncing = true;
 		(p as any).getBin = async () => new TextEncoder().encode("hello world").buffer;
 		(p as any).writeBinary = async () => {};
 		(p as any).ensureFolder = async () => {};
-		const r = await (p as any).pullOne({ path: "x.md", hash: "h", size: 11, mtime: 1 });
+		const r = await pull.pullOne(p, { path: "x.md", hash: "h", size: 11, mtime: 1 });
 		assert.equal(r, "applied");
-		assert.equal((p as any).transferBytes, 11);
+		assert.equal((p as any).run.transferBytes, 11);
 	});
 
 	it("uploadFiles: skipped (oversize/missing) files add no speed bytes; successful upload counts", async () => {
 		const { p } = livePlugin();
-		p.syncing = true;
+		p.run.syncing = true;
 		const mk = (path: string, size: number) => {
 			const f = new TFile();
 			f.path = path;
@@ -1078,9 +1084,9 @@ describe("0.11.5 review fixes: result notice + transfer-only speed + file-only c
 		(p as any).post = async () => ({ status: "ok" });
 		(p as any).applyPushResult = async () => true;
 		(p as any).persist = async () => {};
-		await (p as any).uploadFiles([gone, big, ok], 1000);
-		assert.equal((p as any).transferBytes, 50);
-		assert.equal(p.progress.done, 3, "all files processed for file count");
+		await push.uploadFiles(p, [gone, big, ok], 1000);
+		assert.equal((p as any).run.transferBytes, 50);
+		assert.equal(p.run.progress.done, 3, "all files processed for file count");
 	});
 
 	it("makeProgressNotice no longer exists", () => {
@@ -1155,14 +1161,14 @@ describe("0.11.6 compact mobile explorer progress", () => {
 		try {
 			const p = plugin();
 			const desktop: string[] = [];
-			(p as any).statusEl = { setText: (t: string) => desktop.push(t) };
-			p.progress = { phase: "pull", done: 35, total: 111, bytesDone: 0, bytesTotal: 0 };
-			(p as any).speedSamples = [
+			(p as any).status.statusEl = { setText: (t: string) => desktop.push(t) };
+			p.run.progress = { phase: "pull", done: 35, total: 111, bytesDone: 0, bytesTotal: 0 };
+			(p as any).status.speedSamples = [
 				{ t: Date.now() - 1000, bytes: 0 },
 				{ t: Date.now(), bytes: 120 * 1024 },
 			];
-			(p as any).transferBytes = 120 * 1024;
-			(p as any).paint(true);
+			(p as any).run.transferBytes = 120 * 1024;
+			status.paint(p, true);
 			const el = doc.host.children[0];
 			assert.ok(el, "explorer status node created");
 			assert.match(desktop[desktop.length - 1], /^云同步 · 同步中 · 下载 已同步 35 \/ 待同步 76/);
@@ -1178,7 +1184,7 @@ describe("0.11.6 compact mobile explorer progress", () => {
 			// 抽屉重建：host 被换成新节点，补回的状态节点仍是紧凑分段
 			const oldHost = doc.host;
 			doc.host = Object.assign(Object.create(Object.getPrototypeOf(oldHost)), oldHost, { children: [] });
-			(p as any).explorerStatusEl = null;
+			(p as any).status.explorerStatusEl = null;
 			(p as any).attachExplorerStatus();
 			const el2 = doc.host.children[0];
 			assert.ok(el2);
@@ -1212,10 +1218,10 @@ describe("remote dir deletion (A/B/F)", () => {
 		const f = folder("proj", [new TFile()]);
 		(p as any).app.vault.getAbstractFileByPath = (x: string) => (x === "proj" ? f : null);
 		(p as any).app.vault.adapter.list = async () => ({ files: ["proj/a.md"], folders: [] });
-		(p as any).remoteDeletedDirs = new Set(["proj"]);
+		(p as any).queue.remoteDeletedDirs = new Set(["proj"]);
 
-		await (p as any).cleanupDeletedDirs();
-		assert.ok((p as any).remoteDeletedDirs.has("proj"), "non-empty dir record must survive");
+		await pull.cleanupDeletedDirs(p);
+		assert.ok((p as any).queue.remoteDeletedDirs.has("proj"), "non-empty dir record must survive");
 	});
 
 	it("cleanup removes a truly empty dir and clears its record", async () => {
@@ -1227,11 +1233,11 @@ describe("remote dir deletion (A/B/F)", () => {
 		(p as any).app.vault.adapter.rmdir = async (x: string) => {
 			removed.push(x);
 		};
-		(p as any).remoteDeletedDirs = new Set(["proj"]);
+		(p as any).queue.remoteDeletedDirs = new Set(["proj"]);
 
-		await (p as any).cleanupDeletedDirs();
+		await pull.cleanupDeletedDirs(p);
 		assert.deepEqual(removed, ["proj"]);
-		assert.equal((p as any).remoteDeletedDirs.size, 0);
+		assert.equal((p as any).queue.remoteDeletedDirs.size, 0);
 	});
 
 	it("cleanup removes child before parent", async () => {
@@ -1245,22 +1251,22 @@ describe("remote dir deletion (A/B/F)", () => {
 		(p as any).app.vault.adapter.rmdir = async (x: string) => {
 			removed.push(x);
 		};
-		(p as any).remoteDeletedDirs = new Set(["a", "a/b"]);
+		(p as any).queue.remoteDeletedDirs = new Set(["a", "a/b"]);
 
-		await (p as any).cleanupDeletedDirs();
+		await pull.cleanupDeletedDirs(p);
 		assert.deepEqual(removed, ["a/b", "a"]);
 	});
 
 	it("persists remoteDeletedDirs across queue reload", async () => {
 		const { p } = livePlugin();
-		(p as any).remoteDeletedDirs = new Set(["旧目录", "旧目录/子目录"]);
+		(p as any).queue.remoteDeletedDirs = new Set(["旧目录", "旧目录/子目录"]);
 		await (p as any).persistQueue();
 
 		const p2 = new CloudMergeSync((p as any).app, { id: "obsidian-cloud-merge-sync", version: "0.11.8" });
 		p2.settings = { ...p.settings };
 		(p2 as any).scheduleQueuePersist = () => {};
 		await (p2 as any).loadQueue();
-		assert.deepEqual(Array.from((p2 as any).remoteDeletedDirs).sort(), ["旧目录", "旧目录/子目录"].sort());
+		assert.deepEqual(Array.from((p2 as any).queue.remoteDeletedDirs).sort(), ["旧目录", "旧目录/子目录"].sort());
 	});
 
 	it("full push skips a server-deleted dir instead of recreating it", async () => {
@@ -1271,24 +1277,24 @@ describe("remote dir deletion (A/B/F)", () => {
 			posts.push({ u, b });
 			return { status: "created" };
 		};
-		await (p as any).pushFolders(false, new Set(["old"]));
+		await push.pushFolders(p, false, new Set(["old"]));
 		assert.equal(posts.length, 0, "must not POST /v1/folder for a tombstoned dir");
-		assert.ok((p as any).remoteDeletedDirs.has("old"));
+		assert.ok((p as any).queue.remoteDeletedDirs.has("old"));
 	});
 
 	it("full push restores a server-deleted dir only when explicitly created by user", async () => {
 		const p = plugin();
 		(p as any).queryRemotePaths = async () => [{ path: "old", kind: "deleted", dir: true }];
-		(p as any).folderDirty = new Set(["old"]);
+		(p as any).queue.folderDirty = new Set(["old"]);
 		let body: any = null;
 		(p as any).post = async (_u: string, b: any) => {
 			body = b;
 			return { status: "restored" };
 		};
-		await (p as any).pushFolders(false, new Set(["old"]));
+		await push.pushFolders(p, false, new Set(["old"]));
 		assert.equal(body?.explicit, true);
-		assert.equal((p as any).folders["old"], true);
-		assert.ok(!(p as any).remoteDeletedDirs.has("old"));
+		assert.equal((p as any).index.folders["old"], true);
+		assert.ok(!(p as any).queue.remoteDeletedDirs.has("old"));
 	});
 
 	it("full push adopts a live server dir without POSTing", async () => {
@@ -1299,9 +1305,9 @@ describe("remote dir deletion (A/B/F)", () => {
 			posts++;
 			return { status: "kept" };
 		};
-		await (p as any).pushFolders(false, new Set(["live"]));
+		await push.pushFolders(p, false, new Set(["live"]));
 		assert.equal(posts, 0);
-		assert.equal((p as any).folders["live"], true);
+		assert.equal((p as any).index.folders["live"], true);
 	});
 
 	it("startup delete intent deletes an empty folder but keeps the intent", async () => {
@@ -1313,12 +1319,12 @@ describe("remote dir deletion (A/B/F)", () => {
 		(p as any).app.vault.adapter.rmdir = async () => {
 			removed++;
 		};
-		(p as any).folders["proj"] = true;
-		(p as any).dirtyDeleted = new Set(["proj"]);
+		(p as any).index.folders["proj"] = true;
+		(p as any).queue.dirtyDeleted = new Set(["proj"]);
 
-		await (p as any).settleDeleteIntent("proj");
+		await deleteOps.settleDeleteIntent(p, "proj");
 		assert.equal(removed, 1);
-		assert.ok((p as any).dirtyDeleted.has("proj"), "intent must survive so the server delete still goes out");
+		assert.ok((p as any).queue.dirtyDeleted.has("proj"), "intent must survive so the server delete still goes out");
 	});
 
 	it("startup delete intent is cancelled when the folder has user content", async () => {
@@ -1330,27 +1336,27 @@ describe("remote dir deletion (A/B/F)", () => {
 		(p as any).app.vault.adapter.rmdir = async () => {
 			removed++;
 		};
-		(p as any).folders["proj"] = true;
-		(p as any).dirtyDeleted = new Set(["proj"]);
+		(p as any).index.folders["proj"] = true;
+		(p as any).queue.dirtyDeleted = new Set(["proj"]);
 
-		await (p as any).settleDeleteIntent("proj");
+		await deleteOps.settleDeleteIntent(p, "proj");
 		assert.equal(removed, 0);
-		assert.ok(!(p as any).dirtyDeleted.has("proj"));
+		assert.ok(!(p as any).queue.dirtyDeleted.has("proj"));
 	});
 });
 
 describe("self delete suppression (I)", () => {
 	it("does not swallow a user delete just because the plugin recently wrote the same path", () => {
 		const p = plugin();
-		(p as any).beginRemoteWrite("a.md");
-		(p as any).noteDeleted("a.md");
-		assert.ok((p as any).dirtyDeleted.has("a.md"), "user delete must still be recorded");
+		events.beginRemoteWrite(p, "a.md");
+		events.noteDeleted(p, "a.md");
+		assert.ok((p as any).queue.dirtyDeleted.has("a.md"), "user delete must still be recorded");
 	});
 
 	it("suppresses delete events caused by the plugin's own trash/rmdir", () => {
 		const p = plugin();
-		(p as any).beginRemoteDelete("dir");
-		(p as any).noteDeleted("dir/child.md");
-		assert.equal((p as any).dirtyDeleted.size, 0);
+		events.beginRemoteDelete(p, "dir");
+		events.noteDeleted(p, "dir/child.md");
+		assert.equal((p as any).queue.dirtyDeleted.size, 0);
 	});
 });

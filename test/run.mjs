@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { build } from "esbuild";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, rmSync } from "node:fs";
+import { mkdirSync, rmSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -10,9 +10,13 @@ const outdir = path.join(root, "test", ".tmp");
 rmSync(outdir, { recursive: true, force: true });
 mkdirSync(outdir, { recursive: true });
 
+const entryPoints = readdirSync(path.join(root, "test"))
+	.filter((f) => f.endsWith(".test.ts"))
+	.map((f) => path.join(root, "test", f));
+
 await build({
 	absWorkingDir: root,
-	entryPoints: [path.join(root, "test", "sync-logic.test.ts"), path.join(root, "test", "plugin.test.ts")],
+	entryPoints,
 	outdir,
 	bundle: true,
 	platform: "node",
@@ -23,9 +27,9 @@ await build({
 	},
 });
 
-const r = spawnSync(
-	process.execPath,
-	["--test", path.join(outdir, "sync-logic.test.js"), path.join(outdir, "plugin.test.js")],
-	{ stdio: "inherit", cwd: root }
-);
+const tests = readdirSync(outdir)
+	.filter((f) => f.endsWith(".js"))
+	.map((f) => path.join(outdir, f));
+
+const r = spawnSync(process.execPath, ["--test", ...tests], { stdio: "inherit", cwd: root });
 process.exit(r.status ?? 1);

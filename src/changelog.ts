@@ -9,6 +9,17 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
 	{
+		version: "1.0.0",
+		date: "2026-12-14",
+		items: [
+			"结构迁移后的正式版：源码按职责拆分",
+			"给模块调用入口补了类型",
+		],
+		fixes: [
+			"独立函数里弹窗误用 this：打包后 this 不是插件实例，已改为传入 plugin",
+		],
+	},
+	{
 		version: "0.11.8",
 		date: "2026-12-11",
 		items: [
