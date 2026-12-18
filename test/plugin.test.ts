@@ -560,16 +560,19 @@ describe("persistQueue dest-exists + tmp recovery", () => {
 });
 
 describe("0.11.4 data.json persist + already-exists hardening", () => {
-	it("persist writes data.json via atomicWriteText when saveData hits already exists", async () => {
+	it("persist writes data.json atomically and does not call saveData directly", async () => {
 		const { p, disk } = livePlugin();
+		let saveDataCalls = 0;
 		p.settings.lastRev = 9342;
 		(p as any).index.files = { "a.md": { hash: "h", mtime: 1, size: 1 } };
 		(p as any).saveData = async () => {
-			throw new Error("Destination file already exists!");
+			saveDataCalls++;
+			throw new Error("saveData must not be used for data.json");
 		};
 		await p.persist();
+		assert.equal(saveDataCalls, 0);
 		const dpath = (p as any).dataPath();
-		assert.ok(disk.has(dpath), "fallback must create data.json");
+		assert.ok(disk.has(dpath), "atomic write must create data.json");
 		const body = JSON.parse(disk.get(dpath) ?? "{}");
 		assert.equal(body.settings.lastRev, 9342);
 		assert.ok(body.files["a.md"]);
@@ -1020,6 +1023,8 @@ describe("0.11.5 review fixes: result notice + transfer-only speed + file-only c
 		const base = { push: 0, pull: 1, del: 0, conflict: 0, failed: 2 };
 		assert.match(status.syncResultStatus(p, base), /部分完成，2 个失败 · 下载 1/);
 		assert.match(status.syncResultStatus(p, { ...base, failed: 0 }, "超限 1"), /已同步 .*下载 1 · 超限 1/);
+		(p as any).run.deferred = new Map([["a.md", { path: "a.md" }], ["b.md", { path: "b.md" }]]);
+		assert.match(status.syncResultStatus(p, { ...base, failed: 0 }), /部分同步 .*待重试 2 项.*下载 1/);
 	});
 
 	it("pull progress counts only files (no dirs, no tombstones); speed ignores noop", async () => {

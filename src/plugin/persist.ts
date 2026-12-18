@@ -4,7 +4,6 @@ import {
 	QUEUE_TMP_SUFFIX,
 	atomicWriteText,
 	chooseQueueFile,
-	isDestExistsError,
 	parseQueueSnapshot,
 	type QueueCandidate,
 } from "../sync-logic";
@@ -224,16 +223,11 @@ export async function persist(plugin: CloudMergeSync) : Promise<void> {
 	const prev = plugin.persistState.chain.catch(() => undefined);
 	// checkpoint 顺序（D4）：先 data.json（确认结果），后 sync-queue.json（清意图）。
 	// 崩溃留下 dirty 会重推，服务端同 hash 幂等；崩溃留下旧 files[] 由 sweep/启动对账补回。
+	// data.json 一律走“写临时文件 → 原子替换”，不用 saveData 直接覆盖：
+	// 写入中途被杀时不会留下截断的 data.json（旧版会损坏状态并被当成待全量上传）。
 	plugin.persistState.chain = prev.then(async () => {
-		try {
-			await (plugin.saveData(snapshot) as Promise<void>);
-		} catch (e) {
-			// Obsidian saveData 走 rename/write，iOS 可能抛 Destination file already exists!
-			if (!isDestExistsError(e)) throw e;
-			const adapter: any = plugin.app.vault.adapter;
-			await atomicWriteText(adapter, ops.dataPath(plugin), JSON.stringify(snapshot));
-			console.warn("[cloud-merge-sync] saveData 因目标已存在失败，已改用原子写 data.json");
-		}
+		const adapter: any = plugin.app.vault.adapter;
+		await atomicWriteText(adapter, ops.dataPath(plugin), JSON.stringify(snapshot));
 		await ops.persistQueue(plugin);
 	});
 	return plugin.persistState.chain;

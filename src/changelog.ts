@@ -9,6 +9,17 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
 	{
+		version: "1.0.1",
+		date: "2026-12-18",
+		items: [
+			"data.json 改为“先写临时文件再原子替换”，并与 sync-queue.json 共用串行落盘",
+			"状态栏在存在待重试条目时显示“部分同步 · 待重试 N 项”，不再只显示“已同步”",
+		],
+		fixes: [
+			"写入中途被中断时 data.json 可能被截断损坏，重启后大量文件被误标为“待全量上传”并导致队列卡住",
+		],
+	},
+	{
 		version: "1.0.0",
 		date: "2026-12-14",
 		items: [

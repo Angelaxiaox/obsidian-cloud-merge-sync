@@ -60,6 +60,10 @@ export function syncResultStatus(plugin: CloudMergeSync, s: { push: number; pull
 	if (s.conflict) parts.push(`冲突 ${s.conflict}`);
 	const tail = parts.length ? " · " + parts.join(" / ") : "";
 	if (s.failed) return `云同步 · 部分完成，${s.failed} 个失败${tail}`;
+	const pending = plugin.run.deferred?.size ?? 0;
+	if (pending > 0) {
+		return `云同步 · 部分同步 ${time} · 待重试 ${pending} 项${tail}${issues ? " · " + issues : ""}`;
+	}
 	if (issues) return `云同步 · 已同步 ${time}${tail} · ${issues}`;
 	return `云同步 · 已同步 ${time}${tail}`;
 }

@@ -2990,6 +2990,17 @@ var import_obsidian18 = require("obsidian");
 // src/changelog.ts
 var CHANGELOG = [
   {
+    version: "1.0.1",
+    date: "2026-12-18",
+    items: [
+      "data.json \u6539\u4E3A\u201C\u5148\u5199\u4E34\u65F6\u6587\u4EF6\u518D\u539F\u5B50\u66FF\u6362\u201D\uFF0C\u5E76\u4E0E sync-queue.json \u5171\u7528\u4E32\u884C\u843D\u76D8",
+      "\u72B6\u6001\u680F\u5728\u5B58\u5728\u5F85\u91CD\u8BD5\u6761\u76EE\u65F6\u663E\u793A\u201C\u90E8\u5206\u540C\u6B65 \xB7 \u5F85\u91CD\u8BD5 N \u9879\u201D\uFF0C\u4E0D\u518D\u53EA\u663E\u793A\u201C\u5DF2\u540C\u6B65\u201D"
+    ],
+    fixes: [
+      "\u5199\u5165\u4E2D\u9014\u88AB\u4E2D\u65AD\u65F6 data.json \u53EF\u80FD\u88AB\u622A\u65AD\u635F\u574F\uFF0C\u91CD\u542F\u540E\u5927\u91CF\u6587\u4EF6\u88AB\u8BEF\u6807\u4E3A\u201C\u5F85\u5168\u91CF\u4E0A\u4F20\u201D\u5E76\u5BFC\u81F4\u961F\u5217\u5361\u4F4F"
+    ]
+  },
+  {
     version: "1.0.0",
     date: "2026-12-14",
     items: [
@@ -6434,6 +6445,7 @@ function noteTransferBytes(plugin, n) {
   plugin.run.transferBytes += n;
 }
 function syncResultStatus(plugin, s, issues = "") {
+  var _a, _b;
   const time = new Date(plugin.settings.lastSync || Date.now()).toLocaleTimeString().slice(0, 5);
   const parts = [];
   if (s.push) parts.push(`\u4E0A\u4F20 ${s.push}`);
@@ -6442,6 +6454,10 @@ function syncResultStatus(plugin, s, issues = "") {
   if (s.conflict) parts.push(`\u51B2\u7A81 ${s.conflict}`);
   const tail = parts.length ? " \xB7 " + parts.join(" / ") : "";
   if (s.failed) return `\u4E91\u540C\u6B65 \xB7 \u90E8\u5206\u5B8C\u6210\uFF0C${s.failed} \u4E2A\u5931\u8D25${tail}`;
+  const pending = (_b = (_a = plugin.run.deferred) == null ? void 0 : _a.size) != null ? _b : 0;
+  if (pending > 0) {
+    return `\u4E91\u540C\u6B65 \xB7 \u90E8\u5206\u540C\u6B65 ${time} \xB7 \u5F85\u91CD\u8BD5 ${pending} \u9879${tail}${issues ? " \xB7 " + issues : ""}`;
+  }
   if (issues) return `\u4E91\u540C\u6B65 \xB7 \u5DF2\u540C\u6B65 ${time}${tail} \xB7 ${issues}`;
   return `\u4E91\u540C\u6B65 \xB7 \u5DF2\u540C\u6B65 ${time}${tail}`;
 }
@@ -6786,14 +6802,8 @@ async function persist(plugin) {
   };
   const prev = plugin.persistState.chain.catch(() => void 0);
   plugin.persistState.chain = prev.then(async () => {
-    try {
-      await plugin.saveData(snapshot);
-    } catch (e) {
-      if (!isDestExistsError(e)) throw e;
-      const adapter = plugin.app.vault.adapter;
-      await atomicWriteText(adapter, ops.dataPath(plugin), JSON.stringify(snapshot));
-      console.warn("[cloud-merge-sync] saveData \u56E0\u76EE\u6807\u5DF2\u5B58\u5728\u5931\u8D25\uFF0C\u5DF2\u6539\u7528\u539F\u5B50\u5199 data.json");
-    }
+    const adapter = plugin.app.vault.adapter;
+    await atomicWriteText(adapter, ops.dataPath(plugin), JSON.stringify(snapshot));
     await ops.persistQueue(plugin);
   });
   return plugin.persistState.chain;
