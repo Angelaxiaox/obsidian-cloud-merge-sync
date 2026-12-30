@@ -122,6 +122,7 @@ export async function pullBatch(plugin: CloudMergeSync, list: any[], concurrency
 				plugin.run.skippedEntries.push(e);
 				plugin.run.pullFailed.add(e.path);
 			}
+			ops.clearFileProgress(plugin, e.path);
 			// 只数文件条目；noop/跳过也算“处理完一个文件”，但不加传输字节（速度另记）
 			if (!e.dir && !e.deleted) {
 				plugin.run.progress.done++;
@@ -373,25 +374,52 @@ export async function pullOne(plugin: CloudMergeSync, e: any) : Promise<"applied
 		return ops.skipEntry(plugin, e);
 	}
 
-	let buf = await ops.getBin(plugin, 
-		`/v1/blob?vault=${encodeURIComponent(plugin.settings.vaultId)}&hash=${e.hash}`
-	);
-	ops.noteTransferBytes(plugin, buf.byteLength);
-	// 下载内容必须和服务端给的哈希一致，否则坏文件会被永久当成“已同步”
-	// 旧服务端 / 测试桩可能给的不是 64 位 sha256，这时不做强校验
-	const wantHash = /^[0-9a-f]{64}$/i.test(e.hash) ? e.hash.toLowerCase() : "";
-	if (wantHash) {
-		let got = await sha256Hex(buf);
-		if (got && got !== wantHash) {
-			buf = await ops.getBin(plugin, 
-				`/v1/blob?vault=${encodeURIComponent(plugin.settings.vaultId)}&hash=${e.hash}`
-			);
-			ops.noteTransferBytes(plugin, buf.byteLength);
-			got = await sha256Hex(buf);
+	const blobUrl = `/v1/blob?vault=${encodeURIComponent(plugin.settings.vaultId)}&hash=${e.hash}`;
+	const blobSize = Math.max(0, Number(e.size ?? 0) || 0);
+	const token = plugin.run.token;
+	let reported = 0;
+	const readBlob = async (): Promise<ArrayBuffer> => {
+		reported = 0;
+		ops.setFileProgress(plugin, e.path, "download", 0, blobSize);
+		const b = await ops.getBin(plugin, blobUrl, 0, {
+			size: blobSize,
+			shouldStop: () => token !== plugin.run.token || !!(plugin as any).unloaded,
+			onProgress: (done: number, total: number) => {
+				const safeTotal = Math.max(0, Number(total) || blobSize || Number(done) || 0);
+				const safeDone = Math.max(0, Math.min(safeTotal || Number(done) || 0, Number(done) || 0));
+				if (safeDone > reported) {
+					ops.noteTransferBytes(plugin, safeDone - reported);
+					reported = safeDone;
+				}
+				ops.setFileProgress(plugin, e.path, "download", safeDone, safeTotal);
+			},
+		});
+		const gotBytes = Number(b?.byteLength ?? 0);
+		if (gotBytes > reported) {
+			ops.noteTransferBytes(plugin, gotBytes - reported);
+			reported = gotBytes;
+		}
+		ops.setFileProgress(plugin, e.path, "download", gotBytes, blobSize || gotBytes);
+		return b;
+	};
+	let buf: ArrayBuffer;
+	try {
+		buf = await readBlob();
+		// 下载内容必须和服务端给的哈希一致，否则坏文件会被永久当成“已同步”
+		// 旧服务端 / 测试桩可能给的不是 64 位 sha256，这时不做强校验
+		const wantHash = /^[0-9a-f]{64}$/i.test(e.hash) ? e.hash.toLowerCase() : "";
+		if (wantHash) {
+			let got = await sha256Hex(buf);
 			if (got && got !== wantHash) {
-				throw new Error(`文件校验失败：${e.path}（哈希不一致，已重试一次）`);
+				buf = await readBlob();
+				got = await sha256Hex(buf);
+				if (got && got !== wantHash) {
+					throw new Error(`文件校验失败：${e.path}（哈希不一致，已重试一次）`);
+				}
 			}
 		}
+	} finally {
+		ops.clearFileProgress(plugin, e.path);
 	}
 
 	// 下载可能持续很久，落盘前再看一眼本地：期间又改了就不覆盖，留给下一轮推送

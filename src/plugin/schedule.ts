@@ -21,6 +21,7 @@ export function restartTimer(plugin: CloudMergeSync) {
 	const mins = plugin.sched.watchDegraded ? 5 : Number(plugin.settings.autoSyncMinutes);
 	if (!mins || mins <= 0) return;
 	plugin.sched.timer = globalThis.setInterval(() => {
+		if ((plugin as any).unloaded) return;
 		// 心跳只跑增量（A8）：拉 since=lastRev + 推队列，不做全量扫描。
 		// 每日全量到期由 sync 入口的“每日到期”检查分派（D1）。legacy 模式保留旧全量行为。
 		if (!plugin.run.syncing) void ops.sync(plugin, false, plugin.settings.schedulerMode !== "legacy", true, "timer");
@@ -68,7 +69,7 @@ export function watchBackoff(plugin: CloudMergeSync) : boolean {
 }
 
 export async function watchLoop(plugin: CloudMergeSync, gen: number) : Promise<void> {
-	const alive = () => !plugin.sched.watchStopped && gen === plugin.sched.watchGen;
+	const alive = () => !(plugin as any).unloaded && !plugin.sched.watchStopped && gen === plugin.sched.watchGen;
 	while (alive()) {
 		let changed = false;
 		try {
@@ -173,8 +174,12 @@ export async function ensureConnectionState(plugin: CloudMergeSync) : Promise<vo
 	plugin.failures.failedPaths.clear();
 	plugin.list.failedReasons = {};
 	plugin.list.remoteEntries = [];
+	plugin.list.pullEntries = [];
+	plugin.list.pendingSnapshot = [];
+	plugin.list.hideUnverifiedDirty = false;
 	plugin.list.remoteCheckedAt = 0;
 	plugin.list.remoteError = "";
+	plugin.run.fileProgress.clear();
 	plugin.queue.folderDirty.clear();
 	plugin.queue.pendingInferredDeletes.clear();
 	plugin.queue.heldLocal.clear();
@@ -264,6 +269,7 @@ export function scheduleQueuedRerun(plugin: CloudMergeSync) : void {
 	if (plugin.run.pendingTimer !== null) globalThis.clearTimeout(plugin.run.pendingTimer);
 	plugin.run.pendingTimer = globalThis.setTimeout(() => {
 		plugin.run.pendingTimer = null;
+		if ((plugin as any).unloaded) return;
 		void ops.sync(plugin, args.manual, args.incremental, args.quiet, args.trigger);
 	}, 1500);
 }
@@ -273,6 +279,7 @@ export function gateReason(plugin: CloudMergeSync) : string {
 }
 
 export async function sync(plugin: CloudMergeSync, manual: boolean, incremental = false, quiet = false, trigger = "") : Promise<void> {
+	if ((plugin as any).unloaded) return;
 	// 只读闸门：用户确认前不同步（D2）；watch 已停，这里兜住定时器/编辑等入口
 	if (plugin.sched.readOnlyGate) {
 		ops.setStatus(plugin, "云同步 · 需确认");
@@ -292,6 +299,7 @@ export async function sync(plugin: CloudMergeSync, manual: boolean, incremental 
 	plugin.run.cancelRequested = false;
 	// 服务器/仓库换了：先清游标和索引，再走首轮全量拉取
 	await ops.ensureConnectionState(plugin);
+	if ((plugin as any).unloaded) return;
 	// ensureConnectionState 里可能有 await：两个“立即同步”同时进来时，后到的排队
 	if (plugin.run.syncing) {
 		ops.enqueueSync(plugin, manual, quiet, trigger || (manual ? "manual" : ""));
@@ -367,6 +375,8 @@ export async function sync(plugin: CloudMergeSync, manual: boolean, incremental 
 	plugin.list.remoteEntries = [];
 	plugin.list.pullEntries = [];
 	plugin.list.remoteError = "";
+	plugin.list.hideUnverifiedDirty = true;
+	plugin.run.fileProgress.clear();
 	plugin.run.issues = { conflict: 0, backup: 0, deleteRefused: 0, oversize: 0, sample: [] };
 	plugin.run.progress = { phase: "", done: 0, total: 0, bytesDone: 0, bytesTotal: 0 };
 	plugin.status.speedSamples = [];
@@ -430,6 +440,9 @@ export async function sync(plugin: CloudMergeSync, manual: boolean, incremental 
 		plugin.settings.lastSync = Date.now();
 		plugin.list.remoteEntries = [];
 		plugin.list.pullEntries = [];
+		plugin.list.pendingSnapshot = [];
+		plugin.list.hideUnverifiedDirty = false;
+		plugin.run.fileProgress.clear();
 		plugin.list.remoteCheckedAt = 0;
 		plugin.list.remoteError = "";
 		await ops.persist(plugin);
@@ -474,8 +487,9 @@ export async function sync(plugin: CloudMergeSync, manual: boolean, incremental 
 		plugin.conflict.noticeCount = plugin.conflict.records.length;
 	} catch (e: any) {
 		const msg = String(e?.message ?? e);
+		const phaseBefore = plugin.run.progress.phase;
 		// 这一轮已经被新一轮接管（多半是后台回来强行续传），静默退出
-		if (msg === SUPERSEDED) return;
+		if (msg === SUPERSEDED || (plugin as any).unloaded) return;
 		console.error("[cloud-merge-sync]", e);
 		// 先把这一轮已经成功的进度落盘，重试时不用从头再来
 		try {
@@ -483,8 +497,26 @@ export async function sync(plugin: CloudMergeSync, manual: boolean, incremental 
 		} catch {
 			/* 落盘失败不掩盖原始错误 */
 		}
+		// 1.1.9：拉取中断时保留真实剩余待下载项（含本轮已跳过/失败的项），
+		// 避免失败回到待机后把 5000+ 条未核对 dirty 当成待同步。
+		if (phaseBefore === "pull" || plugin.list.pullEntries.length || plugin.run.skippedEntries.length || plugin.run.pullFailed.size) {
+			const snap = new Map<string, any>();
+			for (const x of plugin.list.pullEntries) {
+				if (x?.path && !x.dir && !x.deleted) snap.set(String(x.path), { path: String(x.path), size: Number(x.size) || undefined });
+			}
+			for (const x of plugin.run.skippedEntries) {
+				if (x?.path && !x.dir && !x.deleted) snap.set(String(x.path), { path: String(x.path), size: Number(x.size) || undefined });
+			}
+			for (const path of plugin.run.pullFailed) {
+				if (snap.has(path)) continue;
+				const x = plugin.run.deferred.get(path) ?? plugin.run.skippedEntries.find((it: any) => it?.path === path);
+				if (x && !x.dir && !x.deleted) snap.set(path, { path, size: Number(x.size) || undefined });
+			}
+			plugin.list.pendingSnapshot = Array.from(snap.values());
+		}
 		ops.recordLog(plugin, false, msg);
 		plugin.run.progress = { phase: "", done: 0, total: 0, bytesDone: 0, bytesTotal: 0 };
+		plugin.run.fileProgress.clear();
 		plugin.status.speedSamples = [];
 		plugin.status.lastSpeedBps = null;
 		const brief = shortFailReason(msg);
@@ -497,11 +529,16 @@ export async function sync(plugin: CloudMergeSync, manual: boolean, incremental 
 		}
 	} finally {
 		// 全量失败/被后台顶掉都要退避：否则 iOS 回前台立刻又 since=0
-		if (!ok && runFull) ops.noteFullFailure(plugin);
+		if (!ok && runFull && !(plugin as any).unloaded) ops.noteFullFailure(plugin);
+		if ((plugin as any).unloaded) {
+			if (plugin.run.token === token) plugin.run.syncing = false;
+			return;
+		}
 		if (token === plugin.run.token) {
 			plugin.status.progressNotice = null;
 			plugin.status.progressTextEl = null;
 			plugin.list.pullEntries = [];
+			plugin.run.fileProgress.clear();
 			plugin.run.syncing = false;
 			// 实时降级恢复：本轮成功就回到长轮询＋正常心跳间隔（Phase 2）
 			if (ok && plugin.sched.watchDegraded) {
@@ -547,6 +584,7 @@ export function clearRetry(plugin: CloudMergeSync) : void {
 }
 
 export function nextRetryDelay(plugin: CloudMergeSync, msg: string) : number {
+	if ((plugin as any).unloaded) return 0;
 	if (!plugin.settings.autoRetry) return 0;
 	// 批量删除保护是“等用户确认”的终止态，自动重试只会反复弹窗。
 	if (msg.includes("安全检查：")) return 0;
@@ -572,6 +610,7 @@ export function nextRetryDelay(plugin: CloudMergeSync, msg: string) : number {
 	);
 	plugin.sched.retryTimer = globalThis.setTimeout(() => {
 		plugin.sched.retryTimer = null;
+		if ((plugin as any).unloaded) return;
 		void ops.sync(plugin, false, plugin.settings.schedulerMode !== "legacy", true, "retry");
 	}, delay);
 	return delay;
@@ -587,6 +626,7 @@ export function noteFullFailure(plugin: CloudMergeSync) : void {
 }
 
 export function resumeFromBackground(plugin: CloudMergeSync) : void {
+	if ((plugin as any).unloaded) return;
 	const wasBackgroundPaused = plugin.run.backgroundPaused;
 	plugin.run.backgroundPaused = false;
 	if (plugin.run.syncing && Date.now() - plugin.sched.lastTick > 90000) {

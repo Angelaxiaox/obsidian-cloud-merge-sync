@@ -1,6 +1,6 @@
 import type CloudMergeSync from "../cloud-merge-sync";
 import { requestUrl } from "obsidian";
-import { sleep } from "../types";
+import { sleep, SUPERSEDED } from "../types";
 import { ops } from "./ops";
 
 export function url(plugin: CloudMergeSync, p: string) : string {
@@ -36,12 +36,15 @@ export function headersFor(plugin: CloudMergeSync, p: string) : Record<string, s
 }
 
 export async function req(plugin: CloudMergeSync, opt: any, timeoutMs: number) : Promise<any> {
+	if ((plugin as any).unloaded) throw new Error(SUPERSEDED);
 	let timer: any = null;
 	const timeout = new Promise<never>((_, reject) => {
 		timer = globalThis.setTimeout(() => reject(new Error("网络超时（连接被挂起）")), timeoutMs);
 	});
 	try {
-		return await Promise.race([requestUrl(opt), timeout]);
+		const res = await Promise.race([requestUrl(opt), timeout]);
+		if ((plugin as any).unloaded) throw new Error(SUPERSEDED);
+		return res;
 	} finally {
 		globalThis.clearTimeout(timer);
 		plugin.sched.lastTick = Date.now();
@@ -56,11 +59,101 @@ export async function getJson(plugin: CloudMergeSync, p: string, timeoutMs = 300
 	});
 }
 
-export async function getBin(plugin: CloudMergeSync, p: string, timeoutMs = 120000) : Promise<ArrayBuffer> {
+export type BinDownloadOptions = {
+	/** 文件总大小（manifest 给出）；大于分块阈值时按 Range 分块下载，避免大文件撞固定超时 */
+	size?: number;
+	/** 每收到一块回调累计字节数；用于单文件进度图标和实时网速 */
+	onProgress?: (done: number, total: number) => void;
+	/** 同步取消/插件卸载时尽快停掉后续分块 */
+	shouldStop?: () => boolean;
+};
+
+const BIN_CHUNK = 1024 * 1024;
+/** 估算超时：按最低 50KB/s 留 1.5 倍余量，单块最低 60 秒 */
+function binTimeoutFor(bytes: number) : number {
+	return Math.max(60000, Math.ceil((Math.max(1, bytes) / (50 * 1024)) * 1000 * 1.5));
+}
+
+async function getBinChunked(plugin: CloudMergeSync, p: string, opts: BinDownloadOptions, total: number) : Promise<ArrayBuffer> {
+	const out = new Uint8Array(total);
+	let offset = 0;
+	opts.onProgress?.(0, total);
+	while (offset < total) {
+		if ((plugin as any).unloaded || opts.shouldStop?.()) throw new Error(SUPERSEDED);
+		const end = Math.min(offset + BIN_CHUNK, total) - 1;
+		const expect = end - offset + 1;
+		const timeoutMs = Math.max(120000, binTimeoutFor(expect));
+		let done = false;
+		let lastErr: any = null;
+		for (let attempt = 1; attempt <= 3; attempt++) {
+			if ((plugin as any).unloaded || opts.shouldStop?.()) throw new Error(SUPERSEDED);
+			try {
+				const headers = { ...ops.headersFor(plugin, p), Range: `bytes=${offset}-${end}` };
+				const res = await ops.req(plugin,
+					{ url: ops.url(plugin, p), method: "GET", headers, throw: false },
+					timeoutMs
+				);
+				if (res.status >= 400) {
+					const err: any = new Error(`${p} -> HTTP ${res.status}`);
+					err.status = res.status;
+					throw err;
+				}
+				const ab = res.arrayBuffer as ArrayBuffer;
+				const bytes = new Uint8Array(ab);
+				if (res.status === 200) {
+					// 服务端不支持 Range：返回的是完整文件
+					if (bytes.byteLength >= total && offset === 0) {
+						out.set(bytes.subarray(0, total), 0);
+						offset = total;
+						opts.onProgress?.(total, total);
+						return out.buffer;
+					}
+					if (bytes.byteLength === total) {
+						out.set(bytes.subarray(offset, end + 1), offset);
+						offset += expect;
+						opts.onProgress?.(offset, total);
+						done = true;
+						break;
+					}
+					throw new Error(`分块下载响应异常（HTTP 200，${bytes.byteLength}/${total}）`);
+				}
+				if (bytes.byteLength < expect) {
+					throw new Error(`分块下载不完整（${offset}/${total}）`);
+				}
+				out.set(bytes.subarray(0, expect), offset);
+				offset += expect;
+				opts.onProgress?.(offset, total);
+				done = true;
+				break;
+			} catch (e: any) {
+				lastErr = e;
+				const msg = String(e?.message ?? e);
+				if (msg === SUPERSEDED) throw e;
+				if ((plugin as any).unloaded || opts.shouldStop?.()) throw new Error(SUPERSEDED);
+				const st = Number(e?.status ?? 0);
+				if (st && st < 500 && st !== 429) throw e;
+				if (attempt < 3) await sleep(500 * attempt);
+			}
+		}
+		if (!done) throw lastErr ?? new Error(`分块下载失败（${offset}/${total}）`);
+	}
+	return out.buffer;
+}
+
+export async function getBin(plugin: CloudMergeSync, p: string, timeoutMs = 120000, opts: BinDownloadOptions = {}) : Promise<ArrayBuffer> {
+	const size = Math.max(0, Math.floor(Number(opts.size ?? 0) || 0));
+	if (size > BIN_CHUNK) return getBinChunked(plugin, p, opts, size);
+	const wait = Math.max(timeoutMs || 0, size > 0 ? binTimeoutFor(size) : 120000);
 	return ops.withRetry(plugin, async () => {
-		const res = await ops.req(plugin, { url: ops.url(plugin, p), method: "GET", headers: ops.headersFor(plugin, p), throw: false }, timeoutMs);
-		if (res.status >= 400) throw new Error(`${p} -> HTTP ${res.status}`);
-		return res.arrayBuffer;
+		const res = await ops.req(plugin, { url: ops.url(plugin, p), method: "GET", headers: ops.headersFor(plugin, p), throw: false }, wait);
+		if (res.status >= 400) {
+			const err: any = new Error(`${p} -> HTTP ${res.status}`);
+			err.status = res.status;
+			throw err;
+		}
+		const ab = res.arrayBuffer as ArrayBuffer;
+		opts.onProgress?.(ab.byteLength, size || ab.byteLength);
+		return ab;
 	});
 }
 
@@ -75,11 +168,14 @@ export async function getText(plugin: CloudMergeSync, p: string, timeoutMs = 600
 export async function withRetry<T>(plugin: CloudMergeSync, fn: () => Promise<T>) : Promise<T> {
 	let last: any = null;
 	for (let i = 0; i < 3; i++) {
+		if ((plugin as any).unloaded) throw new Error(SUPERSEDED);
 		try {
 			return await fn();
 		} catch (e: any) {
 			last = e;
-			const m = /HTTP (\d{3})/.exec(String(e?.message ?? e));
+			const raw = String(e?.message ?? e);
+			if (raw === SUPERSEDED || (plugin as any).unloaded) throw e;
+			const m = /HTTP (\d{3})/.exec(raw);
 			const code = m ? Number(m[1]) : 0;
 			if (code === 429) {
 				// 服务端按 IP 限流：优先按 Retry-After 等，别立刻重试把配额打得更狠
@@ -87,11 +183,15 @@ export async function withRetry<T>(plugin: CloudMergeSync, fn: () => Promise<T>)
 				const ra = Number(h["retry-after"] ?? h["Retry-After"] ?? 0);
 				if (i < 2) {
 					await sleep(Math.min(30000, ra > 0 ? ra * 1000 : 5000 * (i + 1)));
+					if ((plugin as any).unloaded) throw new Error(SUPERSEDED);
 					continue;
 				}
 			}
 			if (code && code < 500 && code !== 429) throw e;
-			if (i < 2) await sleep(500 * (i + 1));
+			if (i < 2) {
+				await sleep(500 * (i + 1));
+				if ((plugin as any).unloaded) throw new Error(SUPERSEDED);
+			}
 		}
 	}
 	throw last;

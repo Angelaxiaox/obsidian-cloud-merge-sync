@@ -60,7 +60,7 @@ export function onSyncListChanged(plugin: CloudMergeSync, cb: () => void): () =>
 
 /** 状态变了：节流 350ms 通知已打开的面板重绘（面板没开时零开销） */
 export function notifySyncListChanged(plugin: CloudMergeSync): void {
-	if (!plugin.list.listeners.size) return;
+	if ((plugin as any).unloaded || !plugin.list.listeners.size) return;
 	if (plugin.list.notifyTimer !== null) return;
 	plugin.list.notifyTimer = globalThis.setTimeout(() => {
 		plugin.list.notifyTimer = null;
@@ -81,18 +81,24 @@ function pendingListInput(plugin: CloudMergeSync): PendingSyncInput {
 	// 拉取/扫描/同步未进入上传阶段时，待同步只显示本轮真实在处理的云端条目（pullEntries），
 	// 绝不把未核对的 dirty 当成「待上传」。
 	const beforePush = !!plugin.run.syncing && phase !== "push";
+	// 1.1.9：拉取失败回到待机后，同样不能把未核对的 dirty 种子翻出来显示成 5000+；
+	// 继续展示失败快照里的真实剩余待下载项，直到下一轮同步成功。
+	const failedPull = !plugin.run.syncing && (plugin.list.hideUnverifiedDirty || plugin.list.pendingSnapshot.length > 0);
+	const hideDirty = beforePush || failedPull;
 	return {
-		dirty: beforePush ? new Set<string>() : plugin.queue.dirty,
+		dirty: hideDirty ? new Set<string>() : plugin.queue.dirty,
 		dirtyDeleted: plugin.queue.dirtyDeleted,
 		renames: plugin.queue.renames,
 		folderDirty: plugin.queue.folderDirty,
 		folders: plugin.index.folders,
-		deferred: beforePush ? [] : plugin.run.deferred.values(),
+		deferred: hideDirty ? [] : plugin.run.deferred.values(),
 		remoteEntries: beforePush
 			? plugin.list.pullEntries
 			: plugin.run.syncing
 				? []
-				: plugin.list.remoteEntries,
+				: plugin.list.pendingSnapshot.length
+					? plugin.list.pendingSnapshot
+					: plugin.list.remoteEntries,
 		failedPaths: plugin.failures.failedPaths,
 		failedReasons: plugin.list.failedReasons,
 		isUnpushable: (p) => ops.isUnpushablePath(plugin, p),
@@ -100,8 +106,23 @@ function pendingListInput(plugin: CloudMergeSync): PendingSyncInput {
 	};
 }
 
+function progressPercent(done: number, total: number): number {
+	if (!(total > 0)) return 0;
+	return Math.max(0, Math.min(100, Math.round((Math.max(0, done) / total) * 100)));
+}
+
 export function getPendingSyncItems(plugin: CloudMergeSync, query = ""): PendingSyncItem[] {
 	const items = buildPendingSyncItems(pendingListInput(plugin));
+	for (const it of items) {
+		const fp = plugin.run.fileProgress.get(it.path);
+		if (!fp) continue;
+		it.progress = {
+			action: fp.action,
+			done: fp.done,
+			total: fp.total,
+			percent: progressPercent(fp.done, fp.total),
+		};
+	}
 	const q = String(query || "").trim().toLowerCase();
 	if (!q) return items;
 	return items.filter(
@@ -147,6 +168,16 @@ export function getSyncListMeta(plugin: CloudMergeSync): SyncListMeta {
 	for (const p of Object.keys(plugin.index.files)) {
 		if (!pendingPaths.has(p)) synced++;
 	}
+	const active = ops.activeFileProgress(plugin);
+	const currentFile = active
+		? {
+				path: active.path,
+				action: active.action,
+				done: active.done,
+				total: active.total,
+				percent: progressPercent(active.done, active.total),
+			}
+		: null;
 	return {
 		pendingCount: pending.length,
 		syncedCount: synced,
@@ -162,6 +193,7 @@ export function getSyncListMeta(plugin: CloudMergeSync): SyncListMeta {
 		remoteLoading: plugin.list.remoteLoading,
 		remoteError: plugin.list.remoteError,
 		progressText: formatSyncListProgress(plugin, pending.length),
+		currentFile,
 	};
 }
 

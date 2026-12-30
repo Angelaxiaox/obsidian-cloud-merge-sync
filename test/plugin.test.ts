@@ -9,6 +9,8 @@ import * as events from "../src/plugin/events";
 import * as pull from "../src/plugin/pull";
 import * as push from "../src/plugin/push";
 import * as status from "../src/plugin/status";
+import * as network from "../src/plugin/network";
+import { SUPERSEDED } from "../src/types";
 
 function officialPathStatus(order: string[], extra: Record<string, Record<string, unknown>> = {}) {
 	return {
@@ -1471,5 +1473,155 @@ describe("1.1.0 sync list snapshot + panel toggle", () => {
 		assert.equal(leaves.length, 0);
 		assert.equal(collapsedCalls, 1);
 		assert.equal(collapsed, true);
+	});
+});
+
+describe("1.1.9 单文件进度与卸载作废", () => {
+	it("拉取失败后展示 pendingSnapshot，不再回退到 5000+ 未核对 dirty", () => {
+		const p = plugin();
+		const dirty = new Set<string>();
+		for (let i = 0; i < 5000; i++) dirty.add(`note-${i}.md`);
+		(p as any).queue.dirty = dirty;
+		p.list.pendingSnapshot = [{ path: "big.pptx", size: 31258388 }];
+		p.list.hideUnverifiedDirty = true;
+		p.run.syncing = false;
+		const items = p.getPendingSyncItems();
+		assert.equal(items.length, 1);
+		assert.equal(items[0].path, "big.pptx");
+		assert.equal(p.getSyncListMeta().pendingCount, 1);
+	});
+
+	it("待同步行与当前文件 meta 带单文件百分比进度", () => {
+		const p = plugin();
+		p.list.pendingSnapshot = [{ path: "big.pptx", size: 1000 }, { path: "b.md", size: 10 }];
+		p.list.hideUnverifiedDirty = true;
+		p.run.syncing = false;
+		p.run.fileProgress.set("big.pptx", {
+			path: "big.pptx", action: "download", done: 250, total: 1000, startedAt: 1, updatedAt: 2,
+		});
+		const items = p.getPendingSyncItems();
+		assert.equal(items.length, 2);
+		assert.deepEqual((items.find((x) => x.path === "big.pptx") as any).progress, {
+			action: "download", done: 250, total: 1000, percent: 25,
+		});
+		assert.equal((items.find((x) => x.path === "b.md") as any).progress, undefined);
+		const meta = p.getSyncListMeta();
+		assert.equal(meta.currentFile?.path, "big.pptx");
+		assert.equal(meta.currentFile?.percent, 25);
+	});
+
+	it("onunload 立即作废 token、清掉同步态与单文件进度", async () => {
+		const p = plugin();
+		(p as any).unloaded = false;
+		p.run.syncing = true;
+		p.run.token = 7;
+		p.run.fileProgress.set("big.pptx", {
+			path: "big.pptx", action: "download", done: 1, total: 10, startedAt: 1, updatedAt: 2,
+		});
+		await p.onunload();
+		assert.equal((p as any).unloaded, true);
+		assert.equal(p.run.syncing, false);
+		assert.ok(p.run.token > 7);
+		assert.equal(p.run.fileProgress.size, 0);
+	});
+
+	it("大文件按 1MiB Range 分块下载并回报累计进度", async () => {
+		const p = plugin();
+		(p as any).unloaded = false;
+		p.settings.serverUrl = "https://sync.example";
+		const total = 2 * 1024 * 1024 + 123;
+		const src = Buffer.alloc(total);
+		for (let i = 0; i < total; i++) src[i] = (i * 7 + 3) & 0xff;
+		const ranges: string[] = [];
+		(p as any).req = async (opt: any) => {
+			assert.equal(opt.url, "https://sync.example/v1/blob/hash-a");
+			const m = /^bytes=(\d+)-(\d+)$/.exec(String(opt.headers?.Range ?? ""));
+			assert.ok(m, "必须带 Range 头");
+			ranges.push(m![0]);
+			const start = Number(m![1]);
+			const end = Math.min(Number(m![2]), total - 1);
+			const slice = src.subarray(start, end + 1);
+			const ab = slice.buffer.slice(slice.byteOffset, slice.byteOffset + slice.byteLength);
+			return { status: 206, arrayBuffer: ab };
+		};
+		const progress: Array<[number, number]> = [];
+		const buf = await network.getBin(p, "/v1/blob/hash-a", 0, {
+			size: total,
+			onProgress: (done, all) => progress.push([done, all]),
+		});
+		assert.deepEqual(ranges, [
+			`bytes=0-${1024 * 1024 - 1}`,
+			`bytes=${1024 * 1024}-${2 * 1024 * 1024 - 1}`,
+			`bytes=${2 * 1024 * 1024}-${total - 1}`,
+		]);
+		assert.deepEqual(progress, [
+			[0, total],
+			[1024 * 1024, total],
+			[2 * 1024 * 1024, total],
+			[total, total],
+		]);
+		assert.equal(Buffer.compare(Buffer.from(buf), src), 0);
+	});
+
+	it("卸载后分块下载直接抛 SUPERSEDED 且不再发请求", async () => {
+		const p = plugin();
+		(p as any).unloaded = true;
+		let calls = 0;
+		(p as any).req = async () => {
+			calls++;
+			return { status: 206, arrayBuffer: new ArrayBuffer(1) };
+		};
+		await assert.rejects(
+			() => network.getBin(p, "/v1/blob/x", 0, { size: 3 * 1024 * 1024 }),
+			(err: any) => String(err?.message) === SUPERSEDED
+		);
+		assert.equal(calls, 0);
+	});
+
+	it("分块超时/网络错误可重试，卸载后不再重试", async () => {
+		const p = plugin();
+		(p as any).unloaded = false;
+		p.settings.serverUrl = "https://sync.example";
+		const total = 1024 * 1024 + 1;
+		const src = Buffer.alloc(total, 5);
+		let first = true;
+		let calls = 0;
+		(p as any).req = async (opt: any) => {
+			calls++;
+			if (first) {
+				first = false;
+				throw new Error("网络超时（连接被挂起）");
+			}
+			const m = /^bytes=(\d+)-(\d+)$/.exec(String(opt.headers?.Range ?? ""));
+			const start = Number(m![1]);
+			const end = Math.min(Number(m![2]), total - 1);
+			const slice = src.subarray(start, end + 1);
+			return {
+				status: 206,
+				arrayBuffer: slice.buffer.slice(slice.byteOffset, slice.byteOffset + slice.byteLength),
+			};
+		};
+		const buf = await network.getBin(p, "/v1/blob/y", 0, { size: total });
+		assert.equal(Buffer.from(buf).byteLength, total);
+		assert.ok(calls >= 3);
+		first = true;
+		(p as any).req = async () => { throw new Error("网络超时（连接被挂起）"); };
+		await assert.rejects(
+			() => network.getBin(p, "/v1/blob/z", 0, { size: total }),
+			/超时/
+		);
+		// 第二次在第三次重试前卸载，应立刻停下
+		(p as any).unloaded = false;
+		let n = 0;
+		(p as any).req = async () => {
+			n++;
+			(p as any).unloaded = true;
+			throw new Error("网络超时（连接被挂起）");
+		};
+		await assert.rejects(
+			() => network.getBin(p, "/v1/blob/w", 0, { size: total }),
+			(err: any) => String(err?.message) === SUPERSEDED
+		);
+		assert.equal(n, 1);
 	});
 });

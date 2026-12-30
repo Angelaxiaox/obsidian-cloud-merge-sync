@@ -191,6 +191,7 @@ export async function uploadChunked(plugin: CloudMergeSync,
 	});
 	const id: string = init.upload_id;
 	let offset: number = init.offset || 0;
+	ops.setFileProgress(plugin, f.path, "upload", offset, size);
 	if (init.resumed && offset > 0) {
 		ops.showChunkStatus(plugin, `云同步 · 续传 ${f.name} ${Math.floor((offset / size) * 100)}%`);
 	}
@@ -217,9 +218,11 @@ export async function uploadChunked(plugin: CloudMergeSync,
 					},
 					120000
 				);
-			} catch (e) {
+			} catch (e: any) {
+				if (String(e?.message ?? e) === SUPERSEDED || (plugin as any).unloaded) throw e;
 				if (++attempt >= 3) throw e;
 				await sleep(1000 * attempt);
+				if ((plugin as any).unloaded) throw new Error(SUPERSEDED);
 				continue;
 			}
 			if (res.status === 409) {
@@ -233,6 +236,7 @@ export async function uploadChunked(plugin: CloudMergeSync,
 					throw new Error(`分块上传偏移无法对齐（${offset}/${size}），下次同步会续传`);
 				}
 				offset = n;
+				ops.setFileProgress(plugin, f.path, "upload", offset, size);
 				break;
 			}
 			if (res.status < 400) {
@@ -240,7 +244,8 @@ export async function uploadChunked(plugin: CloudMergeSync,
 				// 服务端确认接收的新增字节才计入速度；续传里已在服务端的部分不算
 				if (Number.isFinite(next) && next > offset) ops.noteTransferBytes(plugin, next - offset);
 				else if (!Number.isFinite(next)) ops.noteTransferBytes(plugin, slice.byteLength);
-				offset = next;
+				offset = Number.isFinite(next) ? next : offset + slice.byteLength;
+				ops.setFileProgress(plugin, f.path, "upload", offset, size);
 				break;
 			}
 			if (++attempt >= 3) {
@@ -765,6 +770,7 @@ export async function uploadFiles(plugin: CloudMergeSync, todo: TFile[], maxByte
 			continue;
 		}
 
+		ops.setFileProgress(plugin, f.path, "upload", 0, size);
 		try {
 			let res: any;
 			// 上传前记下本地状态：传的过程中用户又改了文件，结果就不能直接覆盖本地
@@ -795,6 +801,7 @@ export async function uploadFiles(plugin: CloudMergeSync, todo: TFile[], maxByte
 				});
 				// 服务端已收到内容（含冲突响应）才算传输；抛错的不算
 				ops.noteTransferBytes(plugin, buf.byteLength);
+				ops.setFileProgress(plugin, f.path, "upload", buf.byteLength, size || buf.byteLength);
 			}
 
 			const applied = await ops.applyPushResult(plugin, f, res, beforeMtime, beforeSize);
@@ -814,6 +821,8 @@ export async function uploadFiles(plugin: CloudMergeSync, todo: TFile[], maxByte
 			} else {
 				ops.noteFailure(plugin, f.path, e);
 			}
+		} finally {
+			ops.clearFileProgress(plugin, f.path);
 		}
 		plugin.run.progress.done++;
 		ops.paint(plugin);
@@ -1049,6 +1058,7 @@ export async function pushDirty(plugin: CloudMergeSync) : Promise<void> {
 		todo.push(af);
 	}
 	const pendingFileDeletes = Array.from(plugin.queue.dirtyDeleted).filter((p) => !plugin.index.folders[p]).length;
+	plugin.list.hideUnverifiedDirty = false;
 	plugin.run.progress = {
 		phase: "push",
 		done: 0,
@@ -1307,6 +1317,7 @@ export async function pushChanges(plugin: CloudMergeSync, incremental: boolean) 
 		folderDeletes.filter((p) => !plugin.queue.dirtyDeleted.has(p))
 	);
 
+	plugin.list.hideUnverifiedDirty = false;
 	plugin.run.progress = {
 		phase: "push",
 		done: 0,

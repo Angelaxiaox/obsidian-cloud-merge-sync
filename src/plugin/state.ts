@@ -87,6 +87,16 @@ export type RunProgress = {
 	bytesTotal: number;
 };
 
+/** 单个文件正在传输时的实时进度（用于同步列表行内小进度图标） */
+export type FileSyncProgress = {
+	path: string;
+	action: "download" | "upload";
+	done: number;
+	total: number;
+	startedAt: number;
+	updatedAt: number;
+};
+
 export type RunIssues = {
 	conflict: number;
 	backup: number;
@@ -114,6 +124,8 @@ export type RunState = {
 	issues: RunIssues;
 	stats: RunStats;
 	progress: RunProgress;
+	/** 当前正在传输的单个文件：按路径记录，下载分块/上传分块时实时刷新 */
+	fileProgress: Map<string, FileSyncProgress>;
 	transferBytes: number;
 	backgroundPaused: boolean;
 };
@@ -153,6 +165,7 @@ export function createRunState(): RunState {
 			mode: "",
 		},
 		progress: { phase: "", done: 0, total: 0, bytesDone: 0, bytesTotal: 0 },
+		fileProgress: new Map(),
 		transferBytes: 0,
 		backgroundPaused: false,
 	};
@@ -284,6 +297,10 @@ export type SyncListState = {
 	remoteEntries: any[];
 	/** 1.1.3：本轮 pull 正在处理的云端条目；拉取阶段待同步列表只认它，不再把本地对账种子当成待上传 */
 	pullEntries: any[];
+	/** 1.1.9：拉取失败时保留的真实剩余待下载条目（含跳过/失败项），避免失败后回退成 5000+ 未核对 dirty */
+	pendingSnapshot: any[];
+	/** 1.1.9：最近一轮同步还没进入上传校验阶段就失败了，此时不把未核对的本地 dirty 当成待同步 */
+	hideUnverifiedDirty: boolean;
 	remoteCheckedAt: number;
 	remoteError: string;
 	remoteLoading: boolean;
@@ -298,6 +315,8 @@ export function createSyncListState(): SyncListState {
 		failedReasons: {},
 		remoteEntries: [],
 		pullEntries: [],
+		pendingSnapshot: [],
+		hideUnverifiedDirty: false,
 		remoteCheckedAt: 0,
 		remoteError: "",
 		remoteLoading: false,

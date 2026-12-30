@@ -12,6 +12,7 @@ import {
 import { ops } from "./ops";
 
 export function showChunkStatus(plugin: CloudMergeSync, text: string) : void {
+	if ((plugin as any).unloaded) return;
 	if (plugin.run.progress.phase && plugin.run.progress.phase !== "scan") {
 		// 先按当前传输字节重算紧凑进度（含网速），再把桌面状态栏换成文件名百分比
 		ops.paint(plugin, true);
@@ -51,6 +52,50 @@ export function noteTransferBytes(plugin: CloudMergeSync, n: number) : void {
 	plugin.run.transferBytes += n;
 }
 
+/** 单文件实时进度：记录当前正在下载/上传的文件，供同步列表行内小进度图标使用 */
+export function setFileProgress(plugin: CloudMergeSync,
+		path: string,
+		action: "download" | "upload",
+		done: number,
+		total: number
+	) : void {
+	if ((plugin as any).unloaded || !path) return;
+	const now = Date.now();
+	const prev = plugin.run.fileProgress.get(path);
+	const safeTotal = Math.max(0, Number(total) || 0);
+	const safeDone = Math.max(0, Math.min(safeTotal || Number(done) || 0, Number(done) || 0));
+	plugin.run.fileProgress.set(path, {
+		path,
+		action,
+		done: safeDone,
+		total: safeTotal,
+		startedAt: prev?.startedAt ?? now,
+		updatedAt: now,
+	});
+	ops.paint(plugin);
+}
+
+export function clearFileProgress(plugin: CloudMergeSync, path: string) : void {
+	if (!plugin.run.fileProgress.delete(path)) return;
+	if ((plugin as any).unloaded) return;
+	ops.paint(plugin);
+}
+
+export function clearAllFileProgress(plugin: CloudMergeSync) : void {
+	if (!plugin.run.fileProgress.size) return;
+	plugin.run.fileProgress.clear();
+	if ((plugin as any).unloaded) return;
+	ops.paint(plugin);
+}
+
+export function activeFileProgress(plugin: CloudMergeSync) : { path: string; action: "download" | "upload"; done: number; total: number; startedAt: number; updatedAt: number } | null {
+	let latest: any = null;
+	for (const v of plugin.run.fileProgress.values()) {
+		if (!latest || v.updatedAt > latest.updatedAt) latest = v;
+	}
+	return latest;
+}
+
 export function syncResultStatus(plugin: CloudMergeSync, s: { push: number; pull: number; del: number; conflict: number; failed: number }, issues = "") : string {
 	const time = new Date(plugin.settings.lastSync || Date.now()).toLocaleTimeString().slice(0, 5);
 	const parts: string[] = [];
@@ -69,6 +114,7 @@ export function syncResultStatus(plugin: CloudMergeSync, s: { push: number; pull
 }
 
 export function paint(plugin: CloudMergeSync, force = false) : void {
+	if ((plugin as any).unloaded) return;
 	if (!plugin.run.progress.phase) return;
 	const now = Date.now();
 	if (!force && now - plugin.status.lastPaint < 200) return;
@@ -88,6 +134,7 @@ export function paint(plugin: CloudMergeSync, force = false) : void {
 }
 
 export function setStatus(plugin: CloudMergeSync, text: string, opts?: { explorerParts?: CompactProgressPart[] | null }) : void {
+	if ((plugin as any).unloaded) return;
 	plugin.status.lastStatusText = text;
 	plugin.status.explorerProgressParts = opts?.explorerParts ?? null;
 	try {

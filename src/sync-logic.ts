@@ -803,6 +803,13 @@ export type PendingSyncKind =
 	| "folder-create"
 	| "download";
 
+export interface FileProgressView {
+	action: "download" | "upload";
+	done: number;
+	total: number;
+	percent: number;
+}
+
 export interface PendingSyncItem {
 	path: string;
 	kind: PendingSyncKind;
@@ -810,6 +817,8 @@ export interface PendingSyncItem {
 	/** 重命名来源 / 失败原因 / 远端动作说明 */
 	detail?: string;
 	size?: number;
+	/** 1.1.9：该文件正在下载/上传时的实时进度（0-100） */
+	progress?: FileProgressView;
 }
 
 export interface SyncedSyncItem {

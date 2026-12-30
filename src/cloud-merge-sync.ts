@@ -50,6 +50,8 @@ import {
 } from "./plugin/state";
 
 export default class CloudMergeSync extends Plugin {
+	/** 1.1.9：插件卸载/热更新后置 true，阻止旧实例的同步循环继续下载、刷新 DOM 或重新挂重试定时器 */
+	unloaded = false;
 	settings: SyncSettings = { ...DEFAULTS };
 	index: IndexState = createIndexState();
 	queue: QueueState = createQueueState();
@@ -64,6 +66,7 @@ export default class CloudMergeSync extends Plugin {
 	updates: UpdateState = createUpdateState();
 
 	async onload() {
+		this.unloaded = false;
 		let data: Partial<Persisted> = (await this.loadData()) ?? {};
 		data = await this.recoverDataJson(data);
 		this.settings = { ...DEFAULTS, ...(data.settings ?? {}) };
@@ -355,6 +358,18 @@ export default class CloudMergeSync extends Plugin {
 	}
 
 	async onunload(): Promise<void> {
+		// 1.1.9：先彻底作废当前同步轮次，避免热更新/重启后旧实例的 pull/upload 循环继续下载和重试
+		this.unloaded = true;
+		this.run.cancelRequested = true;
+		this.run.token++;
+		this.run.currentToken = this.run.token;
+		this.run.syncing = false;
+		this.run.fileProgress.clear();
+		this.clearRetry();
+		if (this.run.pendingTimer !== null) {
+			globalThis.clearTimeout(this.run.pendingTimer);
+			this.run.pendingTimer = null;
+		}
 		// 插件卸载/热更新时把自己加的图标摘掉，免得留下指向旧实例的死按钮
 		try {
 			const leaves: any[] = (this.app.workspace as any).getLeavesOfType?.("markdown") ?? [];

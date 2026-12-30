@@ -4,7 +4,7 @@
  * 不依赖 Node/Electron，Windows / iPad 共用。
  */
 import { ItemView } from "obsidian";
-import type { PendingSyncItem, SyncedSyncItem } from "../sync-logic";
+import type { FileProgressView, PendingSyncItem, SyncedSyncItem } from "../sync-logic";
 
 export const SYNC_LIST_VIEW_TYPE = "cms-sync-list";
 
@@ -23,6 +23,8 @@ export interface SyncListMeta {
 	remoteLoading: boolean;
 	remoteError: string;
 	progressText: string;
+	/** 1.1.9：当前正在传输的单个文件及其实时百分比 */
+	currentFile?: (FileProgressView & { path: string }) | null;
 }
 
 export interface SyncListHost {
@@ -59,6 +61,26 @@ export function formatSyncListSize(n: number): string {
 	if (n >= 1048576) return (n / 1048576).toFixed(1) + "MB";
 	if (n >= 1024) return Math.round(n / 1024) + "KB";
 	return Math.round(n) + "B";
+}
+
+function setRingPercent(ring: any, percent: number): void {
+	const pct = Math.max(0, Math.min(100, Math.round(Number(percent) || 0)));
+	try {
+		ring?.style?.setProperty?.("--cms-file-progress", `${pct}%`);
+	} catch {
+		/* 测试桩/极老 DOM 忽略 */
+	}
+}
+
+function appendFileProgress(parent: any, progress: FileProgressView): any {
+	const wrap = parent.createEl("span", { cls: "cms-sync-fileprog" + (progress.action === "upload" ? " is-upload" : " is-download") });
+	if (!(progress.total > 0)) wrap.addClass?.("is-indeterminate");
+	const ring = wrap.createEl("span", { cls: "cms-sync-fileprog-ring" });
+	setRingPercent(ring, progress.percent);
+	const pct = wrap.createEl("span", { cls: "cms-sync-fileprog-pct", text: `${progress.percent}%` });
+	wrap.setAttribute?.("aria-label", `${progress.action === "upload" ? "上传" : "下载"}进度 ${progress.percent}%`);
+	wrap.setAttribute?.("title", `${progress.action === "upload" ? "正在上传" : "正在下载"} ${progress.percent}%`);
+	return wrap;
 }
 
 const PAGE_SYNCED = 100;
@@ -326,6 +348,25 @@ export class SyncListView extends ItemView {
 			cls += " is-error";
 		} else if (meta.paused) {
 			text = "自动同步已暂停；手动「立即同步」仍然可用";
+		} else if (meta.syncing && meta.currentFile) {
+			const fp = meta.currentFile;
+			this.hintEl.className = "cms-sync-hint is-active-file";
+			try {
+				this.hintEl.empty?.();
+			} catch {
+				/* ignore */
+			}
+			const wrap = this.hintEl.createEl("span", { cls: "cms-sync-hintfile" });
+			appendFileProgress(wrap, {
+				action: fp.action,
+				done: fp.done,
+				total: fp.total,
+				percent: fp.percent,
+			});
+			const name = String(fp.path || "").split("/").pop() || String(fp.path || "");
+			wrap.createEl("span", { cls: "cms-sync-hintname", text: name });
+			wrap.setAttribute?.("title", `${fp.path} · ${fp.percent}%`);
+			return;
 		} else if (meta.syncing) {
 			text = "同步进行中，结束后自动检查云端更新";
 		} else if (meta.remoteLoading) {
@@ -347,9 +388,10 @@ export class SyncListView extends ItemView {
 	}
 
 	private pendingRow(it: PendingSyncItem): any {
-		const row = this.listEl.createDiv({ cls: "cms-sync-row is-pending" });
+		const row = this.listEl.createDiv({ cls: "cms-sync-row is-pending" + (it.progress ? " is-active" : "") });
 		const top = row.createDiv({ cls: "cms-sync-rowtop" });
 		top.createEl("span", { cls: `cms-sync-badge is-${it.kind}`, text: it.label });
+		if (it.progress) appendFileProgress(top, it.progress);
 		const size = formatSyncListSize(Number(it.size || 0));
 		if (size) top.createEl("span", { cls: "cms-sync-meta", text: size });
 		row.createDiv({ cls: "cms-sync-path", text: it.path });

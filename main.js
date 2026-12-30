@@ -2056,6 +2056,25 @@ function formatSyncListSize(n) {
   if (n >= 1024) return Math.round(n / 1024) + "KB";
   return Math.round(n) + "B";
 }
+function setRingPercent(ring, percent) {
+  var _a, _b;
+  const pct = Math.max(0, Math.min(100, Math.round(Number(percent) || 0)));
+  try {
+    (_b = (_a = ring == null ? void 0 : ring.style) == null ? void 0 : _a.setProperty) == null ? void 0 : _b.call(_a, "--cms-file-progress", `${pct}%`);
+  } catch (e) {
+  }
+}
+function appendFileProgress(parent, progress) {
+  var _a, _b, _c;
+  const wrap = parent.createEl("span", { cls: "cms-sync-fileprog" + (progress.action === "upload" ? " is-upload" : " is-download") });
+  if (!(progress.total > 0)) (_a = wrap.addClass) == null ? void 0 : _a.call(wrap, "is-indeterminate");
+  const ring = wrap.createEl("span", { cls: "cms-sync-fileprog-ring" });
+  setRingPercent(ring, progress.percent);
+  const pct = wrap.createEl("span", { cls: "cms-sync-fileprog-pct", text: `${progress.percent}%` });
+  (_b = wrap.setAttribute) == null ? void 0 : _b.call(wrap, "aria-label", `${progress.action === "upload" ? "\u4E0A\u4F20" : "\u4E0B\u8F7D"}\u8FDB\u5EA6 ${progress.percent}%`);
+  (_c = wrap.setAttribute) == null ? void 0 : _c.call(wrap, "title", `${progress.action === "upload" ? "\u6B63\u5728\u4E0A\u4F20" : "\u6B63\u5728\u4E0B\u8F7D"} ${progress.percent}%`);
+  return wrap;
+}
 var PAGE_SYNCED = 100;
 var PAGE_PENDING = 200;
 var SyncListView = class extends import_obsidian16.ItemView {
@@ -2284,6 +2303,7 @@ var SyncListView = class extends import_obsidian16.ItemView {
     }
   }
   renderHint(meta) {
+    var _a, _b, _c;
     if (!this.hintEl) return;
     let text = "";
     let cls = "cms-sync-hint";
@@ -2294,6 +2314,24 @@ var SyncListView = class extends import_obsidian16.ItemView {
       cls += " is-error";
     } else if (meta.paused) {
       text = "\u81EA\u52A8\u540C\u6B65\u5DF2\u6682\u505C\uFF1B\u624B\u52A8\u300C\u7ACB\u5373\u540C\u6B65\u300D\u4ECD\u7136\u53EF\u7528";
+    } else if (meta.syncing && meta.currentFile) {
+      const fp = meta.currentFile;
+      this.hintEl.className = "cms-sync-hint is-active-file";
+      try {
+        (_b = (_a = this.hintEl).empty) == null ? void 0 : _b.call(_a);
+      } catch (e) {
+      }
+      const wrap = this.hintEl.createEl("span", { cls: "cms-sync-hintfile" });
+      appendFileProgress(wrap, {
+        action: fp.action,
+        done: fp.done,
+        total: fp.total,
+        percent: fp.percent
+      });
+      const name = String(fp.path || "").split("/").pop() || String(fp.path || "");
+      wrap.createEl("span", { cls: "cms-sync-hintname", text: name });
+      (_c = wrap.setAttribute) == null ? void 0 : _c.call(wrap, "title", `${fp.path} \xB7 ${fp.percent}%`);
+      return;
     } else if (meta.syncing) {
       text = "\u540C\u6B65\u8FDB\u884C\u4E2D\uFF0C\u7ED3\u675F\u540E\u81EA\u52A8\u68C0\u67E5\u4E91\u7AEF\u66F4\u65B0";
     } else if (meta.remoteLoading) {
@@ -2313,9 +2351,10 @@ var SyncListView = class extends import_obsidian16.ItemView {
     this.listEl.createDiv({ cls: "cms-sync-empty", text });
   }
   pendingRow(it) {
-    const row = this.listEl.createDiv({ cls: "cms-sync-row is-pending" });
+    const row = this.listEl.createDiv({ cls: "cms-sync-row is-pending" + (it.progress ? " is-active" : "") });
     const top = row.createDiv({ cls: "cms-sync-rowtop" });
     top.createEl("span", { cls: `cms-sync-badge is-${it.kind}`, text: it.label });
+    if (it.progress) appendFileProgress(top, it.progress);
     const size = formatSyncListSize(Number(it.size || 0));
     if (size) top.createEl("span", { cls: "cms-sync-meta", text: size });
     row.createDiv({ cls: "cms-sync-path", text: it.path });
@@ -3488,6 +3527,19 @@ var import_obsidian19 = require("obsidian");
 // src/changelog.ts
 var CHANGELOG = [
   {
+    version: "1.1.9",
+    date: "2026-12-30",
+    items: [
+      "\u540C\u6B65\u5217\u8868\u65B0\u589E\u5355\u6587\u4EF6\u5B9E\u65F6\u540C\u6B65\u8FDB\u5EA6\uFF1A\u6B63\u5728\u4E0B\u8F7D/\u4E0A\u4F20\u7684\u6587\u4EF6\u884C\u4F1A\u663E\u793A\u5C0F\u5706\u73AF\u548C\u767E\u5206\u6BD4\uFF0C\u9762\u677F\u9876\u90E8\u540C\u65F6\u63D0\u793A\u5F53\u524D\u6587\u4EF6\u540D\u4E0E\u8FDB\u5EA6",
+      "\u5927\u6587\u4EF6\u6539\u4E3A 1MiB \u5206\u5757\u65AD\u70B9\u4E0B\u8F7D\uFF0C\u5355\u5757\u72EC\u7ACB\u91CD\u8BD5\uFF0C\u4E0D\u518D\u56E0\u4E3A 120 \u79D2\u56FA\u5B9A\u8D85\u65F6\u53CD\u590D\u4ECE\u5934\u4E0A\u4F20/\u4E0B\u8F7D 30MB \u7EA7\u6587\u4EF6",
+      "\u4FEE\u590D\u63D2\u4EF6\u70ED\u66F4\u65B0\u6216\u91CD\u542F\u540E\u65E7\u540C\u6B65\u5B9E\u4F8B\u6CA1\u6709\u771F\u6B63\u505C\u6B62\uFF0CiPad \u4E0A\u540C\u65F6\u8DD1\u591A\u5957\u540C\u6B65\u5FAA\u73AF\u3001\u91CD\u590D\u4E0B\u8F7D\u540C\u4E00\u6587\u4EF6\u5E76\u62A2\u5360\u5E26\u5BBD\u7684\u95EE\u9898"
+    ],
+    fixes: [
+      "\u540C\u6B65\u5931\u8D25\u5F85\u673A\u65F6\u4E0D\u518D\u56DE\u9000\u5230\u672A\u6838\u5BF9\u7684 5000+ \u672C\u5730\u6587\u4EF6\uFF0C\u5F85\u540C\u6B65\u6570\u4E0E\u9762\u677F/\u5E95\u680F\u8FDB\u5EA6\u4FDD\u6301\u4E00\u81F4",
+      "\u540C\u6B65\u7ED3\u675F\u6216\u53D6\u6D88\u540E\u6E05\u7406\u5355\u6587\u4EF6\u8FDB\u5EA6\u56FE\u6807\uFF0C\u907F\u514D\u6B8B\u7559"
+    ]
+  },
+  {
     version: "1.1.8",
     date: "2026-12-30",
     items: [
@@ -4435,6 +4487,7 @@ function restartTimer(plugin) {
   const mins = plugin.sched.watchDegraded ? 5 : Number(plugin.settings.autoSyncMinutes);
   if (!mins || mins <= 0) return;
   plugin.sched.timer = globalThis.setInterval(() => {
+    if (plugin.unloaded) return;
     if (!plugin.run.syncing) void ops.sync(plugin, false, plugin.settings.schedulerMode !== "legacy", true, "timer");
   }, mins * 60 * 1e3);
   plugin.registerInterval(plugin.sched.timer);
@@ -4475,7 +4528,7 @@ function watchBackoff(plugin) {
 }
 async function watchLoop(plugin, gen) {
   var _a, _b, _c;
-  const alive = () => !plugin.sched.watchStopped && gen === plugin.sched.watchGen;
+  const alive = () => !plugin.unloaded && !plugin.sched.watchStopped && gen === plugin.sched.watchGen;
   while (alive()) {
     let changed = false;
     try {
@@ -4572,8 +4625,12 @@ async function ensureConnectionState(plugin) {
   plugin.failures.failedPaths.clear();
   plugin.list.failedReasons = {};
   plugin.list.remoteEntries = [];
+  plugin.list.pullEntries = [];
+  plugin.list.pendingSnapshot = [];
+  plugin.list.hideUnverifiedDirty = false;
   plugin.list.remoteCheckedAt = 0;
   plugin.list.remoteError = "";
+  plugin.run.fileProgress.clear();
   plugin.queue.folderDirty.clear();
   plugin.queue.pendingInferredDeletes.clear();
   plugin.queue.heldLocal.clear();
@@ -4652,6 +4709,7 @@ function scheduleQueuedRerun(plugin) {
   if (plugin.run.pendingTimer !== null) globalThis.clearTimeout(plugin.run.pendingTimer);
   plugin.run.pendingTimer = globalThis.setTimeout(() => {
     plugin.run.pendingTimer = null;
+    if (plugin.unloaded) return;
     void ops.sync(plugin, args.manual, args.incremental, args.quiet, args.trigger);
   }, 1500);
 }
@@ -4659,7 +4717,8 @@ function gateReason(plugin) {
   return plugin.sched.readOnlyGate;
 }
 async function sync(plugin, manual, incremental = false, quiet = false, trigger = "") {
-  var _a, _b, _c, _d;
+  var _a, _b, _c, _d, _e;
+  if (plugin.unloaded) return;
   if (plugin.sched.readOnlyGate) {
     ops.setStatus(plugin, "\u4E91\u540C\u6B65 \xB7 \u9700\u786E\u8BA4");
     if (manual) new import_obsidian20.Notice("\u540C\u6B65\u4FDD\u62A4\u4E2D\uFF1A\u8BF7\u5148\u8FD0\u884C\u300C\u786E\u8BA4\u5E76\u91CD\u5EFA\u540C\u6B65\u57FA\u7EBF\u300D", 8e3);
@@ -4677,6 +4736,7 @@ async function sync(plugin, manual, incremental = false, quiet = false, trigger 
   }
   plugin.run.cancelRequested = false;
   await ops.ensureConnectionState(plugin);
+  if (plugin.unloaded) return;
   if (plugin.run.syncing) {
     ops.enqueueSync(plugin, manual, quiet, trigger || (manual ? "manual" : ""));
     if (manual) new import_obsidian20.Notice("\u6B63\u5728\u540C\u6B65\u4E2D\uFF0C\u5B8C\u6210\u540E\u518D\u8DD1\u4E00\u8F6E");
@@ -4728,6 +4788,8 @@ async function sync(plugin, manual, incremental = false, quiet = false, trigger 
   plugin.list.remoteEntries = [];
   plugin.list.pullEntries = [];
   plugin.list.remoteError = "";
+  plugin.list.hideUnverifiedDirty = true;
+  plugin.run.fileProgress.clear();
   plugin.run.issues = { conflict: 0, backup: 0, deleteRefused: 0, oversize: 0, sample: [] };
   plugin.run.progress = { phase: "", done: 0, total: 0, bytesDone: 0, bytesTotal: 0 };
   plugin.status.speedSamples = [];
@@ -4778,6 +4840,9 @@ async function sync(plugin, manual, incremental = false, quiet = false, trigger 
     plugin.settings.lastSync = Date.now();
     plugin.list.remoteEntries = [];
     plugin.list.pullEntries = [];
+    plugin.list.pendingSnapshot = [];
+    plugin.list.hideUnverifiedDirty = false;
+    plugin.run.fileProgress.clear();
     plugin.list.remoteCheckedAt = 0;
     plugin.list.remoteError = "";
     await ops.persist(plugin);
@@ -4808,14 +4873,31 @@ async function sync(plugin, manual, incremental = false, quiet = false, trigger 
     plugin.conflict.noticeCount = plugin.conflict.records.length;
   } catch (e) {
     const msg = String((_d = e == null ? void 0 : e.message) != null ? _d : e);
-    if (msg === SUPERSEDED) return;
+    const phaseBefore = plugin.run.progress.phase;
+    if (msg === SUPERSEDED || plugin.unloaded) return;
     console.error("[cloud-merge-sync]", e);
     try {
       await ops.persist(plugin);
     } catch (e2) {
     }
+    if (phaseBefore === "pull" || plugin.list.pullEntries.length || plugin.run.skippedEntries.length || plugin.run.pullFailed.size) {
+      const snap = /* @__PURE__ */ new Map();
+      for (const x of plugin.list.pullEntries) {
+        if ((x == null ? void 0 : x.path) && !x.dir && !x.deleted) snap.set(String(x.path), { path: String(x.path), size: Number(x.size) || void 0 });
+      }
+      for (const x of plugin.run.skippedEntries) {
+        if ((x == null ? void 0 : x.path) && !x.dir && !x.deleted) snap.set(String(x.path), { path: String(x.path), size: Number(x.size) || void 0 });
+      }
+      for (const path of plugin.run.pullFailed) {
+        if (snap.has(path)) continue;
+        const x = (_e = plugin.run.deferred.get(path)) != null ? _e : plugin.run.skippedEntries.find((it) => (it == null ? void 0 : it.path) === path);
+        if (x && !x.dir && !x.deleted) snap.set(path, { path, size: Number(x.size) || void 0 });
+      }
+      plugin.list.pendingSnapshot = Array.from(snap.values());
+    }
     ops.recordLog(plugin, false, msg);
     plugin.run.progress = { phase: "", done: 0, total: 0, bytesDone: 0, bytesTotal: 0 };
+    plugin.run.fileProgress.clear();
     plugin.status.speedSamples = [];
     plugin.status.lastSpeedBps = null;
     const brief = shortFailReason(msg);
@@ -4826,11 +4908,16 @@ async function sync(plugin, manual, incremental = false, quiet = false, trigger 
       ops.setStatus(plugin, `\u4E91\u540C\u6B65 \xB7 \u5931\u8D25\uFF1A${brief}`);
     }
   } finally {
-    if (!ok && runFull) ops.noteFullFailure(plugin);
+    if (!ok && runFull && !plugin.unloaded) ops.noteFullFailure(plugin);
+    if (plugin.unloaded) {
+      if (plugin.run.token === token) plugin.run.syncing = false;
+      return;
+    }
     if (token === plugin.run.token) {
       plugin.status.progressNotice = null;
       plugin.status.progressTextEl = null;
       plugin.list.pullEntries = [];
+      plugin.run.fileProgress.clear();
       plugin.run.syncing = false;
       if (ok && plugin.sched.watchDegraded) {
         plugin.sched.watchDegraded = false;
@@ -4863,6 +4950,7 @@ function clearRetry(plugin) {
   }
 }
 function nextRetryDelay(plugin, msg) {
+  if (plugin.unloaded) return 0;
   if (!plugin.settings.autoRetry) return 0;
   if (msg.includes("\u5B89\u5168\u68C0\u67E5\uFF1A")) return 0;
   const m = /HTTP (\d{3})/.exec(msg);
@@ -4884,6 +4972,7 @@ function nextRetryDelay(plugin, msg) {
   );
   plugin.sched.retryTimer = globalThis.setTimeout(() => {
     plugin.sched.retryTimer = null;
+    if (plugin.unloaded) return;
     void ops.sync(plugin, false, plugin.settings.schedulerMode !== "legacy", true, "retry");
   }, delay);
   return delay;
@@ -4897,6 +4986,7 @@ function noteFullFailure(plugin) {
   void ops.persistQueue(plugin);
 }
 function resumeFromBackground(plugin) {
+  if (plugin.unloaded) return;
   const wasBackgroundPaused = plugin.run.backgroundPaused;
   plugin.run.backgroundPaused = false;
   if (plugin.run.syncing && Date.now() - plugin.sched.lastTick > 9e4) {
@@ -5041,6 +5131,7 @@ async function pullBatch(plugin, list, concurrency) {
         plugin.run.skippedEntries.push(e);
         plugin.run.pullFailed.add(e.path);
       }
+      ops.clearFileProgress(plugin, e.path);
       if (!e.dir && !e.deleted) {
         plugin.run.progress.done++;
         const idx2 = plugin.list.pullEntries.findIndex((x) => (x == null ? void 0 : x.path) === e.path);
@@ -5157,7 +5248,7 @@ function skipEntry(plugin, e) {
   return "skipped";
 }
 async function pullOne(plugin, e) {
-  var _a, _b, _c;
+  var _a, _b, _c, _d;
   if (plugin.queue.dirtyDeleted.has(e.path) || ops.hasPendingDeleteAncestor(plugin, e.path)) {
     return ops.skipEntry(plugin, e);
   }
@@ -5251,25 +5342,51 @@ async function pullOne(plugin, e) {
     plugin.queue.dirty.add(e.path);
     return ops.skipEntry(plugin, e);
   }
-  let buf = await ops.getBin(
-    plugin,
-    `/v1/blob?vault=${encodeURIComponent(plugin.settings.vaultId)}&hash=${e.hash}`
-  );
-  ops.noteTransferBytes(plugin, buf.byteLength);
-  const wantHash = /^[0-9a-f]{64}$/i.test(e.hash) ? e.hash.toLowerCase() : "";
-  if (wantHash) {
-    let got = await sha256Hex(buf);
-    if (got && got !== wantHash) {
-      buf = await ops.getBin(
-        plugin,
-        `/v1/blob?vault=${encodeURIComponent(plugin.settings.vaultId)}&hash=${e.hash}`
-      );
-      ops.noteTransferBytes(plugin, buf.byteLength);
-      got = await sha256Hex(buf);
+  const blobUrl = `/v1/blob?vault=${encodeURIComponent(plugin.settings.vaultId)}&hash=${e.hash}`;
+  const blobSize = Math.max(0, Number((_b = e.size) != null ? _b : 0) || 0);
+  const token = plugin.run.token;
+  let reported = 0;
+  const readBlob = async () => {
+    var _a2;
+    reported = 0;
+    ops.setFileProgress(plugin, e.path, "download", 0, blobSize);
+    const b = await ops.getBin(plugin, blobUrl, 0, {
+      size: blobSize,
+      shouldStop: () => token !== plugin.run.token || !!plugin.unloaded,
+      onProgress: (done, total) => {
+        const safeTotal = Math.max(0, Number(total) || blobSize || Number(done) || 0);
+        const safeDone = Math.max(0, Math.min(safeTotal || Number(done) || 0, Number(done) || 0));
+        if (safeDone > reported) {
+          ops.noteTransferBytes(plugin, safeDone - reported);
+          reported = safeDone;
+        }
+        ops.setFileProgress(plugin, e.path, "download", safeDone, safeTotal);
+      }
+    });
+    const gotBytes = Number((_a2 = b == null ? void 0 : b.byteLength) != null ? _a2 : 0);
+    if (gotBytes > reported) {
+      ops.noteTransferBytes(plugin, gotBytes - reported);
+      reported = gotBytes;
+    }
+    ops.setFileProgress(plugin, e.path, "download", gotBytes, blobSize || gotBytes);
+    return b;
+  };
+  let buf;
+  try {
+    buf = await readBlob();
+    const wantHash = /^[0-9a-f]{64}$/i.test(e.hash) ? e.hash.toLowerCase() : "";
+    if (wantHash) {
+      let got = await sha256Hex(buf);
       if (got && got !== wantHash) {
-        throw new Error(`\u6587\u4EF6\u6821\u9A8C\u5931\u8D25\uFF1A${e.path}\uFF08\u54C8\u5E0C\u4E0D\u4E00\u81F4\uFF0C\u5DF2\u91CD\u8BD5\u4E00\u6B21\uFF09`);
+        buf = await readBlob();
+        got = await sha256Hex(buf);
+        if (got && got !== wantHash) {
+          throw new Error(`\u6587\u4EF6\u6821\u9A8C\u5931\u8D25\uFF1A${e.path}\uFF08\u54C8\u5E0C\u4E0D\u4E00\u81F4\uFF0C\u5DF2\u91CD\u8BD5\u4E00\u6B21\uFF09`);
+        }
       }
     }
+  } finally {
+    ops.clearFileProgress(plugin, e.path);
   }
   const localAf = plugin.app.vault.getAbstractFileByPath(e.path);
   if (localAf && rec && !await ops.localMatchesRecord(plugin, localAf, e.path, rec)) {
@@ -5295,7 +5412,7 @@ async function pullOne(plugin, e) {
       ops.beginRemoteWrite(plugin, e.path);
       backup = await ops.backupLocalFile(plugin, e.path, localAf);
     } catch (err) {
-      throw new Error(`\u672C\u5730\u540C\u540D\u6587\u4EF6\u5907\u4EFD\u5931\u8D25\uFF0C\u5DF2\u8DF3\u8FC7\u8986\u76D6\uFF1A${(_b = err == null ? void 0 : err.message) != null ? _b : err}`);
+      throw new Error(`\u672C\u5730\u540C\u540D\u6587\u4EF6\u5907\u4EFD\u5931\u8D25\uFF0C\u5DF2\u8DF3\u8FC7\u8986\u76D6\uFF1A${(_c = err == null ? void 0 : err.message) != null ? _c : err}`);
     }
     ops.noteIssue(plugin, "backup", e.path);
   }
@@ -5305,7 +5422,7 @@ async function pullOne(plugin, e) {
   plugin.index.files[e.path] = {
     hash: e.hash,
     mtime: st ? st.mtime : await ops.mtimeOf(plugin, e.path),
-    size: st ? st.size : Number((_c = e.size) != null ? _c : buf.byteLength),
+    size: st ? st.size : Number((_d = e.size) != null ? _d : buf.byteLength),
     syncedAt: Date.now()
   };
   plugin.run.stats.pull++;
@@ -5519,7 +5636,7 @@ async function localReconcile(plugin, mode) {
   await ops.persistQueue(plugin);
 }
 async function uploadChunked(plugin, f, rec, size, readChunk, sha256 = "") {
-  var _a;
+  var _a, _b;
   const init = await ops.post(plugin, "/v1/upload/init", {
     vault: plugin.settings.vaultId,
     path: f.path,
@@ -5532,6 +5649,7 @@ async function uploadChunked(plugin, f, rec, size, readChunk, sha256 = "") {
   });
   const id = init.upload_id;
   let offset = init.offset || 0;
+  ops.setFileProgress(plugin, f.path, "upload", offset, size);
   if (init.resumed && offset > 0) {
     ops.showChunkStatus(plugin, `\u4E91\u540C\u6B65 \xB7 \u7EED\u4F20 ${f.name} ${Math.floor(offset / size * 100)}%`);
   }
@@ -5558,12 +5676,14 @@ async function uploadChunked(plugin, f, rec, size, readChunk, sha256 = "") {
           12e4
         );
       } catch (e) {
+        if (String((_a = e == null ? void 0 : e.message) != null ? _a : e) === SUPERSEDED || plugin.unloaded) throw e;
         if (++attempt >= 3) throw e;
         await sleep(1e3 * attempt);
+        if (plugin.unloaded) throw new Error(SUPERSEDED);
         continue;
       }
       if (res.status === 409) {
-        const n = Number((_a = res.json) == null ? void 0 : _a.offset);
+        const n = Number((_b = res.json) == null ? void 0 : _b.offset);
         if (!Number.isFinite(n) || n < 0) {
           throw new Error("\u5206\u5757\u4E0A\u4F20\u5BF9\u4E0D\u4E0A\u504F\u79FB\uFF08HTTP 409 \u4E14\u6CA1\u6709 offset\uFF09\uFF0C\u4E0B\u6B21\u540C\u6B65\u4F1A\u7EED\u4F20");
         }
@@ -5571,13 +5691,15 @@ async function uploadChunked(plugin, f, rec, size, readChunk, sha256 = "") {
           throw new Error(`\u5206\u5757\u4E0A\u4F20\u504F\u79FB\u65E0\u6CD5\u5BF9\u9F50\uFF08${offset}/${size}\uFF09\uFF0C\u4E0B\u6B21\u540C\u6B65\u4F1A\u7EED\u4F20`);
         }
         offset = n;
+        ops.setFileProgress(plugin, f.path, "upload", offset, size);
         break;
       }
       if (res.status < 400) {
         const next = Number(res.json.offset);
         if (Number.isFinite(next) && next > offset) ops.noteTransferBytes(plugin, next - offset);
         else if (!Number.isFinite(next)) ops.noteTransferBytes(plugin, slice.byteLength);
-        offset = next;
+        offset = Number.isFinite(next) ? next : offset + slice.byteLength;
+        ops.setFileProgress(plugin, f.path, "upload", offset, size);
         break;
       }
       if (++attempt >= 3) {
@@ -6052,6 +6174,7 @@ async function uploadFiles(plugin, todo, maxBytes) {
       ops.paint(plugin);
       continue;
     }
+    ops.setFileProgress(plugin, f.path, "upload", 0, size);
     try {
       let res;
       const beforeMtime = Number((_d = (_c = f.stat) == null ? void 0 : _c.mtime) != null ? _d : 0);
@@ -6080,6 +6203,7 @@ async function uploadFiles(plugin, todo, maxBytes) {
           mtime: Math.round(f.stat.mtime)
         });
         ops.noteTransferBytes(plugin, buf.byteLength);
+        ops.setFileProgress(plugin, f.path, "upload", buf.byteLength, size || buf.byteLength);
       }
       const applied = await ops.applyPushResult(plugin, f, res, beforeMtime, beforeSize);
       if (applied) {
@@ -6096,6 +6220,8 @@ async function uploadFiles(plugin, todo, maxBytes) {
       } else {
         ops.noteFailure(plugin, f.path, e);
       }
+    } finally {
+      ops.clearFileProgress(plugin, f.path);
     }
     plugin.run.progress.done++;
     ops.paint(plugin);
@@ -6311,6 +6437,7 @@ async function pushDirty(plugin) {
     todo.push(af);
   }
   const pendingFileDeletes = Array.from(plugin.queue.dirtyDeleted).filter((p) => !plugin.index.folders[p]).length;
+  plugin.list.hideUnverifiedDirty = false;
   plugin.run.progress = {
     phase: "push",
     done: 0,
@@ -6518,6 +6645,7 @@ async function pushChanges(plugin, incremental) {
     deletes.filter((p) => !plugin.queue.dirtyDeleted.has(p)),
     folderDeletes.filter((p) => !plugin.queue.dirtyDeleted.has(p))
   );
+  plugin.list.hideUnverifiedDirty = false;
   plugin.run.progress = {
     phase: "push",
     done: 0,
@@ -6995,8 +7123,11 @@ async function checkOpenFileConflict(plugin, file) {
 // src/plugin/status.ts
 var status_exports = {};
 __export(status_exports, {
+  activeFileProgress: () => activeFileProgress,
   applyExplorerStatusClasses: () => applyExplorerStatusClasses,
   attachExplorerStatus: () => attachExplorerStatus,
+  clearAllFileProgress: () => clearAllFileProgress,
+  clearFileProgress: () => clearFileProgress,
   detachExplorerStatus: () => detachExplorerStatus,
   displaySpeedBps: () => displaySpeedBps,
   ensureExplorerStatusObserver: () => ensureExplorerStatusObserver,
@@ -7006,6 +7137,7 @@ __export(status_exports, {
   paintExplorerStatus: () => paintExplorerStatus,
   progressText: () => progressText,
   refreshConflictBadge: () => refreshConflictBadge,
+  setFileProgress: () => setFileProgress,
   setStatus: () => setStatus,
   showChunkStatus: () => showChunkStatus,
   syncResultStatus: () => syncResultStatus,
@@ -7013,6 +7145,7 @@ __export(status_exports, {
 });
 function showChunkStatus(plugin, text) {
   var _a, _b;
+  if (plugin.unloaded) return;
   if (plugin.run.progress.phase && plugin.run.progress.phase !== "scan") {
     ops.paint(plugin, true);
     (_b = (_a = plugin.status.statusEl) == null ? void 0 : _a.setText) == null ? void 0 : _b.call(_a, text);
@@ -7046,6 +7179,41 @@ function noteTransferBytes(plugin, n) {
   if (!Number.isFinite(n) || n <= 0) return;
   plugin.run.transferBytes += n;
 }
+function setFileProgress(plugin, path, action, done, total) {
+  var _a;
+  if (plugin.unloaded || !path) return;
+  const now = Date.now();
+  const prev = plugin.run.fileProgress.get(path);
+  const safeTotal = Math.max(0, Number(total) || 0);
+  const safeDone = Math.max(0, Math.min(safeTotal || Number(done) || 0, Number(done) || 0));
+  plugin.run.fileProgress.set(path, {
+    path,
+    action,
+    done: safeDone,
+    total: safeTotal,
+    startedAt: (_a = prev == null ? void 0 : prev.startedAt) != null ? _a : now,
+    updatedAt: now
+  });
+  ops.paint(plugin);
+}
+function clearFileProgress(plugin, path) {
+  if (!plugin.run.fileProgress.delete(path)) return;
+  if (plugin.unloaded) return;
+  ops.paint(plugin);
+}
+function clearAllFileProgress(plugin) {
+  if (!plugin.run.fileProgress.size) return;
+  plugin.run.fileProgress.clear();
+  if (plugin.unloaded) return;
+  ops.paint(plugin);
+}
+function activeFileProgress(plugin) {
+  let latest = null;
+  for (const v of plugin.run.fileProgress.values()) {
+    if (!latest || v.updatedAt > latest.updatedAt) latest = v;
+  }
+  return latest;
+}
 function syncResultStatus(plugin, s, issues = "") {
   var _a, _b;
   const time = new Date(plugin.settings.lastSync || Date.now()).toLocaleTimeString().slice(0, 5);
@@ -7064,6 +7232,7 @@ function syncResultStatus(plugin, s, issues = "") {
   return `\u4E91\u540C\u6B65 \xB7 \u5DF2\u540C\u6B65 ${time}${tail}`;
 }
 function paint(plugin, force = false) {
+  if (plugin.unloaded) return;
   if (!plugin.run.progress.phase) return;
   const now = Date.now();
   if (!force && now - plugin.status.lastPaint < 200) return;
@@ -7083,6 +7252,7 @@ function paint(plugin, force = false) {
 }
 function setStatus(plugin, text, opts) {
   var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j;
+  if (plugin.unloaded) return;
   plugin.status.lastStatusText = text;
   plugin.status.explorerProgressParts = (_a = opts == null ? void 0 : opts.explorerParts) != null ? _a : null;
   try {
@@ -7480,7 +7650,7 @@ function onSyncListChanged(plugin, cb) {
   };
 }
 function notifySyncListChanged(plugin) {
-  if (!plugin.list.listeners.size) return;
+  if (plugin.unloaded || !plugin.list.listeners.size) return;
   if (plugin.list.notifyTimer !== null) return;
   plugin.list.notifyTimer = globalThis.setTimeout(() => {
     plugin.list.notifyTimer = null;
@@ -7495,22 +7665,38 @@ function notifySyncListChanged(plugin) {
 function pendingListInput(plugin) {
   const phase = plugin.run.progress.phase;
   const beforePush = !!plugin.run.syncing && phase !== "push";
+  const failedPull = !plugin.run.syncing && (plugin.list.hideUnverifiedDirty || plugin.list.pendingSnapshot.length > 0);
+  const hideDirty = beforePush || failedPull;
   return {
-    dirty: beforePush ? /* @__PURE__ */ new Set() : plugin.queue.dirty,
+    dirty: hideDirty ? /* @__PURE__ */ new Set() : plugin.queue.dirty,
     dirtyDeleted: plugin.queue.dirtyDeleted,
     renames: plugin.queue.renames,
     folderDirty: plugin.queue.folderDirty,
     folders: plugin.index.folders,
-    deferred: beforePush ? [] : plugin.run.deferred.values(),
-    remoteEntries: beforePush ? plugin.list.pullEntries : plugin.run.syncing ? [] : plugin.list.remoteEntries,
+    deferred: hideDirty ? [] : plugin.run.deferred.values(),
+    remoteEntries: beforePush ? plugin.list.pullEntries : plugin.run.syncing ? [] : plugin.list.pendingSnapshot.length ? plugin.list.pendingSnapshot : plugin.list.remoteEntries,
     failedPaths: plugin.failures.failedPaths,
     failedReasons: plugin.list.failedReasons,
     isUnpushable: (p) => ops.isUnpushablePath(plugin, p),
     isExcluded: (p) => ops.isExcluded(plugin, p)
   };
 }
+function progressPercent(done, total) {
+  if (!(total > 0)) return 0;
+  return Math.max(0, Math.min(100, Math.round(Math.max(0, done) / total * 100)));
+}
 function getPendingSyncItems(plugin, query = "") {
   const items = buildPendingSyncItems(pendingListInput(plugin));
+  for (const it of items) {
+    const fp = plugin.run.fileProgress.get(it.path);
+    if (!fp) continue;
+    it.progress = {
+      action: fp.action,
+      done: fp.done,
+      total: fp.total,
+      percent: progressPercent(fp.done, fp.total)
+    };
+  }
   const q = String(query || "").trim().toLowerCase();
   if (!q) return items;
   return items.filter(
@@ -7543,6 +7729,14 @@ function getSyncListMeta(plugin) {
   for (const p of Object.keys(plugin.index.files)) {
     if (!pendingPaths.has(p)) synced++;
   }
+  const active = ops.activeFileProgress(plugin);
+  const currentFile = active ? {
+    path: active.path,
+    action: active.action,
+    done: active.done,
+    total: active.total,
+    percent: progressPercent(active.done, active.total)
+  } : null;
   return {
     pendingCount: pending.length,
     syncedCount: synced,
@@ -7557,7 +7751,8 @@ function getSyncListMeta(plugin) {
     remoteCheckedAt: plugin.list.remoteCheckedAt,
     remoteLoading: plugin.list.remoteLoading,
     remoteError: plugin.list.remoteError,
-    progressText: formatSyncListProgress(plugin, pending.length)
+    progressText: formatSyncListProgress(plugin, pending.length),
+    currentFile
   };
 }
 async function refreshRemotePending(plugin, force = false) {
@@ -8117,12 +8312,15 @@ function headersFor(plugin, p) {
   return ops.headers(plugin);
 }
 async function req(plugin, opt, timeoutMs) {
+  if (plugin.unloaded) throw new Error(SUPERSEDED);
   let timer = null;
   const timeout = new Promise((_, reject) => {
     timer = globalThis.setTimeout(() => reject(new Error("\u7F51\u7EDC\u8D85\u65F6\uFF08\u8FDE\u63A5\u88AB\u6302\u8D77\uFF09")), timeoutMs);
   });
   try {
-    return await Promise.race([(0, import_obsidian26.requestUrl)(opt), timeout]);
+    const res = await Promise.race([(0, import_obsidian26.requestUrl)(opt), timeout]);
+    if (plugin.unloaded) throw new Error(SUPERSEDED);
+    return res;
   } finally {
     globalThis.clearTimeout(timer);
     plugin.sched.lastTick = Date.now();
@@ -8135,11 +8333,92 @@ async function getJson(plugin, p, timeoutMs = 3e4) {
     return res.json;
   });
 }
-async function getBin(plugin, p, timeoutMs = 12e4) {
+var BIN_CHUNK = 1024 * 1024;
+function binTimeoutFor(bytes) {
+  return Math.max(6e4, Math.ceil(Math.max(1, bytes) / (50 * 1024) * 1e3 * 1.5));
+}
+async function getBinChunked(plugin, p, opts, total) {
+  var _a, _b, _c, _d, _e, _f, _g, _h, _i;
+  const out = new Uint8Array(total);
+  let offset = 0;
+  (_a = opts.onProgress) == null ? void 0 : _a.call(opts, 0, total);
+  while (offset < total) {
+    if (plugin.unloaded || ((_b = opts.shouldStop) == null ? void 0 : _b.call(opts))) throw new Error(SUPERSEDED);
+    const end = Math.min(offset + BIN_CHUNK, total) - 1;
+    const expect = end - offset + 1;
+    const timeoutMs = Math.max(12e4, binTimeoutFor(expect));
+    let done = false;
+    let lastErr = null;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      if (plugin.unloaded || ((_c = opts.shouldStop) == null ? void 0 : _c.call(opts))) throw new Error(SUPERSEDED);
+      try {
+        const headers2 = { ...ops.headersFor(plugin, p), Range: `bytes=${offset}-${end}` };
+        const res = await ops.req(
+          plugin,
+          { url: ops.url(plugin, p), method: "GET", headers: headers2, throw: false },
+          timeoutMs
+        );
+        if (res.status >= 400) {
+          const err = new Error(`${p} -> HTTP ${res.status}`);
+          err.status = res.status;
+          throw err;
+        }
+        const ab = res.arrayBuffer;
+        const bytes = new Uint8Array(ab);
+        if (res.status === 200) {
+          if (bytes.byteLength >= total && offset === 0) {
+            out.set(bytes.subarray(0, total), 0);
+            offset = total;
+            (_d = opts.onProgress) == null ? void 0 : _d.call(opts, total, total);
+            return out.buffer;
+          }
+          if (bytes.byteLength === total) {
+            out.set(bytes.subarray(offset, end + 1), offset);
+            offset += expect;
+            (_e = opts.onProgress) == null ? void 0 : _e.call(opts, offset, total);
+            done = true;
+            break;
+          }
+          throw new Error(`\u5206\u5757\u4E0B\u8F7D\u54CD\u5E94\u5F02\u5E38\uFF08HTTP 200\uFF0C${bytes.byteLength}/${total}\uFF09`);
+        }
+        if (bytes.byteLength < expect) {
+          throw new Error(`\u5206\u5757\u4E0B\u8F7D\u4E0D\u5B8C\u6574\uFF08${offset}/${total}\uFF09`);
+        }
+        out.set(bytes.subarray(0, expect), offset);
+        offset += expect;
+        (_f = opts.onProgress) == null ? void 0 : _f.call(opts, offset, total);
+        done = true;
+        break;
+      } catch (e) {
+        lastErr = e;
+        const msg = String((_g = e == null ? void 0 : e.message) != null ? _g : e);
+        if (msg === SUPERSEDED) throw e;
+        if (plugin.unloaded || ((_h = opts.shouldStop) == null ? void 0 : _h.call(opts))) throw new Error(SUPERSEDED);
+        const st = Number((_i = e == null ? void 0 : e.status) != null ? _i : 0);
+        if (st && st < 500 && st !== 429) throw e;
+        if (attempt < 3) await sleep(500 * attempt);
+      }
+    }
+    if (!done) throw lastErr != null ? lastErr : new Error(`\u5206\u5757\u4E0B\u8F7D\u5931\u8D25\uFF08${offset}/${total}\uFF09`);
+  }
+  return out.buffer;
+}
+async function getBin(plugin, p, timeoutMs = 12e4, opts = {}) {
+  var _a;
+  const size = Math.max(0, Math.floor(Number((_a = opts.size) != null ? _a : 0) || 0));
+  if (size > BIN_CHUNK) return getBinChunked(plugin, p, opts, size);
+  const wait = Math.max(timeoutMs || 0, size > 0 ? binTimeoutFor(size) : 12e4);
   return ops.withRetry(plugin, async () => {
-    const res = await ops.req(plugin, { url: ops.url(plugin, p), method: "GET", headers: ops.headersFor(plugin, p), throw: false }, timeoutMs);
-    if (res.status >= 400) throw new Error(`${p} -> HTTP ${res.status}`);
-    return res.arrayBuffer;
+    var _a2;
+    const res = await ops.req(plugin, { url: ops.url(plugin, p), method: "GET", headers: ops.headersFor(plugin, p), throw: false }, wait);
+    if (res.status >= 400) {
+      const err = new Error(`${p} -> HTTP ${res.status}`);
+      err.status = res.status;
+      throw err;
+    }
+    const ab = res.arrayBuffer;
+    (_a2 = opts.onProgress) == null ? void 0 : _a2.call(opts, ab.byteLength, size || ab.byteLength);
+    return ab;
   });
 }
 async function getText(plugin, p, timeoutMs = 6e4) {
@@ -8154,22 +8433,29 @@ async function withRetry(plugin, fn) {
   var _a, _b, _c, _d;
   let last = null;
   for (let i = 0; i < 3; i++) {
+    if (plugin.unloaded) throw new Error(SUPERSEDED);
     try {
       return await fn();
     } catch (e) {
       last = e;
-      const m = /HTTP (\d{3})/.exec(String((_a = e == null ? void 0 : e.message) != null ? _a : e));
+      const raw = String((_a = e == null ? void 0 : e.message) != null ? _a : e);
+      if (raw === SUPERSEDED || plugin.unloaded) throw e;
+      const m = /HTTP (\d{3})/.exec(raw);
       const code = m ? Number(m[1]) : 0;
       if (code === 429) {
         const h = (_b = e == null ? void 0 : e.headers) != null ? _b : {};
         const ra = Number((_d = (_c = h["retry-after"]) != null ? _c : h["Retry-After"]) != null ? _d : 0);
         if (i < 2) {
           await sleep(Math.min(3e4, ra > 0 ? ra * 1e3 : 5e3 * (i + 1)));
+          if (plugin.unloaded) throw new Error(SUPERSEDED);
           continue;
         }
       }
       if (code && code < 500 && code !== 429) throw e;
-      if (i < 2) await sleep(500 * (i + 1));
+      if (i < 2) {
+        await sleep(500 * (i + 1));
+        if (plugin.unloaded) throw new Error(SUPERSEDED);
+      }
     }
   }
   throw last;
@@ -8297,6 +8583,7 @@ function createRunState() {
       mode: ""
     },
     progress: { phase: "", done: 0, total: 0, bytesDone: 0, bytesTotal: 0 },
+    fileProgress: /* @__PURE__ */ new Map(),
     transferBytes: 0,
     backgroundPaused: false
   };
@@ -8366,6 +8653,8 @@ function createSyncListState() {
     failedReasons: {},
     remoteEntries: [],
     pullEntries: [],
+    pendingSnapshot: [],
+    hideUnverifiedDirty: false,
     remoteCheckedAt: 0,
     remoteError: "",
     remoteLoading: false,
@@ -8387,6 +8676,8 @@ function createUpdateState() {
 var CloudMergeSync = class extends import_obsidian27.Plugin {
   constructor() {
     super(...arguments);
+    /** 1.1.9：插件卸载/热更新后置 true，阻止旧实例的同步循环继续下载、刷新 DOM 或重新挂重试定时器 */
+    this.unloaded = false;
     this.settings = { ...DEFAULTS };
     this.index = createIndexState();
     this.queue = createQueueState();
@@ -8402,6 +8693,7 @@ var CloudMergeSync = class extends import_obsidian27.Plugin {
   }
   async onload() {
     var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j, _k;
+    this.unloaded = false;
     let data = (_a = await this.loadData()) != null ? _a : {};
     data = await this.recoverDataJson(data);
     this.settings = { ...DEFAULTS, ...(_b = data.settings) != null ? _b : {} };
@@ -8644,6 +8936,17 @@ var CloudMergeSync = class extends import_obsidian27.Plugin {
   }
   async onunload() {
     var _a, _b, _c, _d, _e, _f, _g;
+    this.unloaded = true;
+    this.run.cancelRequested = true;
+    this.run.token++;
+    this.run.currentToken = this.run.token;
+    this.run.syncing = false;
+    this.run.fileProgress.clear();
+    this.clearRetry();
+    if (this.run.pendingTimer !== null) {
+      globalThis.clearTimeout(this.run.pendingTimer);
+      this.run.pendingTimer = null;
+    }
     try {
       const leaves = (_c = (_b = (_a = this.app.workspace).getLeavesOfType) == null ? void 0 : _b.call(_a, "markdown")) != null ? _c : [];
       for (const leaf of leaves) {
