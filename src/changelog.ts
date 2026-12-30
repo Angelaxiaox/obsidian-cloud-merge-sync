@@ -9,6 +9,14 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
 	{
+		version: "1.1.5",
+		date: "2026-12-30",
+		items: [
+			"彻底修正同步列表待同步数虚高：拉取/扫描阶段不再展示任何未核对的本地 dirty 种子（即使已有索引记录），只显示本轮真实待下载条目，数量与底栏剩余数一致",
+			"本地 mtime 漂移产生的假待上传条目要等上传阶段哈希核对确认后才会计入待同步",
+		],
+	},
+	{
 		version: "1.1.4",
 		date: "2026-12-30",
 		items: [

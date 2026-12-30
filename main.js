@@ -3536,6 +3536,14 @@ var import_obsidian19 = require("obsidian");
 // src/changelog.ts
 var CHANGELOG = [
   {
+    version: "1.1.5",
+    date: "2026-12-30",
+    items: [
+      "\u5F7B\u5E95\u4FEE\u6B63\u540C\u6B65\u5217\u8868\u5F85\u540C\u6B65\u6570\u865A\u9AD8\uFF1A\u62C9\u53D6/\u626B\u63CF\u9636\u6BB5\u4E0D\u518D\u5C55\u793A\u4EFB\u4F55\u672A\u6838\u5BF9\u7684\u672C\u5730 dirty \u79CD\u5B50\uFF08\u5373\u4F7F\u5DF2\u6709\u7D22\u5F15\u8BB0\u5F55\uFF09\uFF0C\u53EA\u663E\u793A\u672C\u8F6E\u771F\u5B9E\u5F85\u4E0B\u8F7D\u6761\u76EE\uFF0C\u6570\u91CF\u4E0E\u5E95\u680F\u5269\u4F59\u6570\u4E00\u81F4",
+      "\u672C\u5730 mtime \u6F02\u79FB\u4EA7\u751F\u7684\u5047\u5F85\u4E0A\u4F20\u6761\u76EE\u8981\u7B49\u4E0A\u4F20\u9636\u6BB5\u54C8\u5E0C\u6838\u5BF9\u786E\u8BA4\u540E\u624D\u4F1A\u8BA1\u5165\u5F85\u540C\u6B65"
+    ]
+  },
+  {
     version: "1.1.4",
     date: "2026-12-30",
     items: [
@@ -7510,16 +7518,15 @@ function notifySyncListChanged(plugin) {
 }
 function pendingListInput(plugin) {
   const phase = plugin.run.progress.phase;
-  const reconciling = !!plugin.run.syncing && (phase === "pull" || phase === "scan");
-  const dirty = reconciling ? new Set(Array.from(plugin.queue.dirty).filter((p) => !!plugin.index.files[p])) : plugin.queue.dirty;
+  const beforePush = !!plugin.run.syncing && phase !== "push";
   return {
-    dirty,
+    dirty: beforePush ? /* @__PURE__ */ new Set() : plugin.queue.dirty,
     dirtyDeleted: plugin.queue.dirtyDeleted,
     renames: plugin.queue.renames,
     folderDirty: plugin.queue.folderDirty,
     folders: plugin.index.folders,
-    deferred: reconciling ? [] : plugin.run.deferred.values(),
-    remoteEntries: reconciling ? plugin.list.pullEntries : plugin.run.syncing ? [] : plugin.list.remoteEntries,
+    deferred: beforePush ? [] : plugin.run.deferred.values(),
+    remoteEntries: beforePush ? plugin.list.pullEntries : plugin.run.syncing ? [] : plugin.list.remoteEntries,
     failedPaths: plugin.failures.failedPaths,
     failedReasons: plugin.list.failedReasons,
     isUnpushable: (p) => ops.isUnpushablePath(plugin, p),

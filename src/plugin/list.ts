@@ -76,21 +76,19 @@ export function notifySyncListChanged(plugin: CloudMergeSync): void {
 
 function pendingListInput(plugin: CloudMergeSync): PendingSyncInput {
 	const phase = plugin.run.progress.phase;
-	// 1.1.3：启动对账/元数据 sweep 会把大量“还没核对内容”的本地文件先塞进 dirty，
-	// 它们可能在 pull 里被云端版本认领（noop），直接显示成「待上传」就是假清单。
-	// 拉取/扫描阶段待同步只显示本轮真正在处理的云端条目 + 已建立索引的本地改动。
-	const reconciling = !!plugin.run.syncing && (phase === "pull" || phase === "scan");
-	const dirty = reconciling
-		? new Set(Array.from(plugin.queue.dirty).filter((p) => !!plugin.index.files[p]))
-		: plugin.queue.dirty;
+	// 1.1.5：启动对账/元数据 sweep 会按 mtime 漂移把大量“还没核对内容”的本地文件先塞进 dirty，
+	// 这些条目哪怕已有索引记录也不等于真改动，要等 push 阶段逐个哈希核对后才算数。
+	// 拉取/扫描/同步未进入上传阶段时，待同步只显示本轮真实在处理的云端条目（pullEntries），
+	// 绝不把未核对的 dirty 当成「待上传」。
+	const beforePush = !!plugin.run.syncing && phase !== "push";
 	return {
-		dirty,
+		dirty: beforePush ? new Set<string>() : plugin.queue.dirty,
 		dirtyDeleted: plugin.queue.dirtyDeleted,
 		renames: plugin.queue.renames,
 		folderDirty: plugin.queue.folderDirty,
 		folders: plugin.index.folders,
-		deferred: reconciling ? [] : plugin.run.deferred.values(),
-		remoteEntries: reconciling
+		deferred: beforePush ? [] : plugin.run.deferred.values(),
+		remoteEntries: beforePush
 			? plugin.list.pullEntries
 			: plugin.run.syncing
 				? []
