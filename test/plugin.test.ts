@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import CloudMergeSync, { BaselineOrphanModal } from "../src/main";
 import { TFile, TFolder, notices } from "obsidian";
-import { mergeInferredDeletes, PATH_STATUS_BATCH, PATH_STATUS_ENDPOINT } from "../src/sync-logic";
+import { buildPendingSyncItems, mergeInferredDeletes, PATH_STATUS_BATCH, PATH_STATUS_ENDPOINT } from "../src/sync-logic";
 import * as deleteOps from "../src/plugin/delete-ops";
 import * as errors from "../src/plugin/errors";
 import * as events from "../src/plugin/events";
@@ -1689,5 +1689,79 @@ describe("1.1.9 补充：拉取失败快照边界", () => {
 		const ok = await pull.pullChanges(p);
 		assert.equal(ok, true);
 		assert.equal(p.list.pendingSnapshot.length, 0);
+	});
+});
+
+describe("1.1.11 待删除目录死锁与幽灵待下载项", () => {
+	it("待删除目录下的远端条目本地不存在时直接消化，不进 deferred/待下载", async () => {
+		const { p } = livePlugin();
+		const oldFolder = "02.网络安全/01.安全基础/03.Web攻防/AI-教程";
+		const tomb = `${oldFolder}/53.SQL注入-数据库类型与利用过程.md`;
+		const live = `${oldFolder}/attachments/54-图.png`;
+		p.queue.dirtyDeleted.add(oldFolder);
+		p.index.folders[oldFolder] = true;
+		p.index.files[tomb] = { hash: "old", size: 10 };
+		p.index.files[live] = { hash: "img", size: 20 };
+		p.run.deferred.set(tomb, { path: tomb, deleted: true, hash: "old" });
+		p.run.deferred.set(live, { path: live, hash: "img", size: 20 });
+		(p as any).pullOne = pull.pullOne;
+		const r1 = await pull.pullOne(p, { path: tomb, deleted: true, hash: "old" });
+		const r2 = await pull.pullOne(p, { path: live, hash: "img", size: 20 });
+		assert.equal(r1, "noop");
+		assert.equal(r2, "noop");
+		assert.equal(p.run.deferred.size, 0);
+		assert.equal(p.run.skippedEntries.length, 0);
+		assert.equal(p.index.files[tomb], undefined);
+		assert.equal(p.index.files[live], undefined);
+		const items = p.getPendingSyncItems();
+		assert.equal(items.length, 1);
+		assert.equal(items[0].path, oldFolder);
+		assert.equal(items[0].kind, "folder-delete");
+	});
+
+	it("目录删除被服务端存活文件阻塞：清理陈旧索引/deferred、记为失败并给出原因，保留待删意图", async () => {
+		const { p } = livePlugin();
+		const oldFolder = "02.网络安全/01.安全基础/03.Web攻防/AI-教程";
+		const f = `${oldFolder}/54.SQL注入-参数类型与参数格式.md`;
+		p.index.folders[oldFolder] = true;
+		p.index.files[f] = { hash: "x", size: 10 };
+		p.queue.dirtyDeleted.add(oldFolder);
+		p.run.deferred.set(f, { path: f, hash: "x", size: 10 });
+		(p as any).queryRemotePaths = async (paths: string[]) => paths.map((path) => ({
+			path, kind: "live", dir: true, hasLiveFiles: true, hasLiveChildren: true,
+			liveFileCount: 2, liveChildCount: 3,
+		}));
+		let posted = 0;
+		(p as any).post = async () => { posted++; return {}; };
+		await push.pushFolderDeletes(p, [oldFolder]);
+		assert.equal(posted, 0);
+		assert.equal(p.queue.dirtyDeleted.has(oldFolder), true);
+		assert.equal(p.run.stats.failed, 1);
+		assert.equal(p.failures.failedPaths.has(oldFolder), true);
+		assert.match(p.list.failedReasons[oldFolder], /2 个/);
+		assert.equal(p.index.files[f], undefined);
+		assert.equal(p.run.deferred.size, 0);
+		const items = p.getPendingSyncItems();
+		assert.equal(items[0].path, oldFolder);
+		assert.equal(items[0].label, "删除失败");
+		assert.match(items[0].detail ?? "", /暂时无法删除/);
+	});
+
+	it("只有被阻塞的待删除目录时，同步结束不再 1.5 秒自动重跑", async () => {
+		const { p } = livePlugin();
+		const oldFolder = "02.网络安全/01.安全基础/03.Web攻防/AI-教程";
+		p.settings.lastRev = 10;
+		p.sched.fullRescan = false;
+		p.sched.pendingFullReconcile = false;
+		p.queue.dirtyDeleted.add(oldFolder);
+		(p as any).ensureConnectionState = async () => {};
+		(p as any).statSweep = () => {};
+		(p as any).persist = async () => {};
+		(p as any).persistQueue = async () => {};
+		(p as any).recordLog = () => {};
+		(p as any).pullChanges = async () => true;
+		(p as any).pushDirty = async () => {};
+		await p.sync(false, true, false, "manual");
+		assert.equal(p.run.pendingTimer, null);
 	});
 });

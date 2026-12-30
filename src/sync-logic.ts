@@ -247,6 +247,8 @@ export type RemotePathInfo = {
 	hasLiveFiles?: boolean;
 	/** 前缀下任意存活 head（文件+目录），与 409 need-children 一致 */
 	hasLiveChildren?: boolean;
+	liveFileCount?: number;
+	liveChildCount?: number;
 	/** 给 pullOne 用的清单形条目；live/deleted 才有 */
 	entry?: {
 		path: string;
@@ -303,6 +305,8 @@ export function remotePathInfoFromItem(path: string, item: any): RemotePathInfo 
 		(typeof item.live_child_count === "number" ? item.live_child_count > 0 : undefined);
 	if (typeof files === "boolean") info.hasLiveFiles = files;
 	if (typeof kids === "boolean") info.hasLiveChildren = kids;
+	if (typeof item.live_file_count === "number") info.liveFileCount = item.live_file_count;
+	if (typeof item.live_child_count === "number") info.liveChildCount = item.live_child_count;
 	if (kind !== "absent") {
 		info.entry = {
 			path,
@@ -863,7 +867,9 @@ const PENDING_RANK: Record<PendingSyncKind, number> = {
 function pendingLabel(kind: PendingSyncKind, prevKind?: PendingSyncKind): string {
 	switch (kind) {
 		case "failed":
-			return prevKind === "download" ? "下载失败" : "上传失败";
+			if (prevKind === "download") return "下载失败";
+			if (prevKind === "delete" || prevKind === "folder-delete") return "删除失败";
+			return "上传失败";
 		case "rename":
 			return "待重命名";
 		case "upload":

@@ -550,14 +550,38 @@ export async function pushFolderDeletes(plugin: CloudMergeSync, folderDeletes: s
 		if (aborted) break;
 		if (token !== plugin.run.token) throw new Error(SUPERSEDED);
 		if (!plugin.index.folders[p]) continue;
-		// 扫描后本地又建回来了：不删
-		if (plugin.app.vault.getAbstractFileByPath(p)) continue;
+		// 扫描后本地又建回来了：说明用户不打算删这个目录了，取消删除意图
+		if (plugin.app.vault.getAbstractFileByPath(p)) {
+			plugin.queue.dirtyDeleted.delete(p);
+			plugin.failures.folderNeedChildrenNotified.delete(p);
+			continue;
+		}
 		const prefix = p + "/";
+		// 本地目录已不存在：index.files 里挂在前缀下的记录和 deferred 都是远端残留，
+		// 先清掉，否则会在这里被 continue 掉，形成“目录永远删不掉、列表一直待下载”的死锁。
+		for (const f of Object.keys(plugin.index.files)) {
+			if ((f === p || f.startsWith(prefix)) && !plugin.app.vault.getAbstractFileByPath(f)) {
+				delete plugin.index.files[f];
+			}
+		}
+		for (const k of Array.from(plugin.run.deferred.keys())) {
+			if (k === p || k.startsWith(prefix)) plugin.run.deferred.delete(k);
+		}
 		if (Object.keys(plugin.index.files).some((f) => f === p || f.startsWith(prefix))) continue;
 		if (childByPath) {
-			const skip = folderShouldSkipDelete(childByPath.get(p));
+			const info = childByPath.get(p);
+			const skip = folderShouldSkipDelete(info);
 			if (skip === true) {
+				const n = info?.liveFileCount ?? info?.liveChildCount;
+				const reason = `云端目录里还有 ${typeof n === "number" && n > 0 ? n + " 个" : "未删除的"}文件（可能来自其他设备），暂时无法删除`;
 				console.warn("[cloud-merge-sync] 目录仍有服务端存活子项，保留待删:", p);
+				plugin.run.stats.failed++;
+				plugin.failures.failedPaths.add(p);
+				plugin.list.failedReasons[p] = reason;
+				if (!plugin.failures.folderNeedChildrenNotified.has(p)) {
+					plugin.failures.folderNeedChildrenNotified.add(p);
+					new Notice(`「${p}」${reason}。请先在另一台设备把里面的文件移走或删除，再同步。`, 10000);
+				}
 				continue;
 			}
 		}
@@ -598,6 +622,12 @@ export async function pushFolderDeletes(plugin: CloudMergeSync, folderDeletes: s
 					child_count: childCount,
 					children,
 				});
+				const reason = childCount > 0
+					? `云端目录里还有 ${childCount} 个存活子项（可能来自其他设备），暂时无法删除`
+					: "云端目录里还有未同步或已被改动的文件，暂时无法删除";
+				plugin.run.stats.failed++;
+				plugin.failures.failedPaths.add(p);
+				plugin.list.failedReasons[p] = reason;
 				if (!plugin.failures.folderNeedChildrenNotified.has(p)) {
 					plugin.failures.folderNeedChildrenNotified.add(p);
 					const err = String(

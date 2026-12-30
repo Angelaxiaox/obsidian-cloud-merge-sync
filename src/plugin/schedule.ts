@@ -583,7 +583,7 @@ export async function sync(plugin: CloudMergeSync, manual: boolean, incremental 
 			const pushableDirty = Array.from(plugin.queue.dirty).some((p) => !ops.isUnpushablePath(plugin, p));
 			if (
 				plugin.run.pendingSync ||
-				(ok && plugin.run.stats.failed === 0 && (pushableDirty || plugin.queue.dirtyDeleted.size || plugin.queue.renames.length || plugin.queue.folderDirty.size))
+				(ok && plugin.run.stats.failed === 0 && (pushableDirty || plugin.queue.renames.length || plugin.queue.folderDirty.size))
 			) {
 				if (!plugin.run.pendingSync) {
 					// 只有 dirty 补跑：必须走增量，不能把刚跑完的手动全量再升一轮。

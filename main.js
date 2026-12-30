@@ -2269,12 +2269,13 @@ var SyncListView = class extends import_obsidian16.ItemView {
     if (this.progressEl) {
       const prog = meta.syncing ? meta.progressText || "\u540C\u6B65\u4E2D\u2026" : "";
       this.progressEl.setText(prog);
-      this.progressEl.style.display = prog ? "" : "none";
+      this.progressEl.style.display = "";
     }
     if (this.syncBtn) {
       this.syncBtn.setText("\u7ACB\u5373\u540C\u6B65");
       this.syncBtn.disabled = !!meta.syncing || !meta.configured;
-      this.syncBtn.style.display = meta.syncing ? "none" : "";
+      this.syncBtn.style.display = "";
+      this.syncBtn.style.visibility = meta.syncing ? "hidden" : "";
     }
     if (this.conflictBtn) {
       this.conflictBtn.setText(`\u51B2\u7A81 ${meta.conflictCount}`);
@@ -2646,6 +2647,8 @@ function remotePathInfoFromItem(path, item) {
   const kids = (_f = boolField(item, "has_live_children", "hasLiveChildren")) != null ? _f : typeof item.live_child_count === "number" ? item.live_child_count > 0 : void 0;
   if (typeof files === "boolean") info.hasLiveFiles = files;
   if (typeof kids === "boolean") info.hasLiveChildren = kids;
+  if (typeof item.live_file_count === "number") info.liveFileCount = item.live_file_count;
+  if (typeof item.live_child_count === "number") info.liveChildCount = item.live_child_count;
   if (kind !== "absent") {
     info.entry = {
       path,
@@ -2996,7 +2999,9 @@ var PENDING_RANK = {
 function pendingLabel(kind, prevKind) {
   switch (kind) {
     case "failed":
-      return prevKind === "download" ? "\u4E0B\u8F7D\u5931\u8D25" : "\u4E0A\u4F20\u5931\u8D25";
+      if (prevKind === "download") return "\u4E0B\u8F7D\u5931\u8D25";
+      if (prevKind === "delete" || prevKind === "folder-delete") return "\u5220\u9664\u5931\u8D25";
+      return "\u4E0A\u4F20\u5931\u8D25";
     case "rename":
       return "\u5F85\u91CD\u547D\u540D";
     case "upload":
@@ -3526,6 +3531,15 @@ var import_obsidian19 = require("obsidian");
 
 // src/changelog.ts
 var CHANGELOG = [
+  {
+    version: "1.1.11",
+    date: "2026-12-30",
+    items: [
+      "\u4FEE\u590D\u65E7\u76EE\u5F55\u5F85\u5220\u9664\u65F6\u88AB\u4E91\u7AEF\u53E6\u4E00\u53F0\u8BBE\u5907\u7684\u5B58\u6D3B\u6587\u4EF6\u963B\u585E\uFF1A\u4E0D\u518D\u6BCF 1.5 \u79D2\u81EA\u52A8\u91CD\u8DD1\u540C\u6B65\uFF0C\u4E5F\u4E0D\u518D\u53CD\u590D\u628A\u65E7\u76EE\u5F55\u4E0B\u7684\u5893\u7891/\u6587\u4EF6\u663E\u793A\u6210\u201C\u5F85\u4E0B\u8F7D\u201D",
+      "\u88AB\u963B\u585E\u7684\u76EE\u5F55\u5220\u9664\u73B0\u5728\u4F1A\u660E\u786E\u6807\u4E3A\u201C\u5220\u9664\u5931\u8D25\u201D\u5E76\u8BF4\u660E\u4E91\u7AEF\u8FD8\u6709\u51E0\u4E2A\u6587\u4EF6\u672A\u5220\u9664\uFF0C\u65E7\u76EE\u5F55\u6B8B\u7559\u7D22\u5F15\u4F1A\u81EA\u52A8\u6E05\u7406",
+      "\u4FEE\u590D\u540C\u6B65\u5F00\u59CB/\u7ED3\u675F\u65F6\u540C\u6B65\u6309\u94AE\u548C\u8FDB\u5EA6\u884C\u9690\u85CF\u5BFC\u81F4\u7684\u540C\u6B65\u5217\u8868\u6574\u4F53\u4E0A\u4E0B\u8DF3\u52A8\u548C\u95EA\u70C1\uFF0C\u4FDD\u6301\u9762\u677F\u5E03\u5C40\u7A33\u5B9A"
+    ]
+  },
   {
     version: "1.1.10",
     date: "2026-12-30",
@@ -4958,7 +4972,7 @@ async function sync(plugin, manual, incremental = false, quiet = false, trigger 
         ops.startWatch(plugin);
       }
       const pushableDirty = Array.from(plugin.queue.dirty).some((p) => !ops.isUnpushablePath(plugin, p));
-      if (plugin.run.pendingSync || ok && plugin.run.stats.failed === 0 && (pushableDirty || plugin.queue.dirtyDeleted.size || plugin.queue.renames.length || plugin.queue.folderDirty.size)) {
+      if (plugin.run.pendingSync || ok && plugin.run.stats.failed === 0 && (pushableDirty || plugin.queue.renames.length || plugin.queue.folderDirty.size)) {
         if (!plugin.run.pendingSync) {
           const t = trigger === "watch" || trigger === "edit" ? trigger : "edit";
           ops.enqueueSync(plugin, false, quiet, t);
@@ -5283,6 +5297,12 @@ function skipEntry(plugin, e) {
 async function pullOne(plugin, e) {
   var _a, _b, _c, _d;
   if (plugin.queue.dirtyDeleted.has(e.path) || ops.hasPendingDeleteAncestor(plugin, e.path)) {
+    const af2 = plugin.app.vault.getAbstractFileByPath(e.path);
+    if (!af2) {
+      plugin.run.deferred.delete(e.path);
+      if (!plugin.queue.dirty.has(e.path)) delete plugin.index.files[e.path];
+      return "noop";
+    }
     return ops.skipEntry(plugin, e);
   }
   if (e.dir) {
@@ -5988,7 +6008,7 @@ async function pushFolders(plugin, incremental, dirs) {
   }
 }
 async function pushFolderDeletes(plugin, folderDeletes) {
-  var _a, _b, _c, _d;
+  var _a, _b, _c, _d, _e;
   if (!folderDeletes.length) return;
   const token = plugin.run.token;
   let childByPath = null;
@@ -6003,13 +6023,35 @@ async function pushFolderDeletes(plugin, folderDeletes) {
     if (aborted) break;
     if (token !== plugin.run.token) throw new Error(SUPERSEDED);
     if (!plugin.index.folders[p]) continue;
-    if (plugin.app.vault.getAbstractFileByPath(p)) continue;
+    if (plugin.app.vault.getAbstractFileByPath(p)) {
+      plugin.queue.dirtyDeleted.delete(p);
+      plugin.failures.folderNeedChildrenNotified.delete(p);
+      continue;
+    }
     const prefix = p + "/";
+    for (const f of Object.keys(plugin.index.files)) {
+      if ((f === p || f.startsWith(prefix)) && !plugin.app.vault.getAbstractFileByPath(f)) {
+        delete plugin.index.files[f];
+      }
+    }
+    for (const k of Array.from(plugin.run.deferred.keys())) {
+      if (k === p || k.startsWith(prefix)) plugin.run.deferred.delete(k);
+    }
     if (Object.keys(plugin.index.files).some((f) => f === p || f.startsWith(prefix))) continue;
     if (childByPath) {
-      const skip = folderShouldSkipDelete(childByPath.get(p));
+      const info = childByPath.get(p);
+      const skip = folderShouldSkipDelete(info);
       if (skip === true) {
+        const n = (_a = info == null ? void 0 : info.liveFileCount) != null ? _a : info == null ? void 0 : info.liveChildCount;
+        const reason = `\u4E91\u7AEF\u76EE\u5F55\u91CC\u8FD8\u6709 ${typeof n === "number" && n > 0 ? n + " \u4E2A" : "\u672A\u5220\u9664\u7684"}\u6587\u4EF6\uFF08\u53EF\u80FD\u6765\u81EA\u5176\u4ED6\u8BBE\u5907\uFF09\uFF0C\u6682\u65F6\u65E0\u6CD5\u5220\u9664`;
         console.warn("[cloud-merge-sync] \u76EE\u5F55\u4ECD\u6709\u670D\u52A1\u7AEF\u5B58\u6D3B\u5B50\u9879\uFF0C\u4FDD\u7559\u5F85\u5220:", p);
+        plugin.run.stats.failed++;
+        plugin.failures.failedPaths.add(p);
+        plugin.list.failedReasons[p] = reason;
+        if (!plugin.failures.folderNeedChildrenNotified.has(p)) {
+          plugin.failures.folderNeedChildrenNotified.add(p);
+          new import_obsidian22.Notice(`\u300C${p}\u300D${reason}\u3002\u8BF7\u5148\u5728\u53E6\u4E00\u53F0\u8BBE\u5907\u628A\u91CC\u9762\u7684\u6587\u4EF6\u79FB\u8D70\u6216\u5220\u9664\uFF0C\u518D\u540C\u6B65\u3002`, 1e4);
+        }
         continue;
       }
     }
@@ -6041,18 +6083,22 @@ async function pushFolderDeletes(plugin, folderDeletes) {
         aborted = true;
         break;
       }
-      if (Number(e == null ? void 0 : e.status) === 409 && ((_a = e == null ? void 0 : e.json) == null ? void 0 : _a.status) === "need-children") {
-        const info = (_b = e.json) != null ? _b : {};
+      if (Number(e == null ? void 0 : e.status) === 409 && ((_b = e == null ? void 0 : e.json) == null ? void 0 : _b.status) === "need-children") {
+        const info = (_c = e.json) != null ? _c : {};
         const children = Array.isArray(info.children) ? info.children.map((x) => String(x)) : [];
-        const childCount = Number((_c = info.child_count) != null ? _c : children.length);
+        const childCount = Number((_d = info.child_count) != null ? _d : children.length);
         console.warn("[cloud-merge-sync] \u76EE\u5F55\u5DF2\u4FDD\u7559\uFF08need-children\uFF09:", p, {
           child_count: childCount,
           children
         });
+        const reason = childCount > 0 ? `\u4E91\u7AEF\u76EE\u5F55\u91CC\u8FD8\u6709 ${childCount} \u4E2A\u5B58\u6D3B\u5B50\u9879\uFF08\u53EF\u80FD\u6765\u81EA\u5176\u4ED6\u8BBE\u5907\uFF09\uFF0C\u6682\u65F6\u65E0\u6CD5\u5220\u9664` : "\u4E91\u7AEF\u76EE\u5F55\u91CC\u8FD8\u6709\u672A\u540C\u6B65\u6216\u5DF2\u88AB\u6539\u52A8\u7684\u6587\u4EF6\uFF0C\u6682\u65F6\u65E0\u6CD5\u5220\u9664";
+        plugin.run.stats.failed++;
+        plugin.failures.failedPaths.add(p);
+        plugin.list.failedReasons[p] = reason;
         if (!plugin.failures.folderNeedChildrenNotified.has(p)) {
           plugin.failures.folderNeedChildrenNotified.add(p);
           const err = String(
-            (_d = info.error) != null ? _d : "\u76EE\u5F55\u91CC\u8FD8\u6709\u672A\u540C\u6B65\u6216\u5DF2\u88AB\u6539\u52A8\u7684\u6587\u4EF6\uFF0C\u5DF2\u4FDD\u7559\uFF1B\u8BF7\u5148\u5904\u7406\u8FD9\u4E9B\u6587\u4EF6"
+            (_e = info.error) != null ? _e : "\u76EE\u5F55\u91CC\u8FD8\u6709\u672A\u540C\u6B65\u6216\u5DF2\u88AB\u6539\u52A8\u7684\u6587\u4EF6\uFF0C\u5DF2\u4FDD\u7559\uFF1B\u8BF7\u5148\u5904\u7406\u8FD9\u4E9B\u6587\u4EF6"
           );
           new import_obsidian22.Notice(`\u300C${p}\u300D${err}${childCount > 0 ? `\uFF08\u670D\u52A1\u7AEF\u8FD8\u6709 ${childCount} \u4E2A\u5B58\u6D3B\u5B50\u9879\uFF09` : ""}`, 1e4);
         }

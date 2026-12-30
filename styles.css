@@ -585,7 +585,10 @@ body.is-mobile .cms-search-list { min-height: 0; max-height: none; }
 	color: var(--text-accent, var(--interactive-accent));
 	font-size: 0.76em;
 	line-height: 1.4;
-	overflow-wrap: anywhere;
+	min-height: 1.4em;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
 }
 
 .cms-sync-actions {
@@ -678,6 +681,7 @@ body.is-mobile .cms-search-list { min-height: 0; max-height: none; }
 	padding: 0 12px 4px;
 	font-size: 0.72em;
 	line-height: 1.4;
+	min-height: 1.4em;
 	color: var(--text-faint);
 	overflow-wrap: anywhere;
 }

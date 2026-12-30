@@ -260,6 +260,14 @@ export function skipEntry(plugin: CloudMergeSync, e: any) : "skipped" {
 export async function pullOne(plugin: CloudMergeSync, e: any) : Promise<"applied" | "noop" | "skipped"> {
 	// 本地正要删的路径（含祖先目录）绝不能被 pull 拉回来；这是“删了又回来”的主入口
 	if (plugin.queue.dirtyDeleted.has(e.path) || ops.hasPendingDeleteAncestor(plugin, e.path)) {
+		const af = plugin.app.vault.getAbstractFileByPath(e.path);
+		// 本地已经没有这个文件：远端墓碑/存活项都不该再进待下载列表。
+		// 清掉陈旧索引和 deferred，否则旧目录的残留项会让目录删除永远卡住、面板一直显示“待下载”。
+		if (!af) {
+			plugin.run.deferred.delete(e.path);
+			if (!plugin.queue.dirty.has(e.path)) delete plugin.index.files[e.path];
+			return "noop";
+		}
 		return ops.skipEntry(plugin, e);
 	}
 	if (e.dir) {

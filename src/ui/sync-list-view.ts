@@ -296,15 +296,18 @@ export class SyncListView extends ItemView {
 			this.summaryEl.setText(parts.join(" · ") + "｜" + last);
 		}
 		if (this.progressEl) {
+			// 1.1.11：进度行始终保留占位（空闲时为空字符串），同步开始/结束时面板不上下跳动
 			const prog = meta.syncing ? meta.progressText || "同步中…" : "";
 			this.progressEl.setText(prog);
-			this.progressEl.style.display = prog ? "" : "none";
+			this.progressEl.style.display = "";
 		}
 		if (this.syncBtn) {
 			this.syncBtn.setText("立即同步");
 			this.syncBtn.disabled = !!meta.syncing || !meta.configured;
 			// 1.1.2：同步中不再摆一条大「同步中…」按钮，改由顶部同步图标闪烁提示
-			this.syncBtn.style.display = meta.syncing ? "none" : "";
+			// 1.1.11：用 visibility 隐藏而不是 display:none，保留按钮高度，避免同步开始/结束后整块布局位移闪动
+			this.syncBtn.style.display = "";
+			this.syncBtn.style.visibility = meta.syncing ? "hidden" : "";
 		}
 		if (this.conflictBtn) {
 			this.conflictBtn.setText(`冲突 ${meta.conflictCount}`);
