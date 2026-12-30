@@ -3,7 +3,7 @@
  * 只读展示：待同步（本地队列 + 云端待拉取）和已同步（files 索引）。
  * 不依赖 Node/Electron，Windows / iPad 共用。
  */
-import { ItemView, Notice, setIcon } from "obsidian";
+import { ItemView } from "obsidian";
 import type { PendingSyncItem, SyncedSyncItem } from "../sync-logic";
 
 export const SYNC_LIST_VIEW_TYPE = "cms-sync-list";
@@ -77,7 +77,6 @@ export class SyncListView extends ItemView {
 
 	private root: HTMLElement | null = null;
 	private pillEl: any = null;
-	private refreshBtn: any = null;
 	private summaryEl: any = null;
 	private progressEl: any = null;
 	private actionsEl: any = null;
@@ -91,7 +90,6 @@ export class SyncListView extends ItemView {
 	private hintEl: any = null;
 	private listEl: any = null;
 	private footText: any = null;
-	private copyBtn: any = null;
 
 	constructor(leaf: any, host: SyncListHost) {
 		super(leaf);
@@ -146,19 +144,10 @@ export class SyncListView extends ItemView {
 		this.root = root;
 
 		const head = root.createDiv({ cls: "cms-sync-head" });
+		// 1.1.6：同步状态胶囊挪到摘要行右侧，去掉单独的同步图标行，给列表腾高度
 		const headRow = head.createDiv({ cls: "cms-sync-headrow" });
+		this.summaryEl = headRow.createDiv({ cls: "cms-sync-summary" });
 		this.pillEl = headRow.createEl("span", { cls: "cms-sync-pill" });
-		this.refreshBtn = headRow.createEl("button", { cls: "cms-sync-iconbtn clickable-icon" });
-		this.refreshBtn.setAttribute?.("aria-label", "检查云端更新");
-		this.refreshBtn.setAttribute?.("title", "检查云端更新");
-		try {
-			setIcon(this.refreshBtn, "refresh-cw");
-		} catch {
-			this.refreshBtn.setText?.("刷新");
-		}
-		this.refreshBtn.onclick = () => void this.host.refreshRemotePending(true);
-
-		this.summaryEl = head.createDiv({ cls: "cms-sync-summary" });
 		this.progressEl = head.createDiv({ cls: "cms-sync-progress" });
 
 		const actions = head.createDiv({ cls: "cms-sync-actions" });
@@ -208,8 +197,6 @@ export class SyncListView extends ItemView {
 		this.listEl = root.createDiv({ cls: "cms-sync-list" });
 		const foot = root.createDiv({ cls: "cms-sync-foot" });
 		this.footText = foot.createEl("span", { cls: "cms-sync-foottext" });
-		this.copyBtn = foot.createEl("button", { cls: "cms-sync-copy", text: "复制清单" });
-		this.copyBtn.onclick = () => void this.copyCurrentList();
 	}
 
 	private setTab(tab: "pending" | "synced"): void {
@@ -304,11 +291,6 @@ export class SyncListView extends ItemView {
 		if (this.failedBtn) {
 			this.failedBtn.setText(`失败 ${meta.failedCount}`);
 			this.failedBtn.style.display = meta.failedCount ? "" : "none";
-		}
-		if (this.refreshBtn) {
-			this.refreshBtn.disabled = !!meta.remoteLoading || !!meta.syncing || !meta.configured;
-			this.refreshBtn.className =
-				"cms-sync-iconbtn clickable-icon" + (meta.syncing ? " is-syncing" : "");
 		}
 		if (this.actionsEl) {
 			const anyVisible =
@@ -447,40 +429,6 @@ export class SyncListView extends ItemView {
 			} else {
 				const res = this.host.getSyncedSyncItems(this.query, 0, 1);
 				this.footText.setText(`已同步 ${res.total} 个${this.query ? "（已按搜索过滤）" : ""}`);
-			}
-		}
-		if (this.copyBtn) this.copyBtn.disabled = !meta.configured && !meta.syncedCount && !meta.pendingCount;
-	}
-
-	private async copyCurrentList(): Promise<void> {
-		let lines: string[] = [];
-		if (this.activeTab === "pending") {
-			lines = this.host
-				.getPendingSyncItems(this.query)
-				.map((i) => `${i.label}\t${i.path}${i.detail ? "\t" + i.detail : ""}`);
-		} else {
-			const res = this.host.getSyncedSyncItems(this.query, 0, 100000);
-			lines = res.items.map((i) => i.path);
-		}
-		const text = lines.join("\n");
-		if (!text) {
-			new Notice("列表是空的，没有可复制的内容");
-			return;
-		}
-		try {
-			await navigator.clipboard.writeText(text);
-			new Notice(`已复制 ${lines.length} 条`);
-		} catch {
-			try {
-				const ta = document.createElement("textarea");
-				ta.value = text;
-				document.body.appendChild(ta);
-				ta.select();
-				document.execCommand("copy");
-				ta.remove();
-				new Notice(`已复制 ${lines.length} 条`);
-			} catch {
-				new Notice("复制失败，请手动选中路径", 6000);
 			}
 		}
 	}

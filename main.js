@@ -2071,7 +2071,6 @@ var SyncListView = class extends import_obsidian16.ItemView {
     this.lastAutoRemoteAt = 0;
     this.root = null;
     this.pillEl = null;
-    this.refreshBtn = null;
     this.summaryEl = null;
     this.progressEl = null;
     this.actionsEl = null;
@@ -2085,7 +2084,6 @@ var SyncListView = class extends import_obsidian16.ItemView {
     this.hintEl = null;
     this.listEl = null;
     this.footText = null;
-    this.copyBtn = null;
     this.host = host;
   }
   getViewType() {
@@ -2127,21 +2125,12 @@ var SyncListView = class extends import_obsidian16.ItemView {
     }
   }
   buildSkeleton(root) {
-    var _a, _b, _c, _d, _e, _f, _g;
+    var _a;
     this.root = root;
     const head = root.createDiv({ cls: "cms-sync-head" });
     const headRow = head.createDiv({ cls: "cms-sync-headrow" });
+    this.summaryEl = headRow.createDiv({ cls: "cms-sync-summary" });
     this.pillEl = headRow.createEl("span", { cls: "cms-sync-pill" });
-    this.refreshBtn = headRow.createEl("button", { cls: "cms-sync-iconbtn clickable-icon" });
-    (_b = (_a = this.refreshBtn).setAttribute) == null ? void 0 : _b.call(_a, "aria-label", "\u68C0\u67E5\u4E91\u7AEF\u66F4\u65B0");
-    (_d = (_c = this.refreshBtn).setAttribute) == null ? void 0 : _d.call(_c, "title", "\u68C0\u67E5\u4E91\u7AEF\u66F4\u65B0");
-    try {
-      (0, import_obsidian16.setIcon)(this.refreshBtn, "refresh-cw");
-    } catch (e) {
-      (_f = (_e = this.refreshBtn).setText) == null ? void 0 : _f.call(_e, "\u5237\u65B0");
-    }
-    this.refreshBtn.onclick = () => void this.host.refreshRemotePending(true);
-    this.summaryEl = head.createDiv({ cls: "cms-sync-summary" });
     this.progressEl = head.createDiv({ cls: "cms-sync-progress" });
     const actions = head.createDiv({ cls: "cms-sync-actions" });
     this.actionsEl = actions;
@@ -2162,7 +2151,7 @@ var SyncListView = class extends import_obsidian16.ItemView {
     const searchRow = root.createDiv({ cls: "cms-sync-searchrow" });
     const input = searchRow.createEl("input", { cls: "cms-sync-search", type: "search" });
     input.placeholder = "\u641C\u7D22\u6587\u4EF6\u2026";
-    (_g = input.setAttribute) == null ? void 0 : _g.call(input, "aria-label", "\u641C\u7D22\u540C\u6B65\u6587\u4EF6");
+    (_a = input.setAttribute) == null ? void 0 : _a.call(input, "aria-label", "\u641C\u7D22\u540C\u6B65\u6587\u4EF6");
     input.oninput = () => {
       if (this.searchTimer !== null) globalThis.clearTimeout(this.searchTimer);
       this.searchTimer = globalThis.setTimeout(() => {
@@ -2187,8 +2176,6 @@ var SyncListView = class extends import_obsidian16.ItemView {
     this.listEl = root.createDiv({ cls: "cms-sync-list" });
     const foot = root.createDiv({ cls: "cms-sync-foot" });
     this.footText = foot.createEl("span", { cls: "cms-sync-foottext" });
-    this.copyBtn = foot.createEl("button", { cls: "cms-sync-copy", text: "\u590D\u5236\u6E05\u5355" });
-    this.copyBtn.onclick = () => void this.copyCurrentList();
   }
   setTab(tab) {
     if (this.activeTab === tab) return;
@@ -2277,10 +2264,6 @@ var SyncListView = class extends import_obsidian16.ItemView {
     if (this.failedBtn) {
       this.failedBtn.setText(`\u5931\u8D25 ${meta.failedCount}`);
       this.failedBtn.style.display = meta.failedCount ? "" : "none";
-    }
-    if (this.refreshBtn) {
-      this.refreshBtn.disabled = !!meta.remoteLoading || !!meta.syncing || !meta.configured;
-      this.refreshBtn.className = "cms-sync-iconbtn clickable-icon" + (meta.syncing ? " is-syncing" : "");
     }
     if (this.actionsEl) {
       const anyVisible = this.syncBtn && this.syncBtn.style.display !== "none" || this.conflictBtn && this.conflictBtn.style.display !== "none" || this.failedBtn && this.failedBtn.style.display !== "none";
@@ -2411,37 +2394,6 @@ var SyncListView = class extends import_obsidian16.ItemView {
       } else {
         const res = this.host.getSyncedSyncItems(this.query, 0, 1);
         this.footText.setText(`\u5DF2\u540C\u6B65 ${res.total} \u4E2A${this.query ? "\uFF08\u5DF2\u6309\u641C\u7D22\u8FC7\u6EE4\uFF09" : ""}`);
-      }
-    }
-    if (this.copyBtn) this.copyBtn.disabled = !meta.configured && !meta.syncedCount && !meta.pendingCount;
-  }
-  async copyCurrentList() {
-    let lines = [];
-    if (this.activeTab === "pending") {
-      lines = this.host.getPendingSyncItems(this.query).map((i) => `${i.label}	${i.path}${i.detail ? "	" + i.detail : ""}`);
-    } else {
-      const res = this.host.getSyncedSyncItems(this.query, 0, 1e5);
-      lines = res.items.map((i) => i.path);
-    }
-    const text = lines.join("\n");
-    if (!text) {
-      new import_obsidian16.Notice("\u5217\u8868\u662F\u7A7A\u7684\uFF0C\u6CA1\u6709\u53EF\u590D\u5236\u7684\u5185\u5BB9");
-      return;
-    }
-    try {
-      await navigator.clipboard.writeText(text);
-      new import_obsidian16.Notice(`\u5DF2\u590D\u5236 ${lines.length} \u6761`);
-    } catch (e) {
-      try {
-        const ta = document.createElement("textarea");
-        ta.value = text;
-        document.body.appendChild(ta);
-        ta.select();
-        document.execCommand("copy");
-        ta.remove();
-        new import_obsidian16.Notice(`\u5DF2\u590D\u5236 ${lines.length} \u6761`);
-      } catch (e2) {
-        new import_obsidian16.Notice("\u590D\u5236\u5931\u8D25\uFF0C\u8BF7\u624B\u52A8\u9009\u4E2D\u8DEF\u5F84", 6e3);
       }
     }
   }
@@ -3535,6 +3487,15 @@ var import_obsidian19 = require("obsidian");
 
 // src/changelog.ts
 var CHANGELOG = [
+  {
+    version: "1.1.6",
+    date: "2026-12-30",
+    items: [
+      "\u540C\u6B65\u72B6\u6001\u80F6\u56CA\u300C\u540C\u6B65\u4E2D / \u5F85\u547D\u300D\u79FB\u5230\u6458\u8981\u884C\u53F3\u4FA7\uFF0C\u53BB\u6389\u9876\u90E8\u5355\u72EC\u7684\u540C\u6B65\u56FE\u6807",
+      "\u5220\u9664\u5E95\u90E8\u300C\u590D\u5236\u6E05\u5355\u300D\u6309\u94AE\uFF0C\u53EA\u4FDD\u7559\u8BA1\u6570\u6587\u5B57",
+      "\u538B\u7F29\u5934\u90E8\u6458\u8981\u3001\u9875\u7B7E\u3001\u641C\u7D22\u6846\u4E0E\u5E95\u90E8\u95F4\u8DDD\uFF0C\u5217\u8868\u5185\u5BB9\u533A\u62C9\u957F"
+    ]
+  },
   {
     version: "1.1.5",
     date: "2026-12-30",

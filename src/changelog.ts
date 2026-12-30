@@ -9,6 +9,15 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
 	{
+		version: "1.1.6",
+		date: "2026-12-30",
+		items: [
+			"同步状态胶囊「同步中 / 待命」移到摘要行右侧，去掉顶部单独的同步图标",
+			"删除底部「复制清单」按钮，只保留计数文字",
+			"压缩头部摘要、页签、搜索框与底部间距，列表内容区拉长",
+		],
+	},
+	{
 		version: "1.1.5",
 		date: "2026-12-30",
 		items: [
