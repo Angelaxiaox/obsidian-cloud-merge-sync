@@ -181,8 +181,8 @@ export class SyncListView extends ItemView {
 
 		const searchRow = root.createDiv({ cls: "cms-sync-searchrow" });
 		const input = searchRow.createEl("input", { cls: "cms-sync-search", type: "search" });
-		input.placeholder = "搜索路径…";
-		input.setAttribute?.("aria-label", "搜索同步路径");
+		input.placeholder = "搜索文件…";
+		input.setAttribute?.("aria-label", "搜索同步文件");
 		input.oninput = () => {
 			if (this.searchTimer !== null) globalThis.clearTimeout(this.searchTimer);
 			this.searchTimer = globalThis.setTimeout(() => {

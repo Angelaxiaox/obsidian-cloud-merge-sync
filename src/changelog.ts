@@ -9,6 +9,15 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
 	{
+		version: "1.1.4",
+		date: "2026-12-30",
+		items: [
+			"左侧栏启动时就常驻一个非激活的「同步列表」页签：抽屉顶部下拉列表一开始就能看到并直接切换，不用先点最左侧同步按钮",
+			"收起同步列表时改为切回文件列表页签，不再删除同步列表页签，下拉列表里始终保留入口",
+			"搜索框占位文字改为「搜索文件…」",
+		],
+	},
+	{
 		version: "1.1.3",
 		date: "2026-12-30",
 		items: [

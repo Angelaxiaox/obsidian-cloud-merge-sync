@@ -17,6 +17,40 @@ import type { SyncListMeta } from "../ui/sync-list-view";
 import { SYNC_LIST_VIEW_TYPE } from "../ui/sync-list-view";
 import { ops } from "./ops";
 
+/**
+ * 1.1.4：启动后就在左侧栏预建一个“非激活”的同步列表页签，
+ * 这样抽屉顶部下拉列表一开始就能看到「同步列表」，不用先点最左侧丝带按钮。
+ * 不抢焦点、不展开侧栏，也不影响当前文件列表。
+ */
+export function ensureSyncListLeaf(plugin: CloudMergeSync): void {
+	const ws: any = plugin.app?.workspace;
+	if (!ws) return;
+	try {
+		if ((ws.getLeavesOfType?.(SYNC_LIST_VIEW_TYPE)?.length ?? 0) > 0) return;
+	} catch {
+		/* ignore */
+	}
+	try {
+		if (typeof ws.ensureSideLeaf === "function") {
+			void Promise.resolve(
+				ws.ensureSideLeaf(SYNC_LIST_VIEW_TYPE, "left", { active: false, reveal: false })
+			).catch(() => {});
+			return;
+		}
+	} catch {
+		/* 旧版本没有这个接口就走下面的兜底 */
+	}
+	try {
+		const base = ws.getLeftLeaf?.(false);
+		if (base && typeof ws.createLeafBySplit === "function") {
+			const leaf = ws.createLeafBySplit(base, "vertical", false);
+			void Promise.resolve(leaf?.setViewState?.({ type: SYNC_LIST_VIEW_TYPE, active: false })).catch(() => {});
+		}
+	} catch {
+		/* ignore */
+	}
+}
+
 export function onSyncListChanged(plugin: CloudMergeSync, cb: () => void): () => void {
 	plugin.list.listeners.add(cb);
 	return () => {
@@ -273,11 +307,31 @@ export async function closeSyncListPanel(plugin: CloudMergeSync): Promise<void> 
 	const ws: any = plugin.app?.workspace;
 	if (!ws) return;
 	const leaves: any[] = ws.getLeavesOfType?.(SYNC_LIST_VIEW_TYPE) ?? [];
-	for (const leaf of leaves) {
+	const explorer: any = ws.getLeavesOfType?.("file-explorer")?.[0] ?? null;
+	let switched = false;
+	if (explorer && leaves.length && !leaves.includes(explorer)) {
+		// 1.1.4：切回文件列表页签，同步列表页签保留在左栏页签列表里，下拉菜单随时能切回来
 		try {
-			leaf.detach?.();
+			ws.setActiveLeaf?.(explorer, { focus: false });
+			switched = true;
 		} catch {
 			/* ignore */
+		}
+		try {
+			explorer?.parent?.setActiveLeaf?.(explorer, { focus: false });
+			switched = true;
+		} catch {
+			/* ignore */
+		}
+	}
+	if (!switched) {
+		// 找不到文件列表页签时才退回旧的拆除方式
+		for (const leaf of leaves) {
+			try {
+				leaf.detach?.();
+			} catch {
+				/* ignore */
+			}
 		}
 	}
 	if (!plugin.list.leftSidebarWasOpen) {

@@ -2161,8 +2161,8 @@ var SyncListView = class extends import_obsidian16.ItemView {
     this.tabSynced.onclick = () => this.setTab("synced");
     const searchRow = root.createDiv({ cls: "cms-sync-searchrow" });
     const input = searchRow.createEl("input", { cls: "cms-sync-search", type: "search" });
-    input.placeholder = "\u641C\u7D22\u8DEF\u5F84\u2026";
-    (_g = input.setAttribute) == null ? void 0 : _g.call(input, "aria-label", "\u641C\u7D22\u540C\u6B65\u8DEF\u5F84");
+    input.placeholder = "\u641C\u7D22\u6587\u4EF6\u2026";
+    (_g = input.setAttribute) == null ? void 0 : _g.call(input, "aria-label", "\u641C\u7D22\u540C\u6B65\u6587\u4EF6");
     input.oninput = () => {
       if (this.searchTimer !== null) globalThis.clearTimeout(this.searchTimer);
       this.searchTimer = globalThis.setTimeout(() => {
@@ -3535,6 +3535,15 @@ var import_obsidian19 = require("obsidian");
 
 // src/changelog.ts
 var CHANGELOG = [
+  {
+    version: "1.1.4",
+    date: "2026-12-30",
+    items: [
+      "\u5DE6\u4FA7\u680F\u542F\u52A8\u65F6\u5C31\u5E38\u9A7B\u4E00\u4E2A\u975E\u6FC0\u6D3B\u7684\u300C\u540C\u6B65\u5217\u8868\u300D\u9875\u7B7E\uFF1A\u62BD\u5C49\u9876\u90E8\u4E0B\u62C9\u5217\u8868\u4E00\u5F00\u59CB\u5C31\u80FD\u770B\u5230\u5E76\u76F4\u63A5\u5207\u6362\uFF0C\u4E0D\u7528\u5148\u70B9\u6700\u5DE6\u4FA7\u540C\u6B65\u6309\u94AE",
+      "\u6536\u8D77\u540C\u6B65\u5217\u8868\u65F6\u6539\u4E3A\u5207\u56DE\u6587\u4EF6\u5217\u8868\u9875\u7B7E\uFF0C\u4E0D\u518D\u5220\u9664\u540C\u6B65\u5217\u8868\u9875\u7B7E\uFF0C\u4E0B\u62C9\u5217\u8868\u91CC\u59CB\u7EC8\u4FDD\u7559\u5165\u53E3",
+      "\u641C\u7D22\u6846\u5360\u4F4D\u6587\u5B57\u6539\u4E3A\u300C\u641C\u7D22\u6587\u4EF6\u2026\u300D"
+    ]
+  },
   {
     version: "1.1.3",
     date: "2026-12-30",
@@ -7439,6 +7448,7 @@ async function persist(plugin) {
 var list_exports = {};
 __export(list_exports, {
   closeSyncListPanel: () => closeSyncListPanel,
+  ensureSyncListLeaf: () => ensureSyncListLeaf,
   getPendingSyncItems: () => getPendingSyncItems,
   getSyncListMeta: () => getSyncListMeta,
   getSyncedSyncItems: () => getSyncedSyncItems,
@@ -7451,6 +7461,34 @@ __export(list_exports, {
   toggleSyncListPanel: () => toggleSyncListPanel
 });
 var import_obsidian24 = require("obsidian");
+function ensureSyncListLeaf(plugin) {
+  var _a, _b, _c, _d, _e, _f;
+  const ws = (_a = plugin.app) == null ? void 0 : _a.workspace;
+  if (!ws) return;
+  try {
+    if (((_d = (_c = (_b = ws.getLeavesOfType) == null ? void 0 : _b.call(ws, SYNC_LIST_VIEW_TYPE)) == null ? void 0 : _c.length) != null ? _d : 0) > 0) return;
+  } catch (e) {
+  }
+  try {
+    if (typeof ws.ensureSideLeaf === "function") {
+      void Promise.resolve(
+        ws.ensureSideLeaf(SYNC_LIST_VIEW_TYPE, "left", { active: false, reveal: false })
+      ).catch(() => {
+      });
+      return;
+    }
+  } catch (e) {
+  }
+  try {
+    const base = (_e = ws.getLeftLeaf) == null ? void 0 : _e.call(ws, false);
+    if (base && typeof ws.createLeafBySplit === "function") {
+      const leaf = ws.createLeafBySplit(base, "vertical", false);
+      void Promise.resolve((_f = leaf == null ? void 0 : leaf.setViewState) == null ? void 0 : _f.call(leaf, { type: SYNC_LIST_VIEW_TYPE, active: false })).catch(() => {
+      });
+    }
+  } catch (e) {
+  }
+}
 function onSyncListChanged(plugin, cb) {
   plugin.list.listeners.add(cb);
   return () => {
@@ -7658,19 +7696,35 @@ async function openSyncListPanel(plugin) {
   void ops.refreshRemotePending(plugin, false);
 }
 async function closeSyncListPanel(plugin) {
-  var _a, _b, _c, _d, _e, _f;
+  var _a, _b, _c, _d, _e, _f, _g, _h, _i, _j, _k, _l;
   const ws = (_a = plugin.app) == null ? void 0 : _a.workspace;
   if (!ws) return;
   const leaves = (_c = (_b = ws.getLeavesOfType) == null ? void 0 : _b.call(ws, SYNC_LIST_VIEW_TYPE)) != null ? _c : [];
-  for (const leaf of leaves) {
+  const explorer = (_f = (_e = (_d = ws.getLeavesOfType) == null ? void 0 : _d.call(ws, "file-explorer")) == null ? void 0 : _e[0]) != null ? _f : null;
+  let switched = false;
+  if (explorer && leaves.length && !leaves.includes(explorer)) {
     try {
-      (_d = leaf.detach) == null ? void 0 : _d.call(leaf);
+      (_g = ws.setActiveLeaf) == null ? void 0 : _g.call(ws, explorer, { focus: false });
+      switched = true;
     } catch (e) {
+    }
+    try {
+      (_i = (_h = explorer == null ? void 0 : explorer.parent) == null ? void 0 : _h.setActiveLeaf) == null ? void 0 : _i.call(_h, explorer, { focus: false });
+      switched = true;
+    } catch (e) {
+    }
+  }
+  if (!switched) {
+    for (const leaf of leaves) {
+      try {
+        (_j = leaf.detach) == null ? void 0 : _j.call(leaf);
+      } catch (e) {
+      }
     }
   }
   if (!plugin.list.leftSidebarWasOpen) {
     try {
-      (_f = (_e = ws.leftSplit) == null ? void 0 : _e.collapse) == null ? void 0 : _f.call(_e);
+      (_l = (_k = ws.leftSplit) == null ? void 0 : _k.collapse) == null ? void 0 : _l.call(_k);
     } catch (e) {
     }
   }
@@ -8475,6 +8529,7 @@ var CloudMergeSync = class extends import_obsidian27.Plugin {
     } catch (e) {
     }
     this.app.workspace.onLayoutReady(() => {
+      ensureSyncListLeaf(this);
       void (async () => {
         await this.ensureConnectionState();
         await this.localReconcile("startup");

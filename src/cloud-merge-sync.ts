@@ -201,6 +201,7 @@ export default class CloudMergeSync extends Plugin {
 		}
 
 		this.app.workspace.onLayoutReady(() => {
+			listMod.ensureSyncListLeaf(this);
 			void (async () => {
 				// 启动对账：补回关闭期间的外部改动、校验队列（A3），离线可执行
 				await this.ensureConnectionState();
