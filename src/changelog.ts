@@ -9,6 +9,14 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
 	{
+		version: "1.1.8",
+		date: "2026-12-30",
+		items: [
+			"待同步列表恢复按路径正序排列，和同步处理顺序一致，条目从列表顶部依次往下同步移除",
+			"更新完成弹窗文案调整：标题「更新已就绪」，正文「Cloud Merge Sync 已更新至 x.y.z，重启 Obsidian 后生效。」，副提示改为「请完全退出 Obsidian（iPad / iPhone 可从后台划掉），再重新打开。」，次按钮改为「稍后」",
+		],
+	},
+	{
 		version: "1.1.7",
 		date: "2026-12-30",
 		items: [

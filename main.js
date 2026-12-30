@@ -1636,11 +1636,11 @@ var UpdateReadyModal = class extends import_obsidian12.Modal {
     (_d = (_c = this.modalEl) == null ? void 0 : _c.addClass) == null ? void 0 : _d.call(_c, "cms-update");
     const el = this.contentEl;
     el.empty();
-    el.createEl("h3", { text: "\u66F4\u65B0\u5DF2\u4E0B\u8F7D" });
-    el.createEl("p", { text: `Cloud Merge Sync ${this.version} \u5DF2\u7ECF\u5199\u597D\u4E86\uFF0C\u91CD\u542F Obsidian \u540E\u751F\u6548\u3002` });
+    el.createEl("h3", { text: "\u66F4\u65B0\u5DF2\u5C31\u7EEA" });
+    el.createEl("p", { text: `Cloud Merge Sync \u5DF2\u66F4\u65B0\u81F3 ${this.version}\uFF0C\u91CD\u542F Obsidian \u540E\u751F\u6548\u3002` });
     el.createEl("p", {
       cls: "cms-update-hint",
-      text: "\u91CD\u542F\u65B9\u6CD5\uFF1A\u5B8C\u5168\u9000\u51FA Obsidian\uFF08iPad / iPhone \u4ECE\u540E\u53F0\u5212\u6389\uFF09\uFF0C\u518D\u91CD\u65B0\u6253\u5F00\u3002"
+      text: "\u8BF7\u5B8C\u5168\u9000\u51FA Obsidian\uFF08iPad / iPhone \u53EF\u4ECE\u540E\u53F0\u5212\u6389\uFF09\uFF0C\u518D\u91CD\u65B0\u6253\u5F00\u3002"
     });
     const foot = el.createDiv({ cls: "cms-update-foot" });
     const reload = foot.createEl("button", { text: "\u7ACB\u5373\u91CD\u542F", cls: "mod-cta" });
@@ -1650,10 +1650,10 @@ var UpdateReadyModal = class extends import_obsidian12.Modal {
         const done = (_b2 = (_a2 = this.app.commands) == null ? void 0 : _a2.executeCommandById) == null ? void 0 : _b2.call(_a2, "app:reload");
         if (done !== true) throw new Error("reload command unavailable");
       } catch (e) {
-        new import_obsidian12.Notice("\u81EA\u52A8\u91CD\u542F\u4E0D\u53EF\u7528\uFF1A\u8BF7\u5B8C\u5168\u9000\u51FA Obsidian\uFF08iPad/iPhone \u4ECE\u540E\u53F0\u5212\u6389\uFF09\u518D\u91CD\u65B0\u6253\u5F00", 1e4);
+        new import_obsidian12.Notice("\u5F53\u524D\u73AF\u5883\u4E0D\u652F\u6301\u81EA\u52A8\u91CD\u542F\uFF0C\u8BF7\u624B\u52A8\u9000\u51FA Obsidian \u540E\u91CD\u65B0\u6253\u5F00", 1e4);
       }
     };
-    const ok = foot.createEl("button", { text: "\u7A0D\u540E\u518D\u8BF4" });
+    const ok = foot.createEl("button", { text: "\u7A0D\u540E" });
     ok.onclick = () => this.close();
   }
   onClose() {
@@ -3040,7 +3040,7 @@ function buildPendingSyncItems(input) {
   return Array.from(map.values()).sort((a, b) => {
     const r = PENDING_RANK[a.kind] - PENDING_RANK[b.kind];
     if (r !== 0) return r;
-    return b.path.localeCompare(a.path, "zh-Hans-CN");
+    return a.path.localeCompare(b.path, "zh-Hans-CN");
   });
 }
 function buildSyncedSyncItems(files, pendingPaths, query = "", offset = 0, limit = 100) {
@@ -3487,6 +3487,14 @@ var import_obsidian19 = require("obsidian");
 
 // src/changelog.ts
 var CHANGELOG = [
+  {
+    version: "1.1.8",
+    date: "2026-12-30",
+    items: [
+      "\u5F85\u540C\u6B65\u5217\u8868\u6062\u590D\u6309\u8DEF\u5F84\u6B63\u5E8F\u6392\u5217\uFF0C\u548C\u540C\u6B65\u5904\u7406\u987A\u5E8F\u4E00\u81F4\uFF0C\u6761\u76EE\u4ECE\u5217\u8868\u9876\u90E8\u4F9D\u6B21\u5F80\u4E0B\u540C\u6B65\u79FB\u9664",
+      "\u66F4\u65B0\u5B8C\u6210\u5F39\u7A97\u6587\u6848\u8C03\u6574\uFF1A\u6807\u9898\u300C\u66F4\u65B0\u5DF2\u5C31\u7EEA\u300D\uFF0C\u6B63\u6587\u300CCloud Merge Sync \u5DF2\u66F4\u65B0\u81F3 x.y.z\uFF0C\u91CD\u542F Obsidian \u540E\u751F\u6548\u3002\u300D\uFF0C\u526F\u63D0\u793A\u6539\u4E3A\u300C\u8BF7\u5B8C\u5168\u9000\u51FA Obsidian\uFF08iPad / iPhone \u53EF\u4ECE\u540E\u53F0\u5212\u6389\uFF09\uFF0C\u518D\u91CD\u65B0\u6253\u5F00\u3002\u300D\uFF0C\u6B21\u6309\u94AE\u6539\u4E3A\u300C\u7A0D\u540E\u300D"
+    ]
+  },
   {
     version: "1.1.7",
     date: "2026-12-30",
@@ -4366,10 +4374,10 @@ async function checkUpdate(plugin, silent, manual = false) {
       try {
         new UpdateReadyModal(plugin, remote).open();
       } catch (e) {
-        new import_obsidian19.Notice(`\u63D2\u4EF6\u5DF2\u66F4\u65B0\u5230 ${remote}\uFF0C\u91CD\u542F Obsidian \u540E\u751F\u6548`, 1e4);
+        new import_obsidian19.Notice(`\u5DF2\u4E0B\u8F7D\u65B0\u7248\u672C ${remote}\uFF0C\u91CD\u542F Obsidian \u540E\u751F\u6548`, 1e4);
       }
     } else {
-      new import_obsidian19.Notice(`\u63D2\u4EF6\u5DF2\u66F4\u65B0\u5230 ${remote}\uFF0C\u91CD\u542F Obsidian \u540E\u751F\u6548`, 1e4);
+      new import_obsidian19.Notice(`\u5DF2\u4E0B\u8F7D\u65B0\u7248\u672C ${remote}\uFF0C\u91CD\u542F Obsidian \u540E\u751F\u6548`, 1e4);
     }
   } catch (e) {
     if (!silent || plugin.updates.userClicked) {

@@ -16,11 +16,11 @@ export class UpdateReadyModal extends Modal {
 		this.modalEl?.addClass?.("cms-update");
 		const el = this.contentEl;
 		el.empty();
-		el.createEl("h3", { text: "更新已下载" });
-		el.createEl("p", { text: `Cloud Merge Sync ${this.version} 已经写好了，重启 Obsidian 后生效。` });
+		el.createEl("h3", { text: "更新已就绪" });
+		el.createEl("p", { text: `Cloud Merge Sync 已更新至 ${this.version}，重启 Obsidian 后生效。` });
 		el.createEl("p", {
 			cls: "cms-update-hint",
-			text: "重启方法：完全退出 Obsidian（iPad / iPhone 从后台划掉），再重新打开。",
+			text: "请完全退出 Obsidian（iPad / iPhone 可从后台划掉），再重新打开。",
 		});
 		const foot = el.createDiv({ cls: "cms-update-foot" });
 		const reload = foot.createEl("button", { text: "立即重启", cls: "mod-cta" });
@@ -29,10 +29,10 @@ export class UpdateReadyModal extends Modal {
 				const done = (this.app as any).commands?.executeCommandById?.("app:reload");
 				if (done !== true) throw new Error("reload command unavailable");
 			} catch {
-				new Notice("自动重启不可用：请完全退出 Obsidian（iPad/iPhone 从后台划掉）再重新打开", 10000);
+				new Notice("当前环境不支持自动重启，请手动退出 Obsidian 后重新打开", 10000);
 			}
 		};
-		const ok = foot.createEl("button", { text: "稍后再说" });
+		const ok = foot.createEl("button", { text: "稍后" });
 		ok.onclick = () => this.close();
 	}
 

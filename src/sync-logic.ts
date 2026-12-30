@@ -940,8 +940,8 @@ export function buildPendingSyncItems(input: PendingSyncInput): PendingSyncItem[
 	return Array.from(map.values()).sort((a, b) => {
 		const r = PENDING_RANK[a.kind] - PENDING_RANK[b.kind];
 		if (r !== 0) return r;
-		// 1.1.7：同类型默认按路径倒序，同步过程中列表顶部内容会随处理变化
-		return b.path.localeCompare(a.path, "zh-Hans-CN");
+		// 1.1.8：按路径正序排列，和同步处理顺序一致，条目从列表顶部依次往下消失
+		return a.path.localeCompare(b.path, "zh-Hans-CN");
 	});
 }
 
