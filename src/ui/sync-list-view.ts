@@ -111,6 +111,7 @@ export class SyncListView extends ItemView {
 	private clearBtn: any = null;
 	private hintEl: any = null;
 	private listEl: any = null;
+	private footEl: any = null;
 	private footText: any = null;
 
 	constructor(leaf: any, host: SyncListHost) {
@@ -170,10 +171,12 @@ export class SyncListView extends ItemView {
 		const headRow = head.createDiv({ cls: "cms-sync-headrow" });
 		this.summaryEl = headRow.createDiv({ cls: "cms-sync-summary" });
 		this.pillEl = headRow.createEl("span", { cls: "cms-sync-pill" });
-		this.progressEl = head.createDiv({ cls: "cms-sync-progress" });
 
+		// 1.1.12：进度条和按钮共用同一行——待命时显示按钮，同步中同一位置换成进度文字，
+		// 既不重复一行、也不留空白占位，面板高度始终不变。
 		const actions = head.createDiv({ cls: "cms-sync-actions" });
 		this.actionsEl = actions;
+		this.progressEl = actions.createDiv({ cls: "cms-sync-progress" });
 		this.syncBtn = actions.createEl("button", { cls: "cms-sync-now mod-cta", text: "立即同步" });
 		this.syncBtn.onclick = () => {
 			if (this.host.getSyncListMeta().syncing) return;
@@ -218,6 +221,7 @@ export class SyncListView extends ItemView {
 
 		this.listEl = root.createDiv({ cls: "cms-sync-list" });
 		const foot = root.createDiv({ cls: "cms-sync-foot" });
+		this.footEl = foot;
 		this.footText = foot.createEl("span", { cls: "cms-sync-foottext" });
 	}
 
@@ -289,25 +293,23 @@ export class SyncListView extends ItemView {
 			this.pillEl.setText(text);
 		}
 		if (this.summaryEl) {
-			const parts = [`待同步 ${meta.pendingCount}`, `已同步 ${meta.syncedCount}`];
-			if (meta.conflictCount) parts.push(`冲突 ${meta.conflictCount}`);
-			if (meta.failedCount) parts.push(`失败 ${meta.failedCount}`);
+			// 1.1.12：待同步/已同步数量只留在页签里；失败/冲突由操作行对应按钮显示；
+			// 顶部摘要只保留「上次同步时间」，避免同一组数字出现三四遍。
 			const last = meta.lastSync ? `上次同步 ${formatSyncListTime(meta.lastSync)}` : "从未同步";
-			this.summaryEl.setText(parts.join(" · ") + "｜" + last);
+			this.summaryEl.setText(last);
 		}
 		if (this.progressEl) {
-			// 1.1.11：进度行始终保留占位（空闲时为空字符串），同步开始/结束时面板不上下跳动
+			// 同步中：进度行放在按钮同一行；待命时隐藏，由「立即同步」按钮占位
 			const prog = meta.syncing ? meta.progressText || "同步中…" : "";
 			this.progressEl.setText(prog);
-			this.progressEl.style.display = "";
+			this.progressEl.style.display = prog ? "flex" : "none";
 		}
 		if (this.syncBtn) {
 			this.syncBtn.setText("立即同步");
 			this.syncBtn.disabled = !!meta.syncing || !meta.configured;
-			// 1.1.2：同步中不再摆一条大「同步中…」按钮，改由顶部同步图标闪烁提示
-			// 1.1.11：用 visibility 隐藏而不是 display:none，保留按钮高度，避免同步开始/结束后整块布局位移闪动
-			this.syncBtn.style.display = "";
-			this.syncBtn.style.visibility = meta.syncing ? "hidden" : "";
+			// 同步中按钮让位给同一行的进度文字，行高由 .cms-sync-actions 固定住，不产生布局跳动
+			this.syncBtn.style.display = meta.syncing ? "none" : "";
+			this.syncBtn.style.visibility = "";
 		}
 		if (this.conflictBtn) {
 			this.conflictBtn.setText(`冲突 ${meta.conflictCount}`);
@@ -317,13 +319,7 @@ export class SyncListView extends ItemView {
 			this.failedBtn.setText(`失败 ${meta.failedCount}`);
 			this.failedBtn.style.display = meta.failedCount ? "" : "none";
 		}
-		if (this.actionsEl) {
-			const anyVisible =
-				(this.syncBtn && this.syncBtn.style.display !== "none") ||
-				(this.conflictBtn && this.conflictBtn.style.display !== "none") ||
-				(this.failedBtn && this.failedBtn.style.display !== "none");
-			this.actionsEl.style.display = anyVisible ? "" : "none";
-		}
+		if (this.actionsEl) this.actionsEl.style.display = "";
 	}
 
 	private renderTabs(meta: SyncListMeta): void {
@@ -371,7 +367,8 @@ export class SyncListView extends ItemView {
 			wrap.setAttribute?.("title", `${fp.path} · ${fp.percent}%`);
 			return;
 		} else if (meta.syncing) {
-			text = "同步进行中，结束后自动检查云端更新";
+			// 顶部摘要胶囊 + 进度行已经说明同步中，这里不再重复一行提示
+			text = "";
 		} else if (meta.remoteLoading) {
 			text = "正在检查云端更新…";
 		} else if (meta.remoteError) {
@@ -380,7 +377,8 @@ export class SyncListView extends ItemView {
 		} else if (meta.remoteCheckedAt) {
 			text = `云端已检查 ${formatSyncListTime(meta.remoteCheckedAt)}`;
 		} else {
-			text = "云端状态未检查";
+			// 空闲且没有检查记录时不重复写状态，行高由 CSS min-height 固定
+			text = "";
 		}
 		this.hintEl.className = cls;
 		this.hintEl.setText(text);
@@ -466,15 +464,23 @@ export class SyncListView extends ItemView {
 		}
 	}
 
-	private renderFoot(meta: SyncListMeta): void {
-		if (this.footText) {
-			if (this.activeTab === "pending") {
-				const n = this.host.getPendingSyncItems(this.query).length;
-				this.footText.setText(`待同步 ${n} 个${this.query ? "（已按搜索过滤）" : ""}`);
-			} else {
-				const res = this.host.getSyncedSyncItems(this.query, 0, 1);
-				this.footText.setText(`已同步 ${res.total} 个${this.query ? "（已按搜索过滤）" : ""}`);
-			}
+	private renderFoot(_meta: SyncListMeta): void {
+		if (!this.footText || !this.footEl) return;
+		const q = String(this.query || "").trim();
+		// 1.1.12：数量已经在页签里，平时不再在面板底部重复显示「待同步 N 个」；
+		// 只有搜索时才显示筛选结果数量。
+		if (!q) {
+			this.footText.setText("");
+			this.footEl.style.display = "none";
+			return;
+		}
+		this.footEl.style.display = "";
+		if (this.activeTab === "pending") {
+			const n = this.host.getPendingSyncItems(this.query).length;
+			this.footText.setText(`搜索：待同步 ${n} 个`);
+		} else {
+			const res = this.host.getSyncedSyncItems(this.query, 0, 1);
+			this.footText.setText(`搜索：已同步 ${res.total} 个`);
 		}
 	}
 }

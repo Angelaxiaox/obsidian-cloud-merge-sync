@@ -160,6 +160,10 @@ export function paintExplorerStatus(plugin: CloudMergeSync, text: string) : void
 		ops.attachExplorerStatus(plugin);
 		const el: any = plugin.status.explorerStatusEl;
 		if (!el) return;
+		// 1.1.12：同步列表面板已经展示完整状态，面板开着时不再在文件树底栏重复一份
+		const hide = ops.syncListPanelVisible(plugin);
+		if (el.style) el.style.display = hide ? "none" : "";
+		if (hide) return;
 		// 底栏只显示「云同步 ·」后面的短句，更省地方
 		const short = text.replace(/^云同步 · /, "");
 		ops.writeExplorerStatus(plugin, el, short);
@@ -208,6 +212,14 @@ export function attachExplorerStatus(plugin: CloudMergeSync) : void {
 				};
 			} catch {
 				/* ignore */
+			}
+		}
+		if (el) {
+			const hide = ops.syncListPanelVisible(plugin);
+			if (el.style) el.style.display = hide ? "none" : "";
+			if (hide) {
+				ops.ensureExplorerStatusObserver(plugin);
+				return;
 			}
 		}
 		if (el && plugin.status.lastStatusText) {

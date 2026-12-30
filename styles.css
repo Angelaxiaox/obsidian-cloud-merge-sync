@@ -582,10 +582,14 @@ body.is-mobile .cms-search-list { min-height: 0; max-height: none; }
 }
 
 .cms-sync-progress {
+	flex: 1 1 auto;
+	min-width: 0;
+	min-height: 32px;
+	display: flex;
+	align-items: center;
 	color: var(--text-accent, var(--interactive-accent));
-	font-size: 0.76em;
+	font-size: 0.78em;
 	line-height: 1.4;
-	min-height: 1.4em;
 	white-space: nowrap;
 	overflow: hidden;
 	text-overflow: ellipsis;
@@ -594,7 +598,9 @@ body.is-mobile .cms-search-list { min-height: 0; max-height: none; }
 .cms-sync-actions {
 	display: flex;
 	flex-wrap: wrap;
+	align-items: center;
 	gap: 6px;
+	min-height: 32px;
 }
 .cms-sync-actions button {
 	width: auto !important;
@@ -802,6 +808,8 @@ body.is-mobile .cms-search-list { min-height: 0; max-height: none; }
 
 /* 触屏：加大可点区域，列表行更松一点 */
 body.is-mobile .cms-sync-list .cms-sync-row { padding: 8px 4px !important; }
+body.is-mobile .cms-sync-actions { min-height: 36px; }
+body.is-mobile .cms-sync-progress { min-height: 36px; }
 body.is-mobile .cms-sync-actions button,
 body.is-mobile .cms-sync-tab { min-height: 36px; height: 36px; }
 body.is-mobile .cms-sync-searchrow input.cms-sync-search { height: 36px; min-height: 36px; }

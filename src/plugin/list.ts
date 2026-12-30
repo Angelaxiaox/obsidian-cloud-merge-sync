@@ -141,18 +141,16 @@ export function getSyncedSyncItems(
 }
 
 /**
- * 面板里的进度：当前阶段进度 + 总队列待同步数一起写清楚。
- * 例如「下载阶段 133 / 534 · 队列待同步 5198 · 419KB/s」，
- * 避免阶段总数 534 和总队列 5000+ 看起来对不上。
+ * 面板里的进度：只显示当前阶段进度和网速。
+ * 总待同步数交给页签「待同步 N」，这里不再重复「队列待同步 N」。
  */
-function formatSyncListProgress(plugin: CloudMergeSync, queuePendingCount: number): string {
+function formatSyncListProgress(plugin: CloudMergeSync): string {
 	const p = plugin.run.progress;
 	if (!p.phase) return "";
 	const label = p.phase === "push" ? "上传" : p.phase === "scan" ? "扫描" : "下载";
 	const done = Math.max(0, Number(p.done) || 0);
 	const total = Math.max(0, Number(p.total) || 0);
 	let text = `${label}阶段 ${done} / ${total}`;
-	if (queuePendingCount > 0) text += ` · 队列待同步 ${queuePendingCount}`;
 	if (p.phase !== "scan") {
 		const sp = ops.displaySpeedBps(plugin);
 		const spText = sp != null && Number.isFinite(sp) && sp > 0 ? formatSpeed(sp) : "";
@@ -192,7 +190,7 @@ export function getSyncListMeta(plugin: CloudMergeSync): SyncListMeta {
 		remoteCheckedAt: plugin.list.remoteCheckedAt,
 		remoteLoading: plugin.list.remoteLoading,
 		remoteError: plugin.list.remoteError,
-		progressText: formatSyncListProgress(plugin, pending.length),
+		progressText: formatSyncListProgress(plugin),
 		currentFile,
 	};
 }
@@ -329,6 +327,7 @@ export async function openSyncListPanel(plugin: CloudMergeSync): Promise<void> {
 		/* ignore */
 	}
 	ops.notifySyncListChanged(plugin);
+	ops.paintExplorerStatus(plugin, plugin.status.lastStatusText || "");
 	void ops.refreshRemotePending(plugin, false);
 }
 
@@ -372,6 +371,7 @@ export async function closeSyncListPanel(plugin: CloudMergeSync): Promise<void> 
 		}
 	}
 	ops.notifySyncListChanged(plugin);
+	ops.paintExplorerStatus(plugin, plugin.status.lastStatusText || "");
 }
 
 export async function toggleSyncListPanel(plugin: CloudMergeSync): Promise<void> {

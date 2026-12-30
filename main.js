@@ -2102,6 +2102,7 @@ var SyncListView = class extends import_obsidian16.ItemView {
     this.clearBtn = null;
     this.hintEl = null;
     this.listEl = null;
+    this.footEl = null;
     this.footText = null;
     this.host = host;
   }
@@ -2150,9 +2151,9 @@ var SyncListView = class extends import_obsidian16.ItemView {
     const headRow = head.createDiv({ cls: "cms-sync-headrow" });
     this.summaryEl = headRow.createDiv({ cls: "cms-sync-summary" });
     this.pillEl = headRow.createEl("span", { cls: "cms-sync-pill" });
-    this.progressEl = head.createDiv({ cls: "cms-sync-progress" });
     const actions = head.createDiv({ cls: "cms-sync-actions" });
     this.actionsEl = actions;
+    this.progressEl = actions.createDiv({ cls: "cms-sync-progress" });
     this.syncBtn = actions.createEl("button", { cls: "cms-sync-now mod-cta", text: "\u7ACB\u5373\u540C\u6B65" });
     this.syncBtn.onclick = () => {
       if (this.host.getSyncListMeta().syncing) return;
@@ -2194,6 +2195,7 @@ var SyncListView = class extends import_obsidian16.ItemView {
     this.hintEl = root.createDiv({ cls: "cms-sync-hint" });
     this.listEl = root.createDiv({ cls: "cms-sync-list" });
     const foot = root.createDiv({ cls: "cms-sync-foot" });
+    this.footEl = foot;
     this.footText = foot.createEl("span", { cls: "cms-sync-foottext" });
   }
   setTab(tab) {
@@ -2260,22 +2262,19 @@ var SyncListView = class extends import_obsidian16.ItemView {
       this.pillEl.setText(text);
     }
     if (this.summaryEl) {
-      const parts = [`\u5F85\u540C\u6B65 ${meta.pendingCount}`, `\u5DF2\u540C\u6B65 ${meta.syncedCount}`];
-      if (meta.conflictCount) parts.push(`\u51B2\u7A81 ${meta.conflictCount}`);
-      if (meta.failedCount) parts.push(`\u5931\u8D25 ${meta.failedCount}`);
       const last = meta.lastSync ? `\u4E0A\u6B21\u540C\u6B65 ${formatSyncListTime(meta.lastSync)}` : "\u4ECE\u672A\u540C\u6B65";
-      this.summaryEl.setText(parts.join(" \xB7 ") + "\uFF5C" + last);
+      this.summaryEl.setText(last);
     }
     if (this.progressEl) {
       const prog = meta.syncing ? meta.progressText || "\u540C\u6B65\u4E2D\u2026" : "";
       this.progressEl.setText(prog);
-      this.progressEl.style.display = "";
+      this.progressEl.style.display = prog ? "flex" : "none";
     }
     if (this.syncBtn) {
       this.syncBtn.setText("\u7ACB\u5373\u540C\u6B65");
       this.syncBtn.disabled = !!meta.syncing || !meta.configured;
-      this.syncBtn.style.display = "";
-      this.syncBtn.style.visibility = meta.syncing ? "hidden" : "";
+      this.syncBtn.style.display = meta.syncing ? "none" : "";
+      this.syncBtn.style.visibility = "";
     }
     if (this.conflictBtn) {
       this.conflictBtn.setText(`\u51B2\u7A81 ${meta.conflictCount}`);
@@ -2285,10 +2284,7 @@ var SyncListView = class extends import_obsidian16.ItemView {
       this.failedBtn.setText(`\u5931\u8D25 ${meta.failedCount}`);
       this.failedBtn.style.display = meta.failedCount ? "" : "none";
     }
-    if (this.actionsEl) {
-      const anyVisible = this.syncBtn && this.syncBtn.style.display !== "none" || this.conflictBtn && this.conflictBtn.style.display !== "none" || this.failedBtn && this.failedBtn.style.display !== "none";
-      this.actionsEl.style.display = anyVisible ? "" : "none";
-    }
+    if (this.actionsEl) this.actionsEl.style.display = "";
   }
   renderTabs(meta) {
     if (this.tabPending) {
@@ -2334,7 +2330,7 @@ var SyncListView = class extends import_obsidian16.ItemView {
       (_c = wrap.setAttribute) == null ? void 0 : _c.call(wrap, "title", `${fp.path} \xB7 ${fp.percent}%`);
       return;
     } else if (meta.syncing) {
-      text = "\u540C\u6B65\u8FDB\u884C\u4E2D\uFF0C\u7ED3\u675F\u540E\u81EA\u52A8\u68C0\u67E5\u4E91\u7AEF\u66F4\u65B0";
+      text = "";
     } else if (meta.remoteLoading) {
       text = "\u6B63\u5728\u68C0\u67E5\u4E91\u7AEF\u66F4\u65B0\u2026";
     } else if (meta.remoteError) {
@@ -2343,7 +2339,7 @@ var SyncListView = class extends import_obsidian16.ItemView {
     } else if (meta.remoteCheckedAt) {
       text = `\u4E91\u7AEF\u5DF2\u68C0\u67E5 ${formatSyncListTime(meta.remoteCheckedAt)}`;
     } else {
-      text = "\u4E91\u7AEF\u72B6\u6001\u672A\u68C0\u67E5";
+      text = "";
     }
     this.hintEl.className = cls;
     this.hintEl.setText(text);
@@ -2426,15 +2422,21 @@ var SyncListView = class extends import_obsidian16.ItemView {
     } catch (e) {
     }
   }
-  renderFoot(meta) {
-    if (this.footText) {
-      if (this.activeTab === "pending") {
-        const n = this.host.getPendingSyncItems(this.query).length;
-        this.footText.setText(`\u5F85\u540C\u6B65 ${n} \u4E2A${this.query ? "\uFF08\u5DF2\u6309\u641C\u7D22\u8FC7\u6EE4\uFF09" : ""}`);
-      } else {
-        const res = this.host.getSyncedSyncItems(this.query, 0, 1);
-        this.footText.setText(`\u5DF2\u540C\u6B65 ${res.total} \u4E2A${this.query ? "\uFF08\u5DF2\u6309\u641C\u7D22\u8FC7\u6EE4\uFF09" : ""}`);
-      }
+  renderFoot(_meta) {
+    if (!this.footText || !this.footEl) return;
+    const q = String(this.query || "").trim();
+    if (!q) {
+      this.footText.setText("");
+      this.footEl.style.display = "none";
+      return;
+    }
+    this.footEl.style.display = "";
+    if (this.activeTab === "pending") {
+      const n = this.host.getPendingSyncItems(this.query).length;
+      this.footText.setText(`\u641C\u7D22\uFF1A\u5F85\u540C\u6B65 ${n} \u4E2A`);
+    } else {
+      const res = this.host.getSyncedSyncItems(this.query, 0, 1);
+      this.footText.setText(`\u641C\u7D22\uFF1A\u5DF2\u540C\u6B65 ${res.total} \u4E2A`);
     }
   }
 };
@@ -3531,6 +3533,14 @@ var import_obsidian19 = require("obsidian");
 
 // src/changelog.ts
 var CHANGELOG = [
+  {
+    version: "1.1.12",
+    date: "2026-12-30",
+    items: [
+      "\u540C\u6B65\u5217\u8868\u9762\u677F\u51CF\u91CD\uFF1A\u9876\u90E8\u6458\u8981\u53EA\u7559\u4E0A\u6B21\u540C\u6B65\u65F6\u95F4\uFF0C\u5F85\u540C\u6B65/\u5DF2\u540C\u6B65\u6570\u91CF\u53EA\u770B\u9875\u7B7E\uFF1B\u540C\u6B65\u8FDB\u5EA6\u4E0D\u518D\u91CD\u590D\u961F\u5217\u5F85\u540C\u6B65\u6570\uFF0C\u5E76\u4E14\u548C\u300C\u7ACB\u5373\u540C\u6B65\u300D\u6309\u94AE\u5171\u7528\u540C\u4E00\u884C\uFF0C\u4E0D\u518D\u591A\u4E00\u884C\u4E5F\u4E0D\u7559\u7A7A\u767D",
+      "\u9762\u677F\u5E73\u65F6\u4E0D\u518D\u5728\u5E95\u90E8\u91CD\u590D\u663E\u793A\u300C\u5F85\u540C\u6B65 N \u4E2A\u300D\uFF0C\u53EA\u6709\u641C\u7D22\u65F6\u624D\u663E\u793A\u7B5B\u9009\u7ED3\u679C\u6570\u91CF\uFF1B\u6253\u5F00\u540C\u6B65\u5217\u8868\u65F6\uFF0C\u6587\u4EF6\u5217\u8868\u5E95\u90E8\u7684\u540C\u6B65\u72B6\u6001\u884C\u4F1A\u81EA\u52A8\u9690\u85CF\uFF0C\u5207\u56DE\u6587\u4EF6\u5217\u8868\u518D\u663E\u793A"
+    ]
+  },
   {
     version: "1.1.11",
     date: "2026-12-30",
@@ -7353,6 +7363,9 @@ function paintExplorerStatus(plugin, text) {
     ops.attachExplorerStatus(plugin);
     const el = plugin.status.explorerStatusEl;
     if (!el) return;
+    const hide = ops.syncListPanelVisible(plugin);
+    if (el.style) el.style.display = hide ? "none" : "";
+    if (hide) return;
     const short = text.replace(/^云同步 · /, "");
     ops.writeExplorerStatus(plugin, el, short);
     ops.applyExplorerStatusClasses(plugin, el, short);
@@ -7398,6 +7411,14 @@ function attachExplorerStatus(plugin) {
           void ops.toggleSyncListPanel(plugin);
         };
       } catch (e) {
+      }
+    }
+    if (el) {
+      const hide = ops.syncListPanelVisible(plugin);
+      if (el.style) el.style.display = hide ? "none" : "";
+      if (hide) {
+        ops.ensureExplorerStatusObserver(plugin);
+        return;
       }
     }
     if (el && plugin.status.lastStatusText) {
@@ -7786,14 +7807,13 @@ function getSyncedSyncItems(plugin, query = "", offset = 0, limit = 100) {
   const pending = new Set(buildPendingSyncItems(pendingListInput(plugin)).map((i) => i.path));
   return buildSyncedSyncItems(plugin.index.files, pending, query, offset, limit);
 }
-function formatSyncListProgress(plugin, queuePendingCount) {
+function formatSyncListProgress(plugin) {
   const p = plugin.run.progress;
   if (!p.phase) return "";
   const label = p.phase === "push" ? "\u4E0A\u4F20" : p.phase === "scan" ? "\u626B\u63CF" : "\u4E0B\u8F7D";
   const done = Math.max(0, Number(p.done) || 0);
   const total = Math.max(0, Number(p.total) || 0);
   let text = `${label}\u9636\u6BB5 ${done} / ${total}`;
-  if (queuePendingCount > 0) text += ` \xB7 \u961F\u5217\u5F85\u540C\u6B65 ${queuePendingCount}`;
   if (p.phase !== "scan") {
     const sp = ops.displaySpeedBps(plugin);
     const spText = sp != null && Number.isFinite(sp) && sp > 0 ? formatSpeed(sp) : "";
@@ -7830,7 +7850,7 @@ function getSyncListMeta(plugin) {
     remoteCheckedAt: plugin.list.remoteCheckedAt,
     remoteLoading: plugin.list.remoteLoading,
     remoteError: plugin.list.remoteError,
-    progressText: formatSyncListProgress(plugin, pending.length),
+    progressText: formatSyncListProgress(plugin),
     currentFile
   };
 }
@@ -7950,6 +7970,7 @@ async function openSyncListPanel(plugin) {
   } catch (e) {
   }
   ops.notifySyncListChanged(plugin);
+  ops.paintExplorerStatus(plugin, plugin.status.lastStatusText || "");
   void ops.refreshRemotePending(plugin, false);
 }
 async function closeSyncListPanel(plugin) {
@@ -7986,6 +8007,7 @@ async function closeSyncListPanel(plugin) {
     }
   }
   ops.notifySyncListChanged(plugin);
+  ops.paintExplorerStatus(plugin, plugin.status.lastStatusText || "");
 }
 async function toggleSyncListPanel(plugin) {
   if (ops.syncListPanelVisible(plugin)) await ops.closeSyncListPanel(plugin);
