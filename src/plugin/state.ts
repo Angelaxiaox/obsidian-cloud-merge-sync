@@ -276,6 +276,32 @@ export function createFailureState(): FailureState {
 	};
 }
 
+/** 1.1.0：同步列表面板（左侧栏视图）与远端待下载只读缓存 */
+export type SyncListState = {
+	listeners: Set<() => void>;
+	notifyTimer: number | null;
+	failedReasons: Record<string, string>;
+	remoteEntries: any[];
+	remoteCheckedAt: number;
+	remoteError: string;
+	remoteLoading: boolean;
+	/** 打开同步列表前左侧栏是否本来就展开：收起时据此决定要不要把左栏一起折叠 */
+	leftSidebarWasOpen: boolean;
+};
+
+export function createSyncListState(): SyncListState {
+	return {
+		listeners: new Set(),
+		notifyTimer: null,
+		failedReasons: {},
+		remoteEntries: [],
+		remoteCheckedAt: 0,
+		remoteError: "",
+		remoteLoading: false,
+		leftSidebarWasOpen: true,
+	};
+}
+
 export type UpdateState = {
 	latestRemote: { version: string; checkedAt: number };
 	remoteNotes: string[];

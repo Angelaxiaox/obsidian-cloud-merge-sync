@@ -80,6 +80,8 @@ export interface FileRec {
 	mtime: number;
 	/** 文件字节数，用于外部改名时按大小粗筛；老记录可能没有 */
 	size?: number;
+	/** 1.1.0：最近一次和服务器确认同步的本地时间（只存 data.json，不上传） */
+	syncedAt?: number;
 }
 
 /** 类型化的待删意图：文件/目录分开，增量轮不扫全树也能正确处理 */

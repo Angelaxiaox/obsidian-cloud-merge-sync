@@ -1,6 +1,7 @@
 import { Plugin, Notice, TFile } from "obsidian";
 import { ChangelogEntry } from "./changelog";
-import { type CompactProgressPart } from "./sync-logic";
+import { type CompactProgressPart, type PendingSyncItem, type SyncedSyncItem } from "./sync-logic";
+import type { SyncListMeta } from "./ui/sync-list-view";
 import {
 	DEFAULTS,
 	type SyncSettings,
@@ -10,6 +11,7 @@ import {
 	makeDeviceId,
 } from "./types";
 import { NoteSearchModal, SyncSettingTab } from "./ui";
+import { SyncListView, SYNC_LIST_VIEW_TYPE } from "./ui/sync-list-view";
 import * as errors from "./plugin/errors";
 import * as events from "./plugin/events";
 import * as tokens from "./plugin/tokens";
@@ -20,6 +22,7 @@ import * as push from "./plugin/push";
 import * as conflictMod from "./plugin/conflict";
 import * as statusMod from "./plugin/status";
 import * as persist from "./plugin/persist";
+import * as listMod from "./plugin/list";
 import "./plugin/bind-ops";
 import {
 	createIndexState,
@@ -31,6 +34,7 @@ import {
 	createStatusState,
 	createGuardState,
 	createFailureState,
+	createSyncListState,
 	createUpdateState,
 	type IndexState,
 	type QueueState,
@@ -41,6 +45,7 @@ import {
 	type StatusState,
 	type GuardState,
 	type FailureState,
+	type SyncListState,
 	type UpdateState,
 } from "./plugin/state";
 
@@ -55,6 +60,7 @@ export default class CloudMergeSync extends Plugin {
 	status: StatusState = createStatusState();
 	guards: GuardState = createGuardState();
 	failures: FailureState = createFailureState();
+	list: SyncListState = createSyncListState();
 	updates: UpdateState = createUpdateState();
 
 	async onload() {
@@ -101,7 +107,16 @@ export default class CloudMergeSync extends Plugin {
 		void this.readDiskVersion();
 		this.status.statusEl = this.addStatusBarItem();
 		this.setStatus(this.settings.paused ? "云同步 · 已暂停" : "云同步 · 待命");
+		try {
+			this.status.statusEl?.addClass?.("cms-status-clickable");
+			this.status.statusEl?.setAttribute?.("title", "点击展开 / 收起同步列表");
+			if (this.status.statusEl) this.registerDomEvent(this.status.statusEl, "click", () => void this.toggleSyncListPanel());
+		} catch {
+			/* 状态栏不可用就算了 */
+		}
 
+		// 1.1.0：同步列表放左侧栏（与文件列表同区）；丝带按钮负责展开 / 收起
+		this.registerView(SYNC_LIST_VIEW_TYPE, (leaf: any) => new SyncListView(leaf, this));
 		this.registerRibbon();
 		this.registerCommands();
 
@@ -203,15 +218,20 @@ export default class CloudMergeSync extends Plugin {
 	}
 
 	registerRibbon(): void {
-		// 有未处理冲突时，点 ribbon 先处理冲突；没有冲突才是“立即同步”（增量，D9）。
-		this.status.ribbonEl = this.addRibbonIcon("refresh-cw", "云同步：立即同步", () => {
-			if (this.conflict.records.length) this.showConflicts();
-			else void this.sync(false, true, false, "manual");
+		// 1.1.0：丝带按钮负责展开 / 收起左侧的同步列表面板；“立即同步”在面板顶部按钮和命令面板里。
+		this.status.ribbonEl = this.addRibbonIcon("refresh-cw", "云同步：展开 / 收起同步列表", () => {
+			void this.toggleSyncListPanel();
 		});
 		this.refreshConflictBadge();
 	}
 
 	registerCommands(): void {
+		this.addCommand({
+			id: "cloud-merge-sync-list",
+			name: "展开 / 收起同步列表",
+			callback: () => void this.toggleSyncListPanel(),
+		});
+
 		this.addCommand({
 			id: "cloud-merge-sync-now",
 			name: "立即同步（增量）",
@@ -378,6 +398,15 @@ export default class CloudMergeSync extends Plugin {
 		}
 		this.status.progressNotice = null;
 		this.detachExplorerStatus();
+		if (this.list.notifyTimer !== null) {
+			globalThis.clearTimeout(this.list.notifyTimer);
+			this.list.notifyTimer = null;
+		}
+		try {
+			(this.app.workspace as any).detachLeavesOfType?.(SYNC_LIST_VIEW_TYPE);
+		} catch {
+			/* 测试环境/旧版本没有 workspace */
+		}
 		try {
 			await this.persist();
 			await this.flushQueue();
@@ -691,6 +720,48 @@ export default class CloudMergeSync extends Plugin {
 	/** 服务器地址 / 令牌改了：清掉失败缓存和停止状态，重启长轮询 */
 	refreshConnectionSettings(): void {
 		return tokens.refreshConnectionSettings(this);
+	}
+
+	/* ---------------------- 同步列表（1.1.0） ---------------------- */
+
+	onSyncListChanged(cb: () => void): () => void {
+		return listMod.onSyncListChanged(this, cb);
+	}
+
+	getPendingSyncItems(query = ""): PendingSyncItem[] {
+		return listMod.getPendingSyncItems(this, query);
+	}
+
+	getSyncedSyncItems(query = "", offset = 0, limit = 100): { items: SyncedSyncItem[]; total: number } {
+		return listMod.getSyncedSyncItems(this, query, offset, limit);
+	}
+
+	getSyncListMeta(): SyncListMeta {
+		return listMod.getSyncListMeta(this);
+	}
+
+	async refreshRemotePending(force = false): Promise<void> {
+		return listMod.refreshRemotePending(this, force);
+	}
+
+	openSyncListFile(path: string): void {
+		return listMod.openSyncListFile(this, path);
+	}
+
+	syncListPanelVisible(): boolean {
+		return listMod.syncListPanelVisible(this);
+	}
+
+	async openSyncListPanel(): Promise<void> {
+		return listMod.openSyncListPanel(this);
+	}
+
+	async closeSyncListPanel(): Promise<void> {
+		return listMod.closeSyncListPanel(this);
+	}
+
+	async toggleSyncListPanel(): Promise<void> {
+		return listMod.toggleSyncListPanel(this);
 	}
 }
 

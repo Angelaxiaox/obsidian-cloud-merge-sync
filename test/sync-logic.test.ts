@@ -44,6 +44,8 @@ import {
 	ensureExplorerSyncStatusEl,
 	EXPLORER_COUNT_HOST_SELECTOR,
 	EXPLORER_SYNC_STATUS_CLASS,
+	buildPendingSyncItems,
+	buildSyncedSyncItems,
 } from "../src/sync-logic";
 
 describe("D3 collectBaselineOrphans", () => {
@@ -792,5 +794,101 @@ describe("0.11.6 compact explorer progress", () => {
 		assert.equal(el.children.length, 0);
 		assert.equal(el.textContent, "已同步 10:52 · 下载 5");
 		assert.ok(!el.classes.has("is-compact"));
+	});
+});
+
+
+describe("1.1.0 同步列表：待同步合并", () => {
+	it("maps upload/delete/rename/folder items with labels and sorts by priority", () => {
+		const items = buildPendingSyncItems({
+			dirty: new Set(["b.md", "renamed-new.md"]),
+			dirtyDeleted: new Set(["gone.md", "old-dir"]),
+			renames: [{ from: "renamed-old.md", to: "renamed-new.md" }],
+			folderDirty: new Set(["new-dir"]),
+			folders: { "old-dir": true },
+		});
+		const byPath = Object.fromEntries(items.map((i) => [i.path, i]));
+		assert.equal(byPath["renamed-new.md"].kind, "rename");
+		assert.match(byPath["renamed-new.md"].detail || "", /renamed-old\.md/);
+		assert.equal(byPath["b.md"].kind, "upload");
+		assert.equal(byPath["b.md"].label, "待上传");
+		assert.equal(byPath["gone.md"].kind, "delete");
+		assert.equal(byPath["renamed-old.md"], undefined);
+		assert.equal(byPath["old-dir"].kind, "folder-delete");
+		assert.equal(byPath["new-dir"].kind, "folder-create");
+		assert.equal(items[0].kind, "rename");
+	});
+
+	it("skips excluded and unpushable paths", () => {
+		const items = buildPendingSyncItems({
+			dirty: new Set(["a (conflict x).md", "excluded.md", "ok.md"]),
+			failedPaths: new Set(["a (conflict x).md"]),
+			isUnpushable: (p) => p.includes("(conflict"),
+			isExcluded: (p) => p === "excluded.md",
+		});
+		assert.deepEqual(items.map((i) => i.path), ["ok.md"]);
+	});
+
+	it("merges deferred + remote manifest entries as 待下载 and marks deletions", () => {
+		const items = buildPendingSyncItems({
+			deferred: [{ path: "local-dirty.md", size: 10 }],
+			remoteEntries: [
+				{ path: "remote-new.md", size: 2048 },
+				{ path: "remote-del.md", deleted: true },
+				{ path: "remote-dir", dir: true },
+			],
+		});
+		const byPath = Object.fromEntries(items.map((i) => [i.path, i]));
+		assert.equal(byPath["remote-new.md"].kind, "download");
+		assert.equal(byPath["remote-new.md"].size, 2048);
+		assert.equal(byPath["remote-del.md"].detail, "远端已删除");
+		assert.equal(byPath["remote-dir"], undefined);
+		assert.equal(byPath["local-dirty.md"].kind, "download");
+	});
+
+	it("upgrades a queued path to failed with reason, distinguishing download failure", () => {
+		const items = buildPendingSyncItems({
+			dirty: new Set(["up.md"]),
+			deferred: [{ path: "down.md" }],
+			failedPaths: new Set(["up.md", "down.md", "solo.md"]),
+			failedReasons: { "up.md": "HTTP 500", "down.md": "超时", "solo.md": "磁盘满" },
+		});
+		const byPath = Object.fromEntries(items.map((i) => [i.path, i]));
+		assert.equal(byPath["up.md"].kind, "failed");
+		assert.equal(byPath["up.md"].label, "上传失败");
+		assert.equal(byPath["up.md"].detail, "HTTP 500");
+		assert.equal(byPath["down.md"].label, "下载失败");
+		assert.equal(byPath["down.md"].detail, "超时");
+		assert.equal(byPath["solo.md"].label, "上传失败");
+	});
+});
+
+describe("1.1.0 同步列表：已同步过滤、搜索与分页", () => {
+	const files = {
+		"a.md": { hash: "1", size: 10, mtime: 1000, syncedAt: 5000 },
+		"b.md": { hash: "2", size: 20, mtime: 2000, syncedAt: 9000 },
+		"c/note.md": { hash: "3", size: 30, mtime: 3000 },
+		"pending.md": { hash: "4", size: 40, mtime: 4000, syncedAt: 9999 },
+	};
+
+	it("excludes pending paths and sorts by syncedAt desc then mtime desc", () => {
+		const res = buildSyncedSyncItems(files, new Set(["pending.md"]), "", 0, 100);
+		assert.deepEqual(res.items.map((i) => i.path), ["b.md", "a.md", "c/note.md"]);
+		assert.equal(res.total, 3);
+	});
+
+	it("filters by path query case-insensitively and paginates", () => {
+		const res = buildSyncedSyncItems(files, ["pending.md"], "C/", 0, 1);
+		assert.deepEqual(res.items.map((i) => i.path), ["c/note.md"]);
+		assert.equal(res.total, 1);
+		const page = buildSyncedSyncItems(files, ["pending.md"], "", 1, 2);
+		assert.deepEqual(page.items.map((i) => i.path), ["a.md", "c/note.md"]);
+		assert.equal(page.total, 3);
+	});
+
+	it("returns empty page for limit 0 but keeps total", () => {
+		const res = buildSyncedSyncItems(files, [], "", 0, 0);
+		assert.deepEqual(res.items, []);
+		assert.equal(res.total, 4);
 	});
 });

@@ -3,6 +3,7 @@ import * as conflict from "./conflict";
 import * as deleteOps from "./delete-ops";
 import * as errors from "./errors";
 import * as events from "./events";
+import * as list from "./list";
 import * as network from "./network";
 import * as persist from "./persist";
 import * as pull from "./pull";
@@ -24,6 +25,7 @@ export function bindOps(): void {
 		deleteOps,
 		errors,
 		events,
+		list,
 		network,
 		persist,
 		pull,

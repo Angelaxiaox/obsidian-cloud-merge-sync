@@ -4,6 +4,7 @@ import { DeletedModal } from "../ui/deleted-modal";
 import { FailedPathsModal } from "../ui/failed-paths-modal";
 import { LogModal } from "../ui/log-modal";
 import { ops } from "./ops";
+import { shortFailReason } from "../sync-logic";
 
 export function isFatal(plugin: CloudMergeSync, e: any) : boolean {
 	const raw = String(e?.message ?? e);
@@ -38,6 +39,12 @@ export function isMissingFileError(plugin: CloudMergeSync, e: any) : boolean {
 export function noteFailure(plugin: CloudMergeSync, path: string, e: any) : void {
 	plugin.run.stats.failed++;
 	plugin.failures.failedPaths.add(path);
+	try {
+		plugin.list.failedReasons[path] = shortFailReason(String(e?.message ?? e ?? "同步失败"), 60);
+	} catch {
+		/* ignore */
+	}
+	ops.notifySyncListChanged(plugin);
 	console.warn("[cloud-merge-sync] 单文件失败:", path, e);
 }
 

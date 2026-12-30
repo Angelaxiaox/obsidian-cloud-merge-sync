@@ -15,3 +15,4 @@ export { SyncSettingTab } from "./settings-tab";
 export { UpdateReadyModal } from "./update-ready-modal";
 export { AboutModal } from "./about-modal";
 export { ChangelogModal } from "./changelog-modal";
+export { SyncListView, SYNC_LIST_VIEW_TYPE, formatSyncListTime, formatSyncListSize } from "./sync-list-view";

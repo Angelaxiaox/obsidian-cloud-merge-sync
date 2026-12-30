@@ -404,6 +404,7 @@ export async function pullOne(plugin: CloudMergeSync, e: any) : Promise<"applied
 				hash: e.hash,
 				mtime: st ? st.mtime : Date.now(),
 				size: st ? st.size : buf.byteLength,
+				syncedAt: Date.now(),
 			};
 			plugin.run.stats.pull++;
 			ops.notePulledConflict(plugin, e.path, e.hash);
@@ -427,6 +428,7 @@ export async function pullOne(plugin: CloudMergeSync, e: any) : Promise<"applied
 		hash: e.hash,
 		mtime: st ? st.mtime : await ops.mtimeOf(plugin, e.path),
 		size: st ? st.size : Number(e.size ?? buf.byteLength),
+		syncedAt: Date.now(),
 	};
 	plugin.run.stats.pull++;
 	ops.notePulledConflict(plugin, e.path, e.hash);

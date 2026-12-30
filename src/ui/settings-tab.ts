@@ -364,6 +364,11 @@ export class SyncSettingTab extends PluginSettingTab {
 			.addButton((b) => b.setButtonText("管理").onClick(() => this.plugin.showTokens()));
 
 		new Setting(containerEl)
+			.setName("同步列表")
+			.setDesc("在左侧栏（与文件列表同区）展开待同步 / 已同步列表；也可以点丝带同步按钮或底栏同步状态展开 / 收起")
+			.addButton((b) => b.setButtonText("展开 / 收起").onClick(() => void this.plugin.toggleSyncListPanel()));
+
+		new Setting(containerEl)
 			.setName("手动同步")
 			.setDesc("立即同步＝增量（推改动队列＋拉服务端增量，秒级）；全量对账＝扫描整个仓库核对，耗时长，按需使用")
 			.addButton((b) => b.setButtonText("立即同步").setCta().onClick(() => this.plugin.sync(false, true, false, "manual")))

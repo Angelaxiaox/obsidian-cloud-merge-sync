@@ -791,3 +791,193 @@ export function ensureExplorerSyncStatusEl(host: any, className = EXPLORER_SYNC_
 		return null;
 	}
 }
+
+/* ---------------------- 同步列表（1.1.0） ---------------------- */
+
+export type PendingSyncKind =
+	| "failed"
+	| "rename"
+	| "upload"
+	| "delete"
+	| "folder-delete"
+	| "folder-create"
+	| "download";
+
+export interface PendingSyncItem {
+	path: string;
+	kind: PendingSyncKind;
+	label: string;
+	/** 重命名来源 / 失败原因 / 远端动作说明 */
+	detail?: string;
+	size?: number;
+}
+
+export interface SyncedSyncItem {
+	path: string;
+	size?: number;
+	mtime?: number;
+	syncedAt?: number;
+}
+
+export interface SyncedFileRec {
+	hash?: string;
+	size?: number;
+	mtime?: number;
+	syncedAt?: number;
+}
+
+export interface PendingSyncInput {
+	dirty?: Iterable<string>;
+	dirtyDeleted?: Iterable<string>;
+	renames?: { from: string; to: string }[];
+	folderDirty?: Iterable<string>;
+	folders?: Record<string, true> | Set<string>;
+	deferred?: Iterable<any>;
+	remoteEntries?: any[];
+	failedPaths?: Iterable<string>;
+	failedReasons?: Record<string, string>;
+	/** 排除项/冲突副本/本地备份/留本地：永不进待同步 */
+	isUnpushable?: (path: string) => boolean;
+	isExcluded?: (path: string) => boolean;
+}
+
+const PENDING_RANK: Record<PendingSyncKind, number> = {
+	failed: 0,
+	rename: 1,
+	upload: 2,
+	delete: 3,
+	"folder-delete": 4,
+	"folder-create": 5,
+	download: 6,
+};
+
+function pendingLabel(kind: PendingSyncKind, prevKind?: PendingSyncKind): string {
+	switch (kind) {
+		case "failed":
+			return prevKind === "download" ? "下载失败" : "上传失败";
+		case "rename":
+			return "待重命名";
+		case "upload":
+			return "待上传";
+		case "delete":
+			return "待删除";
+		case "folder-delete":
+			return "待删除目录";
+		case "folder-create":
+			return "待新建目录";
+		case "download":
+			return "待下载";
+	}
+}
+
+/**
+ * 把本地同步队列和云端待拉取条目合并成「待同步」清单：
+ * 同一路径只出一行，按 失败 > 重命名 > 上传 > 删除 > 目录 > 下载 取优先级。
+ */
+export function buildPendingSyncItems(input: PendingSyncInput): PendingSyncItem[] {
+	const map = new Map<string, PendingSyncItem>();
+	const skip = (p: string) => Boolean(input.isExcluded?.(p));
+	const folderHas = (p: string): boolean => {
+		const f: any = input.folders;
+		if (!f) return false;
+		if (typeof f.has === "function") return f.has(p);
+		return Boolean(f[p]);
+	};
+	const put = (path: string, kind: PendingSyncKind, detail?: string, size?: number) => {
+		if (!path || skip(path)) return;
+		const prev = map.get(path);
+		if (prev && PENDING_RANK[prev.kind] < PENDING_RANK[kind]) return;
+		const label = pendingLabel(kind, prev?.kind);
+		const item: PendingSyncItem = { path, kind, label };
+		if (detail) item.detail = detail;
+		else if (prev?.detail) item.detail = prev.detail;
+		if (typeof size === "number" && Number.isFinite(size) && size > 0) item.size = size;
+		else if (prev?.size) item.size = prev.size;
+		map.set(path, item);
+	};
+
+	const renamedFrom = new Set<string>();
+	const renamedTo = new Set<string>();
+	for (const r of input.renames ?? []) {
+		if (!r?.from || !r?.to) continue;
+		renamedFrom.add(r.from);
+		renamedTo.add(r.to);
+		put(r.to, "rename", `原路径：${r.from}`);
+	}
+	for (const p of input.dirty ?? []) {
+		if (input.isUnpushable?.(p)) continue;
+		if (renamedTo.has(p)) continue;
+		put(String(p), "upload");
+	}
+	for (const p of input.dirtyDeleted ?? []) {
+		if (renamedFrom.has(p)) continue;
+		if (folderHas(p)) put(String(p), "folder-delete");
+		else put(String(p), "delete");
+	}
+	for (const p of input.folderDirty ?? []) put(String(p), "folder-create");
+	for (const e of input.deferred ?? []) {
+		const p = String(e?.path ?? "");
+		if (!p || e?.dir) continue;
+		const detail = e?.deleted ? "远端已删除" : "";
+		put(p, "download", detail || undefined, Number(e?.size) || undefined);
+	}
+	for (const e of input.remoteEntries ?? []) {
+		const p = String(e?.path ?? "");
+		if (!p || e?.dir) continue;
+		const detail = e?.deleted ? "远端已删除" : "";
+		put(p, "download", detail || undefined, Number(e?.size) || undefined);
+	}
+	for (const p of input.failedPaths ?? []) {
+		if (!p || skip(p)) continue;
+		const prev = map.get(p);
+		if (prev) {
+			put(p, "failed", input.failedReasons?.[p] || prev.detail);
+		} else if (!input.isUnpushable?.(p)) {
+			put(p, "failed", input.failedReasons?.[p]);
+		}
+	}
+
+	return Array.from(map.values()).sort((a, b) => {
+		const r = PENDING_RANK[a.kind] - PENDING_RANK[b.kind];
+		if (r !== 0) return r;
+		return a.path.localeCompare(b.path, "zh-Hans-CN");
+	});
+}
+
+/**
+ * 「已同步」= files 索引里、不在待同步队列里的文件。
+ * 搜索后按最近同步时间倒序（老记录没有 syncedAt 时退回 mtime），再按路径。
+ */
+export function buildSyncedSyncItems(
+	files: Record<string, SyncedFileRec>,
+	pendingPaths: Iterable<string>,
+	query = "",
+	offset = 0,
+	limit = 100
+): { items: SyncedSyncItem[]; total: number } {
+	const pending = pendingPaths instanceof Set ? pendingPaths : new Set(pendingPaths);
+	const q = String(query || "").trim().toLowerCase();
+	const all: SyncedSyncItem[] = [];
+	for (const p of Object.keys(files)) {
+		if (pending.has(p)) continue;
+		if (q && !p.toLowerCase().includes(q)) continue;
+		const rec = files[p] || {};
+		const item: SyncedSyncItem = { path: p };
+		if (typeof rec.size === "number") item.size = rec.size;
+		if (typeof rec.mtime === "number") item.mtime = rec.mtime;
+		if (typeof rec.syncedAt === "number") item.syncedAt = rec.syncedAt;
+		all.push(item);
+	}
+	all.sort((a, b) => {
+		const ta = Number(a.syncedAt || 0);
+		const tb = Number(b.syncedAt || 0);
+		if (tb !== ta) return tb - ta;
+		const ma = Number(a.mtime || 0);
+		const mb = Number(b.mtime || 0);
+		if (mb !== ma) return mb - ma;
+		return a.path.localeCompare(b.path, "zh-Hans-CN");
+	});
+	const start = Math.max(0, Math.floor(Number(offset) || 0));
+	const cap = Math.max(0, Math.floor(Number(limit) || 0));
+	return { items: cap > 0 ? all.slice(start, start + cap) : [], total: all.length };
+}

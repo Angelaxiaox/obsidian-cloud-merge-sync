@@ -11,6 +11,7 @@ import { type SyncQueue, type Persisted } from "../types";
 import { ops } from "./ops";
 
 export function schedulePersist(plugin: CloudMergeSync) : void {
+	ops.notifySyncListChanged(plugin);
 	if (plugin.persistState.timer !== null) return;
 	plugin.persistState.timer = globalThis.setTimeout(() => {
 		plugin.persistState.timer = null;
@@ -23,6 +24,7 @@ export function queuePath(plugin: CloudMergeSync) : string {
 }
 
 export function scheduleQueuePersist(plugin: CloudMergeSync) : void {
+	ops.notifySyncListChanged(plugin);
 	if (plugin.queue.persistTimer !== null) return;
 	plugin.queue.persistTimer = globalThis.setTimeout(() => {
 		plugin.queue.persistTimer = null;

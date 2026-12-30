@@ -1,0 +1,262 @@
+/**
+ * 1.1.0：同步列表面板的状态汇总、远端待下载只读检查、左侧栏展开/收起。
+ * 只读查看层：不改同步算法、不动游标、不写队列。
+ */
+import type CloudMergeSync from "../cloud-merge-sync";
+import { TFile } from "obsidian";
+import {
+	buildPendingSyncItems,
+	buildSyncedSyncItems,
+	shortFailReason,
+	type PendingSyncInput,
+	type PendingSyncItem,
+	type SyncedSyncItem,
+} from "../sync-logic";
+import type { SyncListMeta } from "../ui/sync-list-view";
+import { SYNC_LIST_VIEW_TYPE } from "../ui/sync-list-view";
+import { ops } from "./ops";
+
+export function onSyncListChanged(plugin: CloudMergeSync, cb: () => void): () => void {
+	plugin.list.listeners.add(cb);
+	return () => {
+		plugin.list.listeners.delete(cb);
+	};
+}
+
+/** 状态变了：节流 350ms 通知已打开的面板重绘（面板没开时零开销） */
+export function notifySyncListChanged(plugin: CloudMergeSync): void {
+	if (!plugin.list.listeners.size) return;
+	if (plugin.list.notifyTimer !== null) return;
+	plugin.list.notifyTimer = globalThis.setTimeout(() => {
+		plugin.list.notifyTimer = null;
+		for (const cb of Array.from(plugin.list.listeners)) {
+			try {
+				cb();
+			} catch {
+				/* 视图已关闭 */
+			}
+		}
+	}, 350);
+}
+
+function pendingListInput(plugin: CloudMergeSync): PendingSyncInput {
+	return {
+		dirty: plugin.queue.dirty,
+		dirtyDeleted: plugin.queue.dirtyDeleted,
+		renames: plugin.queue.renames,
+		folderDirty: plugin.queue.folderDirty,
+		folders: plugin.index.folders,
+		deferred: plugin.run.deferred.values(),
+		remoteEntries: plugin.run.syncing ? [] : plugin.list.remoteEntries,
+		failedPaths: plugin.failures.failedPaths,
+		failedReasons: plugin.list.failedReasons,
+		isUnpushable: (p) => ops.isUnpushablePath(plugin, p),
+		isExcluded: (p) => ops.isExcluded(plugin, p),
+	};
+}
+
+export function getPendingSyncItems(plugin: CloudMergeSync, query = ""): PendingSyncItem[] {
+	const items = buildPendingSyncItems(pendingListInput(plugin));
+	const q = String(query || "").trim().toLowerCase();
+	if (!q) return items;
+	return items.filter(
+		(i) => i.path.toLowerCase().includes(q) || String(i.detail || "").toLowerCase().includes(q)
+	);
+}
+
+export function getSyncedSyncItems(
+	plugin: CloudMergeSync,
+	query = "",
+	offset = 0,
+	limit = 100
+): { items: SyncedSyncItem[]; total: number } {
+	const pending = new Set(buildPendingSyncItems(pendingListInput(plugin)).map((i) => i.path));
+	return buildSyncedSyncItems(plugin.index.files, pending, query, offset, limit);
+}
+
+export function getSyncListMeta(plugin: CloudMergeSync): SyncListMeta {
+	const pending = buildPendingSyncItems(pendingListInput(plugin));
+	const pendingPaths = new Set(pending.map((i) => i.path));
+	let synced = 0;
+	for (const p of Object.keys(plugin.index.files)) {
+		if (!pendingPaths.has(p)) synced++;
+	}
+	return {
+		pendingCount: pending.length,
+		syncedCount: synced,
+		conflictCount: plugin.conflict.records.length,
+		failedCount: plugin.failures.failedPaths.size,
+		lastSync: Number(plugin.settings.lastSync || 0),
+		paused: !!plugin.settings.paused,
+		syncing: !!plugin.run.syncing,
+		statusText: plugin.status.lastStatusText || "",
+		configured: !!String(plugin.settings.serverUrl || "").trim(),
+		readonly: !!plugin.sched.readOnlyGate,
+		remoteCheckedAt: plugin.list.remoteCheckedAt,
+		remoteLoading: plugin.list.remoteLoading,
+		remoteError: plugin.list.remoteError,
+		progressText: plugin.run.progress.phase ? ops.progressText(plugin) : "",
+	};
+}
+
+/**
+ * 只读查一次云端 `since=lastRev` 的新条目，给「待同步 / 待下载」用。
+ * 不动 lastRev、不触发同步、不改任何队列；失败只写 remoteError。
+ */
+export async function refreshRemotePending(plugin: CloudMergeSync, force = false): Promise<void> {
+	if (!String(plugin.settings.serverUrl || "").trim() || plugin.sched.readOnlyGate) return;
+	if (plugin.list.remoteLoading || plugin.run.syncing) return;
+	const now = Date.now();
+	if (!force && now - plugin.list.remoteCheckedAt < 15000) return;
+	plugin.list.remoteLoading = true;
+	plugin.list.remoteError = "";
+	ops.notifySyncListChanged(plugin);
+	try {
+		const since = Number(plugin.settings.lastRev || 0);
+		const q = `/v1/manifest?vault=${encodeURIComponent(plugin.settings.vaultId)}&since=${since}`;
+		const man = await ops.getJsonOnce(plugin, q, 20000);
+		if (!man) throw new Error("无法连接服务器");
+		const rev = Number(man?.rev ?? 0);
+		const entries = Array.isArray(man?.entries) ? man.entries : [];
+		if (rev > since) {
+			plugin.list.remoteEntries = entries.filter(
+				(e: any) => e?.path && !e?.dir && !ops.isExcluded(plugin, String(e.path))
+			);
+		} else {
+			plugin.list.remoteEntries = [];
+		}
+		plugin.list.remoteCheckedAt = Date.now();
+	} catch (e: any) {
+		plugin.list.remoteError = shortFailReason(String(e?.message ?? e ?? "连接失败"), 40);
+		plugin.list.remoteCheckedAt = Date.now();
+	} finally {
+		plugin.list.remoteLoading = false;
+		ops.notifySyncListChanged(plugin);
+	}
+}
+
+/** 点同步列表里的一行：本地存在就打开，不存在（待删除等）就不动 */
+export function openSyncListFile(plugin: CloudMergeSync, path: string): void {
+	try {
+		const af = plugin.app.vault.getAbstractFileByPath(path);
+		if (!af || !(af instanceof TFile)) return;
+		const leaf = (plugin.app.workspace as any).getLeaf?.(false);
+		if (leaf?.openFile) void leaf.openFile(af);
+	} catch {
+		/* 打不开就算了 */
+	}
+}
+
+/** 左侧栏（文件列表那一栏）当前是否可见；iPad/手机上靠容器矩形判断抽屉有没有拉出 */
+function leftSidebarVisible(plugin: CloudMergeSync): boolean {
+	const ws: any = plugin.app?.workspace;
+	if (!ws) return false;
+	try {
+		if (ws.leftSplit && typeof ws.leftSplit.collapsed === "boolean" && ws.leftSplit.collapsed) return false;
+	} catch {
+		/* ignore */
+	}
+	try {
+		const explorer = ws.getLeavesOfType?.("file-explorer")?.[0];
+		const el: any = explorer?.view?.containerEl || explorer?.containerEl;
+		const rect = el?.getBoundingClientRect?.();
+		if (rect && typeof window !== "undefined") {
+			const vw = window.innerWidth || 0;
+			return rect.width > 2 && rect.height > 2 && rect.right > 1 && rect.left < vw;
+		}
+	} catch {
+		/* ignore */
+	}
+	return true;
+}
+
+/** 同步列表面板当前是否展开可见（有视图、左栏没被折叠、当前页签是它、容器还在视口里） */
+export function syncListPanelVisible(plugin: CloudMergeSync): boolean {
+	const ws: any = plugin.app?.workspace;
+	if (!ws) return false;
+	const leaf: any = ws.getLeavesOfType?.(SYNC_LIST_VIEW_TYPE)?.[0];
+	if (!leaf) return false;
+	try {
+		if (ws.leftSplit && typeof ws.leftSplit.collapsed === "boolean" && ws.leftSplit.collapsed) return false;
+	} catch {
+		/* ignore */
+	}
+	try {
+		const parent: any = leaf.parent;
+		if (parent && parent.activeTab && parent.activeTab !== leaf) return false;
+	} catch {
+		/* ignore */
+	}
+	try {
+		const el: any = leaf.view?.containerEl || leaf.containerEl;
+		const rect = el?.getBoundingClientRect?.();
+		if (rect && typeof window !== "undefined") {
+			if (rect.width < 2 || rect.height < 2) return false;
+			if (rect.right <= 1 || rect.bottom <= 1 || rect.left >= (window.innerWidth || 0)) return false;
+		}
+	} catch {
+		/* 判不出来就按可见处理 */
+	}
+	return true;
+}
+
+/** 展开同步列表：在左侧栏（文件列表同区）切换显示，不碰最左侧工具栏和正文区 */
+export async function openSyncListPanel(plugin: CloudMergeSync): Promise<void> {
+	const ws: any = plugin.app?.workspace;
+	if (!ws) return;
+	plugin.list.leftSidebarWasOpen = leftSidebarVisible(plugin);
+	let leaf: any = ws.getLeavesOfType?.(SYNC_LIST_VIEW_TYPE)?.[0];
+	if (!leaf) leaf = ws.getLeftLeaf?.(false);
+	if (!leaf) return;
+	try {
+		if (leaf.view?.getViewType?.() !== SYNC_LIST_VIEW_TYPE) {
+			await leaf.setViewState({ type: SYNC_LIST_VIEW_TYPE, active: true });
+		}
+	} catch {
+		return;
+	}
+	try {
+		ws.revealLeaf?.(leaf);
+	} catch {
+		/* ignore */
+	}
+	try {
+		if (leaf.parent?.setActiveLeaf) leaf.parent.setActiveLeaf(leaf);
+	} catch {
+		/* ignore */
+	}
+	try {
+		ws.leftSplit?.expand?.();
+	} catch {
+		/* ignore */
+	}
+	ops.notifySyncListChanged(plugin);
+	void ops.refreshRemotePending(plugin, false);
+}
+
+/** 收起同步列表：拆掉自己的页签，让文件列表重新成为那一栏的页签；本来收起的左栏顺手收回去 */
+export async function closeSyncListPanel(plugin: CloudMergeSync): Promise<void> {
+	const ws: any = plugin.app?.workspace;
+	if (!ws) return;
+	const leaves: any[] = ws.getLeavesOfType?.(SYNC_LIST_VIEW_TYPE) ?? [];
+	for (const leaf of leaves) {
+		try {
+			leaf.detach?.();
+		} catch {
+			/* ignore */
+		}
+	}
+	if (!plugin.list.leftSidebarWasOpen) {
+		try {
+			ws.leftSplit?.collapse?.();
+		} catch {
+			/* ignore */
+		}
+	}
+	ops.notifySyncListChanged(plugin);
+}
+
+export async function toggleSyncListPanel(plugin: CloudMergeSync): Promise<void> {
+	if (ops.syncListPanelVisible(plugin)) await ops.closeSyncListPanel(plugin);
+	else await ops.openSyncListPanel(plugin);
+}

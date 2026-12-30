@@ -8,6 +8,7 @@ declare module "obsidian" {
 		addRibbonIcon(icon: string, title: string, cb: (evt: any) => any): any;
 		addSettingTab(tab: any): void;
 		addStatusBarItem(): any;
+		registerView(type: string, cb: (leaf: any) => any): void;
 		registerInterval(id: any): any;
 		registerEvent(e: any): any;
 		registerDomEvent(el: any, event: string, cb: (evt: any) => any): any;
@@ -34,6 +35,29 @@ declare module "obsidian" {
 		addButton(cb: (t: any) => any): this;
 		addDropdown(cb: (t: any) => any): this;
 	}
+	export class WorkspaceLeaf {
+		view: any;
+		containerEl: any;
+		parent: any;
+		setViewState(state: any): Promise<void>;
+		detach(): void;
+	}
+	export class ItemView {
+		constructor(leaf: any);
+		app: any;
+		leaf: any;
+		containerEl: any;
+		contentEl: any;
+		getViewType(): string;
+		getDisplayText(): string;
+		getIcon(): string;
+		onOpen(): Promise<void> | void;
+		onClose(): Promise<void> | void;
+		registerEvent(e: any): any;
+		registerDomEvent(el: any, event: string, cb: any): any;
+		registerInterval(id: any): any;
+	}
+	export function setIcon(el: any, icon: string): void;
 	export class Notice {
 		constructor(message: string, timeout?: number);
 		setMessage(m: string): this;

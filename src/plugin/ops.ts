@@ -12,6 +12,7 @@ import type * as conflict from "./conflict";
 import type * as deleteOps from "./delete-ops";
 import type * as errors from "./errors";
 import type * as events from "./events";
+import type * as list from "./list";
 import type * as network from "./network";
 import type * as persist from "./persist";
 import type * as pull from "./pull";
@@ -25,6 +26,7 @@ type ModuleFns = typeof conflict &
 	typeof deleteOps &
 	typeof errors &
 	typeof events &
+	typeof list &
 	typeof network &
 	typeof persist &
 	typeof pull &

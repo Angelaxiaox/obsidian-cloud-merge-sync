@@ -171,6 +171,10 @@ export async function ensureConnectionState(plugin: CloudMergeSync) : Promise<vo
 	plugin.run.pullFailed.clear();
 	plugin.queue.remoteDeletedDirs.clear();
 	plugin.failures.failedPaths.clear();
+	plugin.list.failedReasons = {};
+	plugin.list.remoteEntries = [];
+	plugin.list.remoteCheckedAt = 0;
+	plugin.list.remoteError = "";
 	plugin.queue.folderDirty.clear();
 	plugin.queue.pendingInferredDeletes.clear();
 	plugin.queue.heldLocal.clear();
@@ -359,6 +363,9 @@ export async function sync(plugin: CloudMergeSync, manual: boolean, incremental 
 	plugin.run.stats.trigger = trigger || (manual ? "manual" : incremental ? "incremental" : "auto");
 	plugin.run.stats.mode = runFull ? "full" : "incremental";
 	plugin.failures.failedPaths.clear();
+	plugin.list.failedReasons = {};
+	plugin.list.remoteEntries = [];
+	plugin.list.remoteError = "";
 	plugin.run.issues = { conflict: 0, backup: 0, deleteRefused: 0, oversize: 0, sample: [] };
 	plugin.run.progress = { phase: "", done: 0, total: 0, bytesDone: 0, bytesTotal: 0 };
 	plugin.status.speedSamples = [];
@@ -420,6 +427,9 @@ export async function sync(plugin: CloudMergeSync, manual: boolean, incremental 
 			await ops.persist(plugin);
 		}
 		plugin.settings.lastSync = Date.now();
+		plugin.list.remoteEntries = [];
+		plugin.list.remoteCheckedAt = 0;
+		plugin.list.remoteError = "";
 		await ops.persist(plugin);
 		plugin.sched.failCount = 0;
 		ok = true;

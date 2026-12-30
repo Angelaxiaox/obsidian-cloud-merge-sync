@@ -403,6 +403,7 @@ export async function applyPushResult(plugin: CloudMergeSync, f: TFile, res: any
 						hash: chosen,
 						mtime: now ? now.mtime : Date.now(),
 						size: now ? now.size : Number(f.stat?.size ?? 0),
+						syncedAt: Date.now(),
 					};
 					// 自动裁决成功不单独弹窗，计入本轮摘要
 					ops.noteIssue(plugin, "conflict", f.path);
@@ -453,6 +454,7 @@ export async function applyPushResult(plugin: CloudMergeSync, f: TFile, res: any
 		hash: res.hash,
 		mtime: now ? now.mtime : (f as any).stat?.mtime ?? Date.now(),
 		size: now ? now.size : Number(f.stat?.size ?? 0),
+		syncedAt: Date.now(),
 	};
 	return !raced;
 }
@@ -629,7 +631,7 @@ export async function pushRenames(plugin: CloudMergeSync) : Promise<void> {
 				for (const p of Object.keys(plugin.index.files)) {
 					if (p === r.from || p.startsWith(fromPrefix)) {
 						const np = p === r.from ? r.to : r.to + p.slice(r.from.length);
-						plugin.index.files[np] = plugin.index.files[p];
+						plugin.index.files[np] = { ...plugin.index.files[p], syncedAt: Date.now() };
 						delete plugin.index.files[p];
 						// 改名后、同步前可能又编辑过新路径：不能清 dirty，
 						// 只把旧路径的脏标记搬到新路径；内容没变时上传前会按哈希自动清掉。
@@ -696,7 +698,7 @@ export async function detectExternalMoves(plugin: CloudMergeSync,
 				device: plugin.settings.deviceName,
 			});
 			if (res?.status === "moved" || res?.status === "kept") {
-				plugin.index.files[f.path] = { ...plugin.index.files[old], size };
+				plugin.index.files[f.path] = { ...plugin.index.files[old], size, syncedAt: Date.now() };
 				delete plugin.index.files[old];
 				plugin.queue.dirty.delete(f.path);
 				plugin.queue.dirtyDeleted.delete(old);

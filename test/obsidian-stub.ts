@@ -15,6 +15,7 @@ export class Plugin {
 	addStatusBarItem(): any {
 		return { setText() {} };
 	}
+	registerView(_type: string, _cb: (leaf: any) => any): void {}
 	registerInterval(id: any): any {
 		return id;
 	}
@@ -138,6 +139,36 @@ export class Modal {
 	onOpen(): void {}
 	onClose(): void {}
 }
+
+export class WorkspaceLeaf {
+	view: any = null;
+	containerEl: any = el("div");
+	parent: any = null;
+	async setViewState(_state: any): Promise<void> {}
+	detach(): void {}
+}
+
+export class ItemView {
+	app: any = null;
+	leaf: any;
+	containerEl: any;
+	contentEl: any;
+	constructor(leaf: any) {
+		this.leaf = leaf;
+		this.containerEl = el("div");
+		this.contentEl = el("div");
+	}
+	getViewType(): string { return ""; }
+	getDisplayText(): string { return ""; }
+	getIcon(): string { return ""; }
+	onOpen(): void {}
+	onClose(): void {}
+	registerEvent(_e: any): any { return {}; }
+	registerDomEvent(_el: any, _event: string, _cb: any): any { return {}; }
+	registerInterval(id: any): any { return id; }
+}
+
+export function setIcon(_el: any, _icon: string): void {}
 
 export class TFile {
 	path = "";

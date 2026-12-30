@@ -69,6 +69,10 @@ export async function testConnection(plugin: CloudMergeSync) : Promise<string> {
 
 export function refreshConnectionSettings(plugin: CloudMergeSync) : void {
 	plugin.failures.failedPaths.clear();
+	plugin.list.failedReasons = {};
+	plugin.list.remoteEntries = [];
+	plugin.list.remoteCheckedAt = 0;
+	plugin.list.remoteError = "";
 	ops.clearRetry(plugin);
 	ops.stopWatch(plugin);
 	ops.startWatch(plugin);

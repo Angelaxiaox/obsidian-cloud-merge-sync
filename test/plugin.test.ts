@@ -1365,3 +1365,80 @@ describe("self delete suppression (I)", () => {
 		assert.equal((p as any).queue.dirtyDeleted.size, 0);
 	});
 });
+
+
+describe("1.1.0 sync list snapshot + panel toggle", () => {
+	it("merges queue items with the files index and excludes pending from synced", () => {
+		const p = plugin([{ path: "synced.md" }, { path: "edited.md" }]);
+		p.index.files = {
+			"synced.md": { hash: "h1", mtime: 100, size: 10, syncedAt: 5000 },
+			"edited.md": { hash: "h2", mtime: 200, size: 20 },
+		};
+		p.queue.dirty.add("edited.md");
+		p.queue.dirtyDeleted.add("gone.md");
+		const pending = p.getPendingSyncItems();
+		assert.deepEqual(pending.map((i) => i.path), ["edited.md", "gone.md"]);
+		assert.equal(pending[0].label, "待上传");
+		const meta = p.getSyncListMeta();
+		assert.equal(meta.pendingCount, 2);
+		assert.equal(meta.syncedCount, 1);
+		const synced = p.getSyncedSyncItems("", 0, 10);
+		assert.deepEqual(synced.items.map((i) => i.path), ["synced.md"]);
+		assert.equal(synced.items[0].syncedAt, 5000);
+		assert.equal(p.getSyncedSyncItems("SYNC", 0, 10).total, 1);
+	});
+
+	it("toggles the left-side panel and restores a collapsed sidebar", async () => {
+		const p = plugin([]);
+		const leaves: any[] = [];
+		let collapsed = true;
+		let expanded = 0;
+		let collapsedCalls = 0;
+		const leftLeaf: any = {
+			view: { getViewType: () => "file-explorer" },
+			parent: null,
+			async setViewState(state: any) {
+				this.view = { getViewType: () => state.type, containerEl: { _v: true } };
+			},
+			detach() {
+				const i = leaves.indexOf(leftLeaf);
+				if (i >= 0) leaves.splice(i, 1);
+			},
+		};
+		(p.app as any).workspace = {
+			...p.app.workspace,
+			leftSplit: {
+				get collapsed() {
+					return collapsed;
+				},
+				expand() {
+					expanded++;
+					collapsed = false;
+				},
+				collapse() {
+					collapsedCalls++;
+					collapsed = true;
+				},
+			},
+			getLeavesOfType(type: string) {
+				return leaves.filter((l) => l.view?.getViewType?.() === type);
+			},
+			getLeftLeaf() {
+				return leftLeaf;
+			},
+			revealLeaf() {
+				if (!leaves.includes(leftLeaf)) leaves.push(leftLeaf);
+				collapsed = false;
+			},
+		};
+		await p.openSyncListPanel();
+		assert.equal(leaves.length, 1);
+		assert.equal(leftLeaf.view.getViewType(), "cms-sync-list");
+		assert.ok(expanded >= 1);
+		assert.equal(p.syncListPanelVisible(), true);
+		await p.toggleSyncListPanel();
+		assert.equal(leaves.length, 0);
+		assert.equal(collapsedCalls, 1);
+		assert.equal(collapsed, true);
+	});
+});

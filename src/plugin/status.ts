@@ -105,6 +105,7 @@ export function setStatus(plugin: CloudMergeSync, text: string, opts?: { explore
 	} catch {
 		/* 忽略 */
 	}
+	ops.notifySyncListChanged(plugin);
 }
 
 export function paintExplorerStatus(plugin: CloudMergeSync, text: string) : void {
@@ -150,6 +151,18 @@ export function attachExplorerStatus(plugin: CloudMergeSync) : void {
 		}
 		const el = ensureExplorerSyncStatusEl(host);
 		plugin.status.explorerStatusEl = el;
+		if (el) {
+			try {
+				el.setAttribute?.("title", "点击展开 / 收起同步列表");
+				el.onclick = (ev: any) => {
+					ev?.stopPropagation?.();
+					ev?.preventDefault?.();
+					void ops.toggleSyncListPanel(plugin);
+				};
+			} catch {
+				/* ignore */
+			}
+		}
 		if (el && plugin.status.lastStatusText) {
 			const short = plugin.status.lastStatusText.replace(/^云同步 · /, "");
 			ops.writeExplorerStatus(plugin, el, short);
@@ -205,11 +218,12 @@ export function refreshConflictBadge(plugin: CloudMergeSync) : void {
 		const n = plugin.conflict.records.length;
 		if (n > 0) {
 			plugin.status.ribbonEl?.addClass?.("cms-ribbon-conflict");
-			plugin.status.ribbonEl?.setAttribute?.("aria-label", `云同步 · ${n} 个未处理冲突`);
+			plugin.status.ribbonEl?.setAttribute?.("aria-label", `云同步 · ${n} 个未处理冲突（点击展开同步列表）`);
 		} else {
 			plugin.status.ribbonEl?.removeClass?.("cms-ribbon-conflict");
-			plugin.status.ribbonEl?.setAttribute?.("aria-label", "云同步：立即同步");
+			plugin.status.ribbonEl?.setAttribute?.("aria-label", "云同步：展开 / 收起同步列表");
 		}
+		ops.notifySyncListChanged(plugin);
 	} catch {
 		/* ribbon 不可用就算了 */
 	}
