@@ -69,6 +69,8 @@ export async function pullChanges(plugin: CloudMergeSync, forceFull = false) : P
 		bytesTotal: live.reduce((a, e) => a + (e.size ?? 0), 0),
 	};
 	// 1.1.3：同步列表在拉取阶段展示本轮真实待下载条目，处理一项移除一项
+	// 1.1.9：新的拉取清单已拿到，上一轮失败留下的 pendingSnapshot 就此作废
+	plugin.list.pendingSnapshot = [];
 	plugin.list.pullEntries = live.map((e) => ({ path: e.path, size: e.size }));
 	ops.paint(plugin, true);
 

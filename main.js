@@ -3527,6 +3527,14 @@ var import_obsidian19 = require("obsidian");
 // src/changelog.ts
 var CHANGELOG = [
   {
+    version: "1.1.10",
+    date: "2026-12-30",
+    items: [
+      "\u4FEE\u6B63\u62C9\u53D6\u5931\u8D25\u5FEB\u7167\u7684\u8FB9\u754C\u60C5\u51B5\uFF1A\u63A8\u9001\u9636\u6BB5\u5931\u8D25\u65F6\u4E0D\u518D\u8BEF\u628A\u4E0A\u4E00\u8F6E\u8DF3\u8FC7\u7684\u6587\u4EF6\u5F53\u6210\u5F85\u4E0B\u8F7D\u5FEB\u7167\uFF0C\u4E5F\u4E0D\u4F1A\u628A\u672C\u5730\u771F\u6B63\u5F85\u4E0A\u4F20\u7684\u6587\u4EF6\u85CF\u8D77\u6765",
+      "\u65B0\u4E00\u8F6E\u62C9\u53D6\u62FF\u5230\u6E05\u5355\u540E\u7ACB\u5373\u4F5C\u5E9F\u4E0A\u4E00\u8F6E\u5931\u8D25\u5FEB\u7167\uFF0C\u907F\u514D\u65E7\u5FEB\u7167\u6B8B\u7559\u5BFC\u81F4\u5F85\u540C\u6B65\u5217\u8868\u663E\u793A\u8FC7\u671F\u6761\u76EE"
+    ]
+  },
+  {
     version: "1.1.9",
     date: "2026-12-30",
     items: [
@@ -4790,6 +4798,8 @@ async function sync(plugin, manual, incremental = false, quiet = false, trigger 
   plugin.list.remoteError = "";
   plugin.list.hideUnverifiedDirty = true;
   plugin.run.fileProgress.clear();
+  plugin.run.skippedEntries = [];
+  plugin.run.pullFailed.clear();
   plugin.run.issues = { conflict: 0, backup: 0, deleteRefused: 0, oversize: 0, sample: [] };
   plugin.run.progress = { phase: "", done: 0, total: 0, bytesDone: 0, bytesTotal: 0 };
   plugin.status.speedSamples = [];
@@ -4800,12 +4810,30 @@ async function sync(plugin, manual, incremental = false, quiet = false, trigger 
   plugin.status.progressNotice = null;
   plugin.status.progressTextEl = null;
   let ok = false;
+  let pullActive = false;
+  let pullOk = false;
+  const runPull = async (forceFull = false) => {
+    pullActive = true;
+    try {
+      const pulled = await ops.pullChanges(plugin, forceFull);
+      pullActive = false;
+      if (pulled) {
+        pullOk = true;
+      } else if (plugin.list.pullEntries.length || plugin.run.skippedEntries.length || plugin.run.pullFailed.size) {
+        pullActive = true;
+      }
+      return pulled;
+    } catch (e) {
+      pullActive = true;
+      throw e;
+    }
+  };
   try {
     if (runFull) {
       plugin.sched.lastFullAttempt = Date.now();
       void ops.persistQueue(plugin);
       const first = plugin.settings.lastRev === 0;
-      const pulled = await ops.pullChanges(plugin, plugin.sched.fullRescan);
+      const pulled = await runPull(plugin.sched.fullRescan);
       if (!pulled) {
         if (plugin.sched.readOnlyGate) throw new Error(SUPERSEDED);
         throw new Error(
@@ -4814,7 +4842,7 @@ async function sync(plugin, manual, incremental = false, quiet = false, trigger 
       }
       await ops.persist(plugin);
       await ops.pushChanges(plugin, false);
-      await ops.pullChanges(plugin);
+      await runPull();
       await ops.persist(plugin);
       plugin.sched.fullRescan = false;
       plugin.settings.lastFullRescan = Date.now();
@@ -4827,14 +4855,14 @@ async function sync(plugin, manual, incremental = false, quiet = false, trigger 
       await ops.persistQueue(plugin);
     } else {
       ops.statSweep(plugin);
-      const pulled = await ops.pullChanges(plugin);
+      const pulled = await runPull();
       if (!pulled) {
         if (plugin.sched.readOnlyGate) throw new Error(SUPERSEDED);
         throw new Error("\u62C9\u53D6\u672A\u5B8C\u6210\uFF0C\u5DF2\u4E2D\u6B62\u4E0A\u4F20\uFF0C\u907F\u514D\u5728\u65E7 base \u4E0A\u76F2\u76EE\u5408\u5E76\uFF1B\u7A0D\u540E\u4F1A\u81EA\u52A8\u91CD\u8BD5");
       }
       await ops.persist(plugin);
       await ops.pushDirty(plugin);
-      await ops.pullChanges(plugin);
+      await runPull();
       await ops.persist(plugin);
     }
     plugin.settings.lastSync = Date.now();
@@ -4873,14 +4901,13 @@ async function sync(plugin, manual, incremental = false, quiet = false, trigger 
     plugin.conflict.noticeCount = plugin.conflict.records.length;
   } catch (e) {
     const msg = String((_d = e == null ? void 0 : e.message) != null ? _d : e);
-    const phaseBefore = plugin.run.progress.phase;
     if (msg === SUPERSEDED || plugin.unloaded) return;
     console.error("[cloud-merge-sync]", e);
     try {
       await ops.persist(plugin);
     } catch (e2) {
     }
-    if (phaseBefore === "pull" || plugin.list.pullEntries.length || plugin.run.skippedEntries.length || plugin.run.pullFailed.size) {
+    if (pullActive) {
       const snap = /* @__PURE__ */ new Map();
       for (const x of plugin.list.pullEntries) {
         if ((x == null ? void 0 : x.path) && !x.dir && !x.deleted) snap.set(String(x.path), { path: String(x.path), size: Number(x.size) || void 0 });
@@ -4893,7 +4920,12 @@ async function sync(plugin, manual, incremental = false, quiet = false, trigger 
         const x = (_e = plugin.run.deferred.get(path)) != null ? _e : plugin.run.skippedEntries.find((it) => (it == null ? void 0 : it.path) === path);
         if (x && !x.dir && !x.deleted) snap.set(path, { path, size: Number(x.size) || void 0 });
       }
-      plugin.list.pendingSnapshot = Array.from(snap.values());
+      if (snap.size) {
+        plugin.list.pendingSnapshot = Array.from(snap.values());
+        plugin.list.hideUnverifiedDirty = true;
+      }
+    } else if (pullOk) {
+      plugin.list.hideUnverifiedDirty = false;
     }
     ops.recordLog(plugin, false, msg);
     plugin.run.progress = { phase: "", done: 0, total: 0, bytesDone: 0, bytesTotal: 0 };
@@ -5084,6 +5116,7 @@ async function pullChanges(plugin, forceFull = false) {
       return a + ((_a2 = e.size) != null ? _a2 : 0);
     }, 0)
   };
+  plugin.list.pendingSnapshot = [];
   plugin.list.pullEntries = live.map((e) => ({ path: e.path, size: e.size }));
   ops.paint(plugin, true);
   if (plugin.settings.lastRev === 0) {

@@ -377,6 +377,8 @@ export async function sync(plugin: CloudMergeSync, manual: boolean, incremental 
 	plugin.list.remoteError = "";
 	plugin.list.hideUnverifiedDirty = true;
 	plugin.run.fileProgress.clear();
+	plugin.run.skippedEntries = [];
+	plugin.run.pullFailed.clear();
 	plugin.run.issues = { conflict: 0, backup: 0, deleteRefused: 0, oversize: 0, sample: [] };
 	plugin.run.progress = { phase: "", done: 0, total: 0, bytesDone: 0, bytesTotal: 0 };
 	plugin.status.speedSamples = [];
@@ -388,6 +390,27 @@ export async function sync(plugin: CloudMergeSync, manual: boolean, incremental 
 	plugin.status.progressNotice = null;
 	plugin.status.progressTextEl = null;
 	let ok = false;
+	// 记录本轮是否正处于拉取调用中 / 是否已经有拉取成功过：
+	// 只有拉取失败才保留 pendingSnapshot；推送阶段失败不能把旧快照当成待下载。
+	let pullActive = false;
+	let pullOk = false;
+	const runPull = async (forceFull = false): Promise<boolean> => {
+		pullActive = true;
+		try {
+			const pulled = await ops.pullChanges(plugin, forceFull);
+			pullActive = false;
+			if (pulled) {
+				pullOk = true;
+			} else if (plugin.list.pullEntries.length || plugin.run.skippedEntries.length || plugin.run.pullFailed.size) {
+				// 首次同步拿到的文件里有失败项：虽没抛异常，但也是拉取未完成，保留失败项快照
+				pullActive = true;
+			}
+			return pulled;
+		} catch (e) {
+			pullActive = true;
+			throw e;
+		}
+	};
 	try {
 		if (runFull) {
 			// 首次同步必须先拉一遍建立基线，否则每个文件都会因为 base 为空被当成并发新建，
@@ -399,7 +422,7 @@ export async function sync(plugin: CloudMergeSync, manual: boolean, incremental 
 			// 首轮拉取有任何一个文件失败都不能继续上传：
 			// 手机端文件索引没加载完时，继续上传会把“本地没看到”误判成“用户删了”，
 			// 从而把云端文件批量删掉。
-			const pulled = await ops.pullChanges(plugin, plugin.sched.fullRescan);
+			const pulled = await runPull(plugin.sched.fullRescan);
 			if (!pulled) {
 				if (plugin.sched.readOnlyGate) throw new Error(SUPERSEDED); // 闸门已提示，静默退出
 				throw new Error(
@@ -410,7 +433,7 @@ export async function sync(plugin: CloudMergeSync, manual: boolean, incremental 
 			await ops.pushChanges(plugin, false);
 			// 首轮是“先拉基线再推”，推完必须再拉一次把 lastRev 前移，
 			// 否则下一轮仍会被当成首次同步，先拉旧清单把刚改名的旧路径又建回来。
-			await ops.pullChanges(plugin);
+			await runPull();
 			await ops.persist(plugin);
 			plugin.sched.fullRescan = false;
 			plugin.settings.lastFullRescan = Date.now();
@@ -426,7 +449,7 @@ export async function sync(plugin: CloudMergeSync, manual: boolean, incremental 
 			// 增量常态（A8）：元数据 sweep 补记外部改动 → 先拉后推 → 再拉吸收合并结果。
 			// 不读文件内容、不做目录树 IO、不做推断删除。
 			ops.statSweep(plugin);
-			const pulled = await ops.pullChanges(plugin);
+			const pulled = await runPull();
 			if (!pulled) {
 				if (plugin.sched.readOnlyGate) throw new Error(SUPERSEDED);
 				throw new Error("拉取未完成，已中止上传，避免在旧 base 上盲目合并；稍后会自动重试");
@@ -434,7 +457,7 @@ export async function sync(plugin: CloudMergeSync, manual: boolean, incremental 
 			await ops.persist(plugin);
 			await ops.pushDirty(plugin);
 			// 推送后必须再拉一次：服务端可能刚生成了合并结果或冲突副本。
-			await ops.pullChanges(plugin);
+			await runPull();
 			await ops.persist(plugin);
 		}
 		plugin.settings.lastSync = Date.now();
@@ -487,7 +510,6 @@ export async function sync(plugin: CloudMergeSync, manual: boolean, incremental 
 		plugin.conflict.noticeCount = plugin.conflict.records.length;
 	} catch (e: any) {
 		const msg = String(e?.message ?? e);
-		const phaseBefore = plugin.run.progress.phase;
 		// 这一轮已经被新一轮接管（多半是后台回来强行续传），静默退出
 		if (msg === SUPERSEDED || (plugin as any).unloaded) return;
 		console.error("[cloud-merge-sync]", e);
@@ -499,7 +521,8 @@ export async function sync(plugin: CloudMergeSync, manual: boolean, incremental 
 		}
 		// 1.1.9：拉取中断时保留真实剩余待下载项（含本轮已跳过/失败的项），
 		// 避免失败回到待机后把 5000+ 条未核对 dirty 当成待同步。
-		if (phaseBefore === "pull" || plugin.list.pullEntries.length || plugin.run.skippedEntries.length || plugin.run.pullFailed.size) {
+		// 推送阶段失败时不要动快照、也不要把本地 dirty 永久藏起来。
+		if (pullActive) {
 			const snap = new Map<string, any>();
 			for (const x of plugin.list.pullEntries) {
 				if (x?.path && !x.dir && !x.deleted) snap.set(String(x.path), { path: String(x.path), size: Number(x.size) || undefined });
@@ -512,7 +535,13 @@ export async function sync(plugin: CloudMergeSync, manual: boolean, incremental 
 				const x = plugin.run.deferred.get(path) ?? plugin.run.skippedEntries.find((it: any) => it?.path === path);
 				if (x && !x.dir && !x.deleted) snap.set(path, { path, size: Number(x.size) || undefined });
 			}
-			plugin.list.pendingSnapshot = Array.from(snap.values());
+			if (snap.size) {
+				plugin.list.pendingSnapshot = Array.from(snap.values());
+				plugin.list.hideUnverifiedDirty = true;
+			}
+		} else if (pullOk) {
+			// 拉取已经成功，失败发生在推送/落盘阶段：本地 dirty 是真实待上传，恢复展示
+			plugin.list.hideUnverifiedDirty = false;
 		}
 		ops.recordLog(plugin, false, msg);
 		plugin.run.progress = { phase: "", done: 0, total: 0, bytesDone: 0, bytesTotal: 0 };

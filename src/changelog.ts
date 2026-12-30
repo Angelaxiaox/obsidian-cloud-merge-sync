@@ -9,6 +9,14 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
 	{
+		version: "1.1.10",
+		date: "2026-12-30",
+		items: [
+			"修正拉取失败快照的边界情况：推送阶段失败时不再误把上一轮跳过的文件当成待下载快照，也不会把本地真正待上传的文件藏起来",
+			"新一轮拉取拿到清单后立即作废上一轮失败快照，避免旧快照残留导致待同步列表显示过期条目",
+		],
+	},
+	{
 		version: "1.1.9",
 		date: "2026-12-30",
 		items: [

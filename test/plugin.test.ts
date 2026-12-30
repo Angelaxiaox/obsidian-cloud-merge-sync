@@ -1625,3 +1625,69 @@ describe("1.1.9 单文件进度与卸载作废", () => {
 		assert.equal(n, 1);
 	});
 });
+
+describe("1.1.9 补充：拉取失败快照边界", () => {
+	it("拉取抛错时保留剩余待下载快照并藏住未核对 dirty", async () => {
+		const { p } = livePlugin();
+		p.settings.lastRev = 10;
+		p.sched.fullRescan = false;
+		p.sched.pendingFullReconcile = false;
+		(p as any).ensureConnectionState = async () => {};
+		(p as any).statSweep = () => {};
+		(p as any).persist = async () => {};
+		(p as any).persistQueue = async () => {};
+		(p as any).recordLog = () => {};
+		(p as any).pullChanges = async () => {
+			p.list.pullEntries = [{ path: "big.pptx", size: 31258388 }, { path: "b.md", size: 10 }];
+			p.run.progress = { phase: "pull", done: 0, total: 2, bytesDone: 0, bytesTotal: 31258398 };
+			throw new Error("网络超时（连接被挂起）");
+		};
+		await p.sync(false, true, false, "manual");
+		assert.equal(p.list.pendingSnapshot.length, 2);
+		assert.equal(p.list.pendingSnapshot[0].path, "big.pptx");
+		assert.equal(p.list.hideUnverifiedDirty, true);
+		assert.equal(p.list.pullEntries.length, 0);
+	});
+
+	it("拉取成功后推送失败：清掉旧快照，恢复展示本地待上传 dirty", async () => {
+		const { p } = livePlugin();
+		p.settings.lastRev = 10;
+		p.sched.fullRescan = false;
+		p.sched.pendingFullReconcile = false;
+		(p as any).ensureConnectionState = async () => {};
+		(p as any).statSweep = () => {};
+		(p as any).persist = async () => {};
+		(p as any).persistQueue = async () => {};
+		(p as any).recordLog = () => {};
+		p.list.pendingSnapshot = [{ path: "old.pptx", size: 1 }];
+		p.list.hideUnverifiedDirty = true;
+		p.queue.dirty.add("local-note.md");
+		p.run.skippedEntries = [{ path: "stale-failed.md", size: 1 }];
+		p.run.pullFailed.add("stale-failed.md");
+		(p as any).pullChanges = async () => {
+			p.list.pendingSnapshot = [];
+			return true;
+		};
+		(p as any).pushDirty = async () => {
+			throw new Error("网络超时（连接被挂起）");
+		};
+		await p.sync(false, true, false, "manual");
+		assert.equal(p.list.pendingSnapshot.length, 0);
+		assert.equal(p.list.hideUnverifiedDirty, false);
+		const items = p.getPendingSyncItems();
+		assert.ok(items.some((x) => x.path === "local-note.md"), "本地待上传应重新出现");
+		assert.ok(!items.some((x) => x.path === "stale-failed.md"), "旧拉取失败项不应变成快照");
+	});
+
+	it("pullChanges 拿到新清单时清掉上一轮 pendingSnapshot", async () => {
+		const { p } = livePlugin();
+		p.settings.lastRev = 10;
+		(p as any).cleanupDeletedDirs = async () => {};
+		(p as any).pullBatch = async () => {};
+		(p as any).getJson = async () => ({ rev: 12, vault_epoch: "", full_required: false, entries: [] });
+		p.list.pendingSnapshot = [{ path: "old.pptx", size: 1 }];
+		const ok = await pull.pullChanges(p);
+		assert.equal(ok, true);
+		assert.equal(p.list.pendingSnapshot.length, 0);
+	});
+});
