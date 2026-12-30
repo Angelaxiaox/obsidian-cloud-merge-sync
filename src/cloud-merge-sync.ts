@@ -157,6 +157,7 @@ export default class CloudMergeSync extends Plugin {
 		this.registerEvent(
 			(this.app.workspace as any).on("layout-change", () => {
 				this.attachSearchAction();
+				listMod.scheduleEnsureSyncListLeaf(this);
 				this.attachExplorerStatus();
 			})
 		);

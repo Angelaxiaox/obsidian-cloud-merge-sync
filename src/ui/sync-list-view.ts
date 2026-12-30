@@ -95,6 +95,8 @@ export class SyncListView extends ItemView {
 	private query = "";
 	private syncedLimit = PAGE_SYNCED;
 	private pendingLimit = PAGE_PENDING;
+	private pendingHasMore = false;
+	private syncedHasMore = false;
 	private lastAutoRemoteAt = 0;
 
 	private root: HTMLElement | null = null;
@@ -220,6 +222,8 @@ export class SyncListView extends ItemView {
 		this.hintEl = root.createDiv({ cls: "cms-sync-hint" });
 
 		this.listEl = root.createDiv({ cls: "cms-sync-list" });
+		// 1.1.13：手机端底部悬浮工具条会盖住「加载更多」，滚到接近底部时自动续一页，不依赖点击
+		this.listEl.onscroll = () => this.maybeLoadMore();
 		const foot = root.createDiv({ cls: "cms-sync-foot" });
 		this.footEl = foot;
 		this.footText = foot.createEl("span", { cls: "cms-sync-foottext" });
@@ -384,6 +388,29 @@ export class SyncListView extends ItemView {
 		this.hintEl.setText(text);
 	}
 
+	private maybeLoadMore(): void {
+		const list = this.listEl;
+		if (!list) return;
+		const hasMore = this.activeTab === "pending" ? this.pendingHasMore : this.syncedHasMore;
+		if (!hasMore) return;
+		const sh = Number(list.scrollHeight || 0);
+		const st = Number(list.scrollTop || 0);
+		const ch = Number(list.clientHeight || 0);
+		// 内容不够长、还没出现滚动条时不要自动加载，避免一打开就把 5000+ 条全展开
+		if (ch <= 0 || sh <= ch + 24) return;
+		if (sh - st - ch <= 180) this.loadMore();
+	}
+
+	private loadMore(): void {
+		if (this.activeTab === "pending" && this.pendingHasMore) {
+			this.pendingLimit += PAGE_PENDING;
+			this.render();
+		} else if (this.activeTab === "synced" && this.syncedHasMore) {
+			this.syncedLimit += PAGE_SYNCED;
+			this.render();
+		}
+	}
+
 	private emptyRow(text: string): void {
 		this.listEl.createDiv({ cls: "cms-sync-empty", text });
 	}
@@ -423,37 +450,35 @@ export class SyncListView extends ItemView {
 
 		if (this.activeTab === "pending") {
 			const items = this.host.getPendingSyncItems(this.query);
+			this.pendingHasMore = false;
 			if (!items.length) {
 				this.emptyRow(this.query ? "没有匹配的待同步项" : "没有待同步的内容，全部已同步");
 			} else {
 				const shown = items.slice(0, this.pendingLimit);
 				for (const it of shown) this.pendingRow(it);
-				if (items.length > shown.length) {
+				this.pendingHasMore = items.length > shown.length;
+				if (this.pendingHasMore) {
 					const more = list.createEl("button", {
 						cls: "cms-sync-more",
 						text: `加载更多（还有 ${items.length - shown.length} 个）`,
 					});
-					more.onclick = () => {
-						this.pendingLimit += PAGE_PENDING;
-						this.render();
-					};
+					more.onclick = () => this.loadMore();
 				}
 			}
 		} else {
 			const res = this.host.getSyncedSyncItems(this.query, 0, this.syncedLimit);
+			this.syncedHasMore = false;
 			if (!res.total) {
 				this.emptyRow(this.query ? "没有匹配的已同步文件" : "还没有已同步的文件");
 			} else {
 				for (const it of res.items) this.syncedRow(it);
 				if (res.total > res.items.length) {
+					this.syncedHasMore = true;
 					const more = list.createEl("button", {
 						cls: "cms-sync-more",
 						text: `加载更多（还有 ${res.total - res.items.length} 个）`,
 					});
-					more.onclick = () => {
-						this.syncedLimit += PAGE_SYNCED;
-						this.render();
-					};
+					more.onclick = () => this.loadMore();
 				}
 			}
 		}

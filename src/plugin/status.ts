@@ -192,12 +192,48 @@ export function writeExplorerStatus(plugin: CloudMergeSync, el: any, short: stri
 	});
 }
 
+
+/** 1.1.13：手机端文件列表抽屉顶部固定放一个「同步列表」按钮，避免从「…」切回文件列表后找不到入口 */
+export const MOBILE_SYNC_BUTTON_CLASS = "cms-mobile-sync-btn";
+
+export function attachMobileSyncEntry(plugin: CloudMergeSync): void {
+	if (typeof document === "undefined") return;
+	try {
+		if (!document.body?.classList?.contains?.("is-mobile")) return;
+		const header =
+			document.querySelector(".workspace-drawer.mod-left .workspace-drawer-header") ||
+			document.querySelector(".workspace-drawer-header");
+		if (!header) return;
+		let btn: any = header.querySelector("." + MOBILE_SYNC_BUTTON_CLASS);
+		if (!btn) {
+			btn = document.createElement("button");
+			btn.className = MOBILE_SYNC_BUTTON_CLASS;
+			btn.textContent = "同步列表";
+			btn.setAttribute?.("aria-label", "打开同步列表");
+			header.appendChild(btn);
+		}
+		btn.onclick = (ev: any) => {
+			ev?.stopPropagation?.();
+			ev?.preventDefault?.();
+			void ops.openSyncListPanel(plugin);
+		};
+	} catch {
+		/* DOM 结构不同就跳过，不影响其它入口 */
+	}
+}
+
 export function attachExplorerStatus(plugin: CloudMergeSync) : void {
 	if (typeof document === "undefined") return;
+	try {
+		attachMobileSyncEntry(plugin);
+	} catch {
+		/* ignore */
+	}
 	try {
 		const host = findExplorerCountHost(document);
 		if (!host) {
 			plugin.status.explorerStatusEl = null;
+			ops.ensureExplorerStatusObserver(plugin);
 			return;
 		}
 		const el = ensureExplorerSyncStatusEl(host);
@@ -240,12 +276,28 @@ export function ensureExplorerStatusObserver(plugin: CloudMergeSync) : void {
 		const obs = new MutationObserver(() => {
 			// 抽屉重绘会丢掉我们的节点；下一帧补回，避免在 observer 回调里同步改 DOM 死循环
 			const host = findExplorerCountHost(document);
-			const missing =
-				!host ||
-				!plugin.status.explorerStatusEl ||
-				!(host as any).contains?.(plugin.status.explorerStatusEl);
-			if (!missing) return;
+			const el: any = plugin.status.explorerStatusEl;
+			const missing = !host || !el || !(host as any).contains?.(el);
+			// 1.1.13：从同步列表切回文件列表后，若节点还留着但仍是面板打开时隐藏的状态，也要恢复显示
+			const staleHidden =
+				!missing &&
+				el?.style?.display === "none" &&
+				!ops.syncListPanelVisible(plugin);
+			let buttonMissing = false;
+			try {
+				if (document.body?.classList?.contains?.("is-mobile")) {
+					const header =
+						document.querySelector(".workspace-drawer.mod-left .workspace-drawer-header") ||
+						document.querySelector(".workspace-drawer-header");
+					buttonMissing = !!header && !header.querySelector("." + MOBILE_SYNC_BUTTON_CLASS);
+				}
+			} catch {
+				/* ignore */
+			}
+			if (!missing && !staleHidden && !buttonMissing) return;
 			globalThis.setTimeout(() => {
+				const latest: any = plugin.status.explorerStatusEl;
+				if (latest?.style && !ops.syncListPanelVisible(plugin)) latest.style.display = "";
 				ops.attachExplorerStatus(plugin);
 				if (plugin.status.lastStatusText) ops.paintExplorerStatus(plugin, plugin.status.lastStatusText);
 			}, 0);
@@ -270,6 +322,11 @@ export function detachExplorerStatus(plugin: CloudMergeSync) : void {
 		/* ignore */
 	}
 	plugin.status.explorerStatusEl = null;
+	try {
+		document.querySelectorAll?.("." + MOBILE_SYNC_BUTTON_CLASS).forEach((n: any) => n.remove?.());
+	} catch {
+		/* ignore */
+	}
 }
 
 export function refreshConflictBadge(plugin: CloudMergeSync) : void {

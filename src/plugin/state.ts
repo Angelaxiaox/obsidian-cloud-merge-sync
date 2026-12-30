@@ -306,6 +306,8 @@ export type SyncListState = {
 	remoteLoading: boolean;
 	/** 打开同步列表前左侧栏是否本来就展开：收起时据此决定要不要把左栏一起折叠 */
 	leftSidebarWasOpen: boolean;
+	/** 1.1.13：切换视图后同步列表页签被系统替换掉时，延迟补建一个非激活页签，防止入口消失 */
+	leafRestoreTimer: number | null;
 };
 
 export function createSyncListState(): SyncListState {
@@ -321,6 +323,7 @@ export function createSyncListState(): SyncListState {
 		remoteError: "",
 		remoteLoading: false,
 		leftSidebarWasOpen: true,
+		leafRestoreTimer: null,
 	};
 }
 

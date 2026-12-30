@@ -2087,6 +2087,8 @@ var SyncListView = class extends import_obsidian16.ItemView {
     this.query = "";
     this.syncedLimit = PAGE_SYNCED;
     this.pendingLimit = PAGE_PENDING;
+    this.pendingHasMore = false;
+    this.syncedHasMore = false;
     this.lastAutoRemoteAt = 0;
     this.root = null;
     this.pillEl = null;
@@ -2194,6 +2196,7 @@ var SyncListView = class extends import_obsidian16.ItemView {
     };
     this.hintEl = root.createDiv({ cls: "cms-sync-hint" });
     this.listEl = root.createDiv({ cls: "cms-sync-list" });
+    this.listEl.onscroll = () => this.maybeLoadMore();
     const foot = root.createDiv({ cls: "cms-sync-foot" });
     this.footEl = foot;
     this.footText = foot.createEl("span", { cls: "cms-sync-foottext" });
@@ -2344,6 +2347,26 @@ var SyncListView = class extends import_obsidian16.ItemView {
     this.hintEl.className = cls;
     this.hintEl.setText(text);
   }
+  maybeLoadMore() {
+    const list = this.listEl;
+    if (!list) return;
+    const hasMore = this.activeTab === "pending" ? this.pendingHasMore : this.syncedHasMore;
+    if (!hasMore) return;
+    const sh = Number(list.scrollHeight || 0);
+    const st = Number(list.scrollTop || 0);
+    const ch = Number(list.clientHeight || 0);
+    if (ch <= 0 || sh <= ch + 24) return;
+    if (sh - st - ch <= 180) this.loadMore();
+  }
+  loadMore() {
+    if (this.activeTab === "pending" && this.pendingHasMore) {
+      this.pendingLimit += PAGE_PENDING;
+      this.render();
+    } else if (this.activeTab === "synced" && this.syncedHasMore) {
+      this.syncedLimit += PAGE_SYNCED;
+      this.render();
+    }
+  }
   emptyRow(text) {
     this.listEl.createDiv({ cls: "cms-sync-empty", text });
   }
@@ -2383,37 +2406,35 @@ var SyncListView = class extends import_obsidian16.ItemView {
     list.empty();
     if (this.activeTab === "pending") {
       const items = this.host.getPendingSyncItems(this.query);
+      this.pendingHasMore = false;
       if (!items.length) {
         this.emptyRow(this.query ? "\u6CA1\u6709\u5339\u914D\u7684\u5F85\u540C\u6B65\u9879" : "\u6CA1\u6709\u5F85\u540C\u6B65\u7684\u5185\u5BB9\uFF0C\u5168\u90E8\u5DF2\u540C\u6B65");
       } else {
         const shown = items.slice(0, this.pendingLimit);
         for (const it of shown) this.pendingRow(it);
-        if (items.length > shown.length) {
+        this.pendingHasMore = items.length > shown.length;
+        if (this.pendingHasMore) {
           const more = list.createEl("button", {
             cls: "cms-sync-more",
             text: `\u52A0\u8F7D\u66F4\u591A\uFF08\u8FD8\u6709 ${items.length - shown.length} \u4E2A\uFF09`
           });
-          more.onclick = () => {
-            this.pendingLimit += PAGE_PENDING;
-            this.render();
-          };
+          more.onclick = () => this.loadMore();
         }
       }
     } else {
       const res = this.host.getSyncedSyncItems(this.query, 0, this.syncedLimit);
+      this.syncedHasMore = false;
       if (!res.total) {
         this.emptyRow(this.query ? "\u6CA1\u6709\u5339\u914D\u7684\u5DF2\u540C\u6B65\u6587\u4EF6" : "\u8FD8\u6CA1\u6709\u5DF2\u540C\u6B65\u7684\u6587\u4EF6");
       } else {
         for (const it of res.items) this.syncedRow(it);
         if (res.total > res.items.length) {
+          this.syncedHasMore = true;
           const more = list.createEl("button", {
             cls: "cms-sync-more",
             text: `\u52A0\u8F7D\u66F4\u591A\uFF08\u8FD8\u6709 ${res.total - res.items.length} \u4E2A\uFF09`
           });
-          more.onclick = () => {
-            this.syncedLimit += PAGE_SYNCED;
-            this.render();
-          };
+          more.onclick = () => this.loadMore();
         }
       }
     }
@@ -3533,6 +3554,14 @@ var import_obsidian19 = require("obsidian");
 
 // src/changelog.ts
 var CHANGELOG = [
+  {
+    version: "1.1.13",
+    date: "2026-12-30",
+    items: [
+      "\u624B\u673A\u7AEF\u540C\u6B65\u5217\u8868\u6ED1\u5230\u63A5\u8FD1\u5E95\u90E8\u65F6\u81EA\u52A8\u52A0\u8F7D\u4E0B\u4E00\u9875\uFF0C\u4E0D\u518D\u4F9D\u8D56\u70B9\u51FB\u88AB\u5E95\u90E8\u60AC\u6D6E\u5DE5\u5177\u6761\u6321\u4F4F\u7684\u300C\u52A0\u8F7D\u66F4\u591A\u300D\uFF1B\u5217\u8868\u5E95\u90E8\u7559\u51FA\u60AC\u6D6E\u5DE5\u5177\u6761\u7A7A\u95F4",
+      "\u624B\u673A\u7AEF\u6587\u4EF6\u5217\u8868\u9876\u90E8\u65B0\u589E\u56FA\u5B9A\u300C\u540C\u6B65\u5217\u8868\u300D\u6309\u94AE\uFF1B\u4ECE\u300C\u2026\u300D\u83DC\u5355\u5207\u56DE\u6587\u4EF6\u5217\u8868\u540E\u4F1A\u81EA\u52A8\u8865\u56DE\u540C\u6B65\u5217\u8868\u9875\u7B7E\uFF0C\u907F\u514D\u540C\u6B65\u5217\u8868\u5165\u53E3\u6D88\u5931"
+    ]
+  },
   {
     version: "1.1.12",
     date: "2026-12-30",
@@ -7212,9 +7241,11 @@ async function checkOpenFileConflict(plugin, file) {
 // src/plugin/status.ts
 var status_exports = {};
 __export(status_exports, {
+  MOBILE_SYNC_BUTTON_CLASS: () => MOBILE_SYNC_BUTTON_CLASS,
   activeFileProgress: () => activeFileProgress,
   applyExplorerStatusClasses: () => applyExplorerStatusClasses,
   attachExplorerStatus: () => attachExplorerStatus,
+  attachMobileSyncEntry: () => attachMobileSyncEntry,
   clearAllFileProgress: () => clearAllFileProgress,
   clearFileProgress: () => clearFileProgress,
   detachExplorerStatus: () => detachExplorerStatus,
@@ -7390,13 +7421,43 @@ function writeExplorerStatus(plugin, el, short) {
     ariaLabel: short
   });
 }
+var MOBILE_SYNC_BUTTON_CLASS = "cms-mobile-sync-btn";
+function attachMobileSyncEntry(plugin) {
+  var _a, _b, _c, _d;
+  if (typeof document === "undefined") return;
+  try {
+    if (!((_c = (_b = (_a = document.body) == null ? void 0 : _a.classList) == null ? void 0 : _b.contains) == null ? void 0 : _c.call(_b, "is-mobile"))) return;
+    const header = document.querySelector(".workspace-drawer.mod-left .workspace-drawer-header") || document.querySelector(".workspace-drawer-header");
+    if (!header) return;
+    let btn = header.querySelector("." + MOBILE_SYNC_BUTTON_CLASS);
+    if (!btn) {
+      btn = document.createElement("button");
+      btn.className = MOBILE_SYNC_BUTTON_CLASS;
+      btn.textContent = "\u540C\u6B65\u5217\u8868";
+      (_d = btn.setAttribute) == null ? void 0 : _d.call(btn, "aria-label", "\u6253\u5F00\u540C\u6B65\u5217\u8868");
+      header.appendChild(btn);
+    }
+    btn.onclick = (ev) => {
+      var _a2, _b2;
+      (_a2 = ev == null ? void 0 : ev.stopPropagation) == null ? void 0 : _a2.call(ev);
+      (_b2 = ev == null ? void 0 : ev.preventDefault) == null ? void 0 : _b2.call(ev);
+      void ops.openSyncListPanel(plugin);
+    };
+  } catch (e) {
+  }
+}
 function attachExplorerStatus(plugin) {
   var _a;
   if (typeof document === "undefined") return;
   try {
+    attachMobileSyncEntry(plugin);
+  } catch (e) {
+  }
+  try {
     const host = findExplorerCountHost(document);
     if (!host) {
       plugin.status.explorerStatusEl = null;
+      ops.ensureExplorerStatusObserver(plugin);
       return;
     }
     const el = ensureExplorerSyncStatusEl(host);
@@ -7436,11 +7497,23 @@ function ensureExplorerStatusObserver(plugin) {
   if (plugin.status.explorerStatusObserver) return;
   try {
     const obs = new MutationObserver(() => {
-      var _a;
+      var _a, _b, _c, _d, _e;
       const host = findExplorerCountHost(document);
-      const missing = !host || !plugin.status.explorerStatusEl || !((_a = host.contains) == null ? void 0 : _a.call(host, plugin.status.explorerStatusEl));
-      if (!missing) return;
+      const el = plugin.status.explorerStatusEl;
+      const missing = !host || !el || !((_a = host.contains) == null ? void 0 : _a.call(host, el));
+      const staleHidden = !missing && ((_b = el == null ? void 0 : el.style) == null ? void 0 : _b.display) === "none" && !ops.syncListPanelVisible(plugin);
+      let buttonMissing = false;
+      try {
+        if ((_e = (_d = (_c = document.body) == null ? void 0 : _c.classList) == null ? void 0 : _d.contains) == null ? void 0 : _e.call(_d, "is-mobile")) {
+          const header = document.querySelector(".workspace-drawer.mod-left .workspace-drawer-header") || document.querySelector(".workspace-drawer-header");
+          buttonMissing = !!header && !header.querySelector("." + MOBILE_SYNC_BUTTON_CLASS);
+        }
+      } catch (e) {
+      }
+      if (!missing && !staleHidden && !buttonMissing) return;
       globalThis.setTimeout(() => {
+        const latest = plugin.status.explorerStatusEl;
+        if ((latest == null ? void 0 : latest.style) && !ops.syncListPanelVisible(plugin)) latest.style.display = "";
         ops.attachExplorerStatus(plugin);
         if (plugin.status.lastStatusText) ops.paintExplorerStatus(plugin, plugin.status.lastStatusText);
       }, 0);
@@ -7452,7 +7525,7 @@ function ensureExplorerStatusObserver(plugin) {
   }
 }
 function detachExplorerStatus(plugin) {
-  var _a, _b, _c, _d;
+  var _a, _b, _c, _d, _e;
   try {
     (_b = (_a = plugin.status.explorerStatusObserver) == null ? void 0 : _a.disconnect) == null ? void 0 : _b.call(_a);
   } catch (e) {
@@ -7463,6 +7536,13 @@ function detachExplorerStatus(plugin) {
   } catch (e) {
   }
   plugin.status.explorerStatusEl = null;
+  try {
+    (_e = document.querySelectorAll) == null ? void 0 : _e.call(document, "." + MOBILE_SYNC_BUTTON_CLASS).forEach((n) => {
+      var _a2;
+      return (_a2 = n.remove) == null ? void 0 : _a2.call(n);
+    });
+  } catch (e) {
+  }
 }
 function refreshConflictBadge(plugin) {
   var _a, _b, _c, _d, _e, _f, _g, _h;
@@ -7711,6 +7791,7 @@ __export(list_exports, {
   openSyncListFile: () => openSyncListFile,
   openSyncListPanel: () => openSyncListPanel,
   refreshRemotePending: () => refreshRemotePending,
+  scheduleEnsureSyncListLeaf: () => scheduleEnsureSyncListLeaf,
   syncListPanelVisible: () => syncListPanelVisible,
   toggleSyncListPanel: () => toggleSyncListPanel
 });
@@ -7742,6 +7823,21 @@ function ensureSyncListLeaf(plugin) {
     }
   } catch (e) {
   }
+}
+function scheduleEnsureSyncListLeaf(plugin) {
+  if (plugin.unloaded) return;
+  if (plugin.list.leafRestoreTimer !== null) return;
+  plugin.list.leafRestoreTimer = globalThis.setTimeout(() => {
+    var _a, _b, _c, _d;
+    plugin.list.leafRestoreTimer = null;
+    if (plugin.unloaded) return;
+    const ws = (_a = plugin.app) == null ? void 0 : _a.workspace;
+    try {
+      if (((_d = (_c = (_b = ws == null ? void 0 : ws.getLeavesOfType) == null ? void 0 : _b.call(ws, SYNC_LIST_VIEW_TYPE)) == null ? void 0 : _c.length) != null ? _d : 0) > 0) return;
+    } catch (e) {
+    }
+    ensureSyncListLeaf(plugin);
+  }, 80);
 }
 function onSyncListChanged(plugin, cb) {
   plugin.list.listeners.add(cb);
@@ -8759,7 +8855,8 @@ function createSyncListState() {
     remoteCheckedAt: 0,
     remoteError: "",
     remoteLoading: false,
-    leftSidebarWasOpen: true
+    leftSidebarWasOpen: true,
+    leafRestoreTimer: null
   };
 }
 function createUpdateState() {
@@ -8866,6 +8963,7 @@ var CloudMergeSync = class extends import_obsidian27.Plugin {
     this.registerEvent(
       this.app.workspace.on("layout-change", () => {
         this.attachSearchAction();
+        scheduleEnsureSyncListLeaf(this);
         this.attachExplorerStatus();
       })
     );

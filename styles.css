@@ -814,6 +814,12 @@ body.is-mobile .cms-sync-actions button,
 body.is-mobile .cms-sync-tab { min-height: 36px; height: 36px; }
 body.is-mobile .cms-sync-searchrow input.cms-sync-search { height: 36px; min-height: 36px; }
 body.is-mobile .cms-sync-searchrow .cms-sync-clear { height: 36px; min-height: 36px; }
+/* 1.1.13：手机端底部悬浮工具条会盖住列表末尾，给列表留出滚动空间，保证「加载更多」和最后几行能滑到工具条上方 */
+body.is-mobile .cms-sync-list {
+	padding-bottom: calc(96px + env(safe-area-inset-bottom, 0px)) !important;
+	overscroll-behavior-y: contain;
+}
+body.is-mobile .cms-sync-more { min-height: 44px; margin: 10px 0 4px; }
 
 /* 1.1.9：单文件实时同步进度（提示行 + 待同步条目行内小圆环） */
 .cms-sync-hint.is-active-file {
@@ -877,4 +883,19 @@ body.is-mobile .cms-sync-searchrow .cms-sync-clear { height: 36px; min-height: 3
 }
 @keyframes cms-file-spin {
 	to { transform: rotate(360deg); }
+}
+
+/* 1.1.13：手机端文件列表抽屉顶部的同步列表入口 */
+body.is-mobile .workspace-drawer-header .cms-mobile-sync-btn {
+	margin-left: auto;
+	flex: 0 0 auto;
+	height: 30px;
+	min-height: 30px;
+	padding: 0 10px;
+	border-radius: 8px;
+	font-size: 12px;
+	line-height: 28px;
+	color: var(--text-normal);
+	background: var(--background-modifier-hover);
+	border: 1px solid var(--background-modifier-border);
 }

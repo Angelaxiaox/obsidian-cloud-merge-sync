@@ -51,6 +51,27 @@ export function ensureSyncListLeaf(plugin: CloudMergeSync): void {
 	}
 }
 
+/**
+ * 1.1.13：手机端左栏的「…」菜单切回「文件列表」时，Obsidian 会直接把当前页签的视图类型改掉，
+ * 同步列表页签随之消失。布局变化后延迟检查一次，若页签没了就补建一个非激活页签，
+ * 让它重新出现在左下角「文件列表 ⇕」的视图切换列表里，不抢焦点。
+ */
+export function scheduleEnsureSyncListLeaf(plugin: CloudMergeSync): void {
+	if ((plugin as any).unloaded) return;
+	if (plugin.list.leafRestoreTimer !== null) return;
+	plugin.list.leafRestoreTimer = globalThis.setTimeout(() => {
+		plugin.list.leafRestoreTimer = null;
+		if ((plugin as any).unloaded) return;
+		const ws: any = plugin.app?.workspace;
+		try {
+			if ((ws?.getLeavesOfType?.(SYNC_LIST_VIEW_TYPE)?.length ?? 0) > 0) return;
+		} catch {
+			/* ignore */
+		}
+		ensureSyncListLeaf(plugin);
+	}, 80);
+}
+
 export function onSyncListChanged(plugin: CloudMergeSync, cb: () => void): () => void {
 	plugin.list.listeners.add(cb);
 	return () => {

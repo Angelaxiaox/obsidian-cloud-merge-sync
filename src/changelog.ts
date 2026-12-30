@@ -9,6 +9,14 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
 	{
+		version: "1.1.13",
+		date: "2026-12-30",
+		items: [
+			"手机端同步列表滑到接近底部时自动加载下一页，不再依赖点击被底部悬浮工具条挡住的「加载更多」；列表底部留出悬浮工具条空间",
+			"手机端文件列表顶部新增固定「同步列表」按钮；从「…」菜单切回文件列表后会自动补回同步列表页签，避免同步列表入口消失",
+		],
+	},
+	{
 		version: "1.1.12",
 		date: "2026-12-30",
 		items: [

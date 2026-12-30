@@ -10,6 +10,8 @@ import * as pull from "../src/plugin/pull";
 import * as push from "../src/plugin/push";
 import * as status from "../src/plugin/status";
 import * as network from "../src/plugin/network";
+import * as listMod from "../src/plugin/list";
+import { SyncListView } from "../src/ui/sync-list-view";
 import { SUPERSEDED } from "../src/types";
 
 function officialPathStatus(order: string[], extra: Record<string, Record<string, unknown>> = {}) {
@@ -1765,5 +1767,59 @@ describe("1.1.11 待删除目录死锁与幽灵待下载项", () => {
 		(p as any).pushDirty = async () => {};
 		await p.sync(false, true, false, "manual");
 		assert.equal(p.run.pendingTimer, null);
+	});
+});
+
+
+describe("1.1.13 手机端同步列表：自动加载更多与入口恢复", () => {
+	it("滚动到接近底部时自动加载下一页，内容不够长时不自动展开", () => {
+		const v: any = Object.create(SyncListView.prototype);
+		v.activeTab = "pending";
+		v.pendingHasMore = true;
+		v.syncedHasMore = false;
+		v.pendingLimit = 200;
+		v.syncedLimit = 100;
+		let renders = 0;
+		v.render = () => {
+			renders++;
+		};
+		// 内容不够长（还没出现滚动条）：不自动加载
+		v.listEl = { scrollHeight: 300, scrollTop: 0, clientHeight: 400 };
+		v.maybeLoadMore();
+		assert.equal(v.pendingLimit, 200);
+		assert.equal(renders, 0);
+		// 可滚动且距底部 140px：自动加载下一页
+		v.listEl = { scrollHeight: 1000, scrollTop: 660, clientHeight: 200 };
+		v.maybeLoadMore();
+		assert.equal(v.pendingLimit, 400);
+		assert.equal(renders, 1);
+		// 已没有更多：不再增加
+		v.pendingHasMore = false;
+		v.listEl = { scrollHeight: 1000, scrollTop: 800, clientHeight: 200 };
+		v.maybeLoadMore();
+		assert.equal(v.pendingLimit, 400);
+		assert.equal(renders, 1);
+	});
+
+	it("同步列表页签被系统视图切换替换掉后会自动补建非激活页签", async () => {
+		const p = plugin();
+		let ensured = 0;
+		(p.app as any).workspace = {
+			...p.app.workspace,
+			getLeavesOfType() {
+				return [];
+			},
+			ensureSideLeaf(type: string, side: string, opts: any) {
+				ensured++;
+				assert.equal(type, "cms-sync-list");
+				assert.equal(side, "left");
+				assert.equal(opts.active, false);
+				return Promise.resolve({});
+			},
+		};
+		(p as any).unloaded = false;
+		listMod.scheduleEnsureSyncListLeaf(p);
+		await new Promise((r) => setTimeout(r, 140));
+		assert.equal(ensured, 1);
 	});
 });
