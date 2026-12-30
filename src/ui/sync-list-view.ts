@@ -110,6 +110,11 @@ export class SyncListView extends ItemView {
 	}
 
 	async onOpen(): Promise<void> {
+		try {
+			document.body.classList.add("cms-sync-list-open");
+		} catch {
+			/* ignore */
+		}
 		const el: any = this.contentEl;
 		el.empty();
 		el.addClass("cms-sync-panel");
@@ -120,6 +125,11 @@ export class SyncListView extends ItemView {
 	}
 
 	async onClose(): Promise<void> {
+		try {
+			document.body.classList.remove("cms-sync-list-open");
+		} catch {
+			/* ignore */
+		}
 		try {
 			this.unsub?.();
 		} catch {
@@ -146,7 +156,6 @@ export class SyncListView extends ItemView {
 
 		const head = root.createDiv({ cls: "cms-sync-head" });
 		const headRow = head.createDiv({ cls: "cms-sync-headrow" });
-		headRow.createEl("span", { cls: "cms-sync-title", text: "同步列表" });
 		this.pillEl = headRow.createEl("span", { cls: "cms-sync-pill" });
 		this.refreshBtn = headRow.createEl("button", { cls: "cms-sync-iconbtn clickable-icon" });
 		this.refreshBtn.setAttribute?.("aria-label", "检查云端更新");
@@ -332,6 +341,8 @@ export class SyncListView extends ItemView {
 			cls += " is-error";
 		} else if (meta.paused) {
 			text = "自动同步已暂停；手动「立即同步」仍然可用";
+		} else if (meta.syncing) {
+			text = "同步进行中，结束后自动检查云端更新";
 		} else if (meta.remoteLoading) {
 			text = "正在检查云端更新…";
 		} else if (meta.remoteError) {

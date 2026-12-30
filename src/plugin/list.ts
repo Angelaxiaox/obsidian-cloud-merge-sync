@@ -7,6 +7,7 @@ import { TFile } from "obsidian";
 import {
 	buildPendingSyncItems,
 	buildSyncedSyncItems,
+	formatSpeed,
 	shortFailReason,
 	type PendingSyncInput,
 	type PendingSyncItem,
@@ -74,6 +75,22 @@ export function getSyncedSyncItems(
 	return buildSyncedSyncItems(plugin.index.files, pending, query, offset, limit);
 }
 
+/** 面板里的进度只描述“本轮当前阶段”，写清阶段名，不能和总队列的待同步/已同步混用同一组词 */
+function formatSyncListProgress(plugin: CloudMergeSync): string {
+	const p = plugin.run.progress;
+	if (!p.phase) return "";
+	const label = p.phase === "push" ? "上传" : p.phase === "scan" ? "扫描" : "下载";
+	const done = Math.max(0, Number(p.done) || 0);
+	const total = Math.max(0, Number(p.total) || 0);
+	let text = p.phase === "scan" ? `本轮扫描 ${done} / ${total}` : `本轮${label} ${done} / ${total} 项`;
+	if (p.phase !== "scan") {
+		const sp = ops.displaySpeedBps(plugin);
+		const spText = sp != null && Number.isFinite(sp) && sp > 0 ? formatSpeed(sp) : "";
+		if (spText) text += ` · ${spText}`;
+	}
+	return text;
+}
+
 export function getSyncListMeta(plugin: CloudMergeSync): SyncListMeta {
 	const pending = buildPendingSyncItems(pendingListInput(plugin));
 	const pendingPaths = new Set(pending.map((i) => i.path));
@@ -95,7 +112,7 @@ export function getSyncListMeta(plugin: CloudMergeSync): SyncListMeta {
 		remoteCheckedAt: plugin.list.remoteCheckedAt,
 		remoteLoading: plugin.list.remoteLoading,
 		remoteError: plugin.list.remoteError,
-		progressText: plugin.run.progress.phase ? ops.progressText(plugin) : "",
+		progressText: formatSyncListProgress(plugin),
 	};
 }
 

@@ -520,7 +520,9 @@ body.is-mobile .cms-search-list { min-height: 0; max-height: none; }
 .cms-sync-headrow {
 	display: flex;
 	align-items: center;
+	justify-content: space-between;
 	gap: 8px;
+	min-height: 28px;
 }
 
 .cms-sync-title {
@@ -599,6 +601,14 @@ body.is-mobile .cms-search-list { min-height: 0; max-height: none; }
 	min-width: 88px;
 }
 .cms-sync-actions button:disabled { opacity: 0.5; cursor: default; }
+/* 1.1.1：同步中的禁用按钮必须能看清文字，避免和主题的米色 accent 底融成一块 */
+.cms-sync-actions button.cms-sync-now:disabled {
+	opacity: 1 !important;
+	background: var(--background-modifier-hover) !important;
+	color: var(--text-normal) !important;
+	border: 1px solid var(--background-modifier-border) !important;
+	box-shadow: none !important;
+}
 
 /* 页签 */
 .cms-sync-tabs {
@@ -683,15 +693,20 @@ body.is-mobile .cms-search-list { min-height: 0; max-height: none; }
 	line-height: 1.5;
 }
 
-.cms-sync-row {
-	padding: 8px 6px;
-	border-radius: 8px;
+/* 1.1.1：显式压掉主题给 div 套的卡片描边/圆角/间距，做成紧凑列表 */
+.cms-sync-list .cms-sync-row {
+	margin: 0 !important;
+	padding: 8px 4px !important;
+	border: none !important;
+	border-radius: 0 !important;
+	background: transparent !important;
+	box-shadow: none !important;
 	cursor: pointer;
 }
-.cms-sync-row + .cms-sync-row {
-	border-top: 1px solid var(--background-modifier-border);
+.cms-sync-list .cms-sync-row + .cms-sync-row {
+	border-top: 1px solid var(--background-modifier-border) !important;
 }
-.cms-sync-row:hover { background: var(--background-modifier-hover); }
+.cms-sync-list .cms-sync-row:hover { background: var(--background-modifier-hover) !important; }
 
 .cms-sync-rowtop {
 	display: flex;
@@ -703,13 +718,13 @@ body.is-mobile .cms-search-list { min-height: 0; max-height: none; }
 
 .cms-sync-badge {
 	flex: 0 0 auto;
-	padding: 1px 7px;
-	border-radius: 999px;
+	padding: 0;
+	border-radius: 0;
 	font-size: 0.72em;
-	font-weight: 600;
+	font-weight: 500;
 	line-height: 1.5;
 	white-space: nowrap;
-	background: var(--background-modifier-hover);
+	background: transparent;
 	color: var(--text-muted);
 }
 .cms-sync-badge.is-failed { color: var(--text-error); }
@@ -775,8 +790,16 @@ body.is-mobile .cms-search-list { min-height: 0; max-height: none; }
 }
 
 /* 触屏：加大可点区域，列表行更松一点 */
-body.is-mobile .cms-sync-row { padding: 10px 6px; }
+body.is-mobile .cms-sync-list .cms-sync-row { padding: 8px 4px !important; }
 body.is-mobile .cms-sync-actions button,
 body.is-mobile .cms-sync-tab { min-height: 36px; height: 36px; }
 body.is-mobile .cms-sync-searchrow input.cms-sync-search { height: 36px; min-height: 36px; }
 body.is-mobile .cms-sync-searchrow .cms-sync-clear { height: 36px; min-height: 36px; }
+
+/* 1.1.1：同步列表展开时藏掉移动端抽屉底部栏（文件数 / 同步状态那一条），避免两层底栏叠在一起 */
+body.cms-sync-list-open .workspace-drawer .workspace-drawer-header {
+	display: none !important;
+}
+body.cms-sync-list-open .workspace-drawer .workspace-drawer-header-info {
+	display: none !important;
+}

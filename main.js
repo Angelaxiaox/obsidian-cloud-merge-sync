@@ -2097,6 +2097,10 @@ var SyncListView = class extends import_obsidian16.ItemView {
     return "refresh-cw";
   }
   async onOpen() {
+    try {
+      document.body.classList.add("cms-sync-list-open");
+    } catch (e) {
+    }
     const el = this.contentEl;
     el.empty();
     el.addClass("cms-sync-panel");
@@ -2107,6 +2111,10 @@ var SyncListView = class extends import_obsidian16.ItemView {
   }
   async onClose() {
     var _a;
+    try {
+      document.body.classList.remove("cms-sync-list-open");
+    } catch (e) {
+    }
     try {
       (_a = this.unsub) == null ? void 0 : _a.call(this);
     } catch (e) {
@@ -2130,7 +2138,6 @@ var SyncListView = class extends import_obsidian16.ItemView {
     this.root = root;
     const head = root.createDiv({ cls: "cms-sync-head" });
     const headRow = head.createDiv({ cls: "cms-sync-headrow" });
-    headRow.createEl("span", { cls: "cms-sync-title", text: "\u540C\u6B65\u5217\u8868" });
     this.pillEl = headRow.createEl("span", { cls: "cms-sync-pill" });
     this.refreshBtn = headRow.createEl("button", { cls: "cms-sync-iconbtn clickable-icon" });
     (_b = (_a = this.refreshBtn).setAttribute) == null ? void 0 : _b.call(_a, "aria-label", "\u68C0\u67E5\u4E91\u7AEF\u66F4\u65B0");
@@ -2304,6 +2311,8 @@ var SyncListView = class extends import_obsidian16.ItemView {
       cls += " is-error";
     } else if (meta.paused) {
       text = "\u81EA\u52A8\u540C\u6B65\u5DF2\u6682\u505C\uFF1B\u624B\u52A8\u300C\u7ACB\u5373\u540C\u6B65\u300D\u4ECD\u7136\u53EF\u7528";
+    } else if (meta.syncing) {
+      text = "\u540C\u6B65\u8FDB\u884C\u4E2D\uFF0C\u7ED3\u675F\u540E\u81EA\u52A8\u68C0\u67E5\u4E91\u7AEF\u66F4\u65B0";
     } else if (meta.remoteLoading) {
       text = "\u6B63\u5728\u68C0\u67E5\u4E91\u7AEF\u66F4\u65B0\u2026";
     } else if (meta.remoteError) {
@@ -3526,6 +3535,19 @@ var import_obsidian19 = require("obsidian");
 
 // src/changelog.ts
 var CHANGELOG = [
+  {
+    version: "1.1.1",
+    date: "2026-12-30",
+    items: [
+      "\u540C\u6B65\u5217\u8868\u91CC\u7684\u8FDB\u5EA6\u884C\u6539\u4E3A\u300C\u672C\u8F6E\u4E0A\u4F20 / \u4E0B\u8F7D / \u626B\u63CF \u5DF2\u5B8C\u6210 / \u603B\u6570\u300D\uFF0C\u4E0D\u518D\u548C\u603B\u961F\u5217\u7684\u300C\u5F85\u540C\u6B65 / \u5DF2\u540C\u6B65\u300D\u649E\u8BCD",
+      "\u53BB\u6389\u9762\u677F\u5185\u91CD\u590D\u7684\u300C\u540C\u6B65\u5217\u8868\u300D\u6807\u9898\uFF1B\u540C\u6B65\u8FDB\u884C\u4E2D\u63D0\u793A\u6539\u4E3A\u300C\u7ED3\u675F\u540E\u81EA\u52A8\u68C0\u67E5\u4E91\u7AEF\u66F4\u65B0\u300D",
+      "\u5217\u8868\u884C\u6539\u4E3A\u7D27\u51D1\u5206\u5272\u7EBF\u6837\u5F0F\uFF0C\u538B\u6389\u4E3B\u9898\u81EA\u5E26\u7684\u5361\u7247\u63CF\u8FB9\u4E0E\u95F4\u8DDD\uFF0C\u5FBD\u6807\u5F31\u5316\u4E3A\u7EAF\u6587\u5B57\u8BA1\u6570\u6837\u5F0F",
+      "\u540C\u6B65\u5217\u8868\u5C55\u5F00\u65F6\u9690\u85CF\u79FB\u52A8\u7AEF\u62BD\u5C49\u5E95\u680F\uFF0C\u907F\u514D\u6587\u4EF6\u6570\u3001\u540C\u6B65\u8FDB\u5EA6\u4E24\u5C42\u5E95\u680F\u53E0\u5728\u4E00\u8D77"
+    ],
+    fixes: [
+      "\u540C\u6B65\u4E2D\u7981\u7528\u7684\u300C\u540C\u6B65\u4E2D\u2026\u300D\u6309\u94AE\u5728\u7C73\u8272\u4E3B\u9898\u4E0B\u6587\u5B57\u51E0\u4E4E\u4E0D\u53EF\u89C1"
+    ]
+  },
   {
     version: "1.1.0",
     date: "2026-12-30",
@@ -7450,6 +7472,20 @@ function getSyncedSyncItems(plugin, query = "", offset = 0, limit = 100) {
   const pending = new Set(buildPendingSyncItems(pendingListInput(plugin)).map((i) => i.path));
   return buildSyncedSyncItems(plugin.index.files, pending, query, offset, limit);
 }
+function formatSyncListProgress(plugin) {
+  const p = plugin.run.progress;
+  if (!p.phase) return "";
+  const label = p.phase === "push" ? "\u4E0A\u4F20" : p.phase === "scan" ? "\u626B\u63CF" : "\u4E0B\u8F7D";
+  const done = Math.max(0, Number(p.done) || 0);
+  const total = Math.max(0, Number(p.total) || 0);
+  let text = p.phase === "scan" ? `\u672C\u8F6E\u626B\u63CF ${done} / ${total}` : `\u672C\u8F6E${label} ${done} / ${total} \u9879`;
+  if (p.phase !== "scan") {
+    const sp = ops.displaySpeedBps(plugin);
+    const spText = sp != null && Number.isFinite(sp) && sp > 0 ? formatSpeed(sp) : "";
+    if (spText) text += ` \xB7 ${spText}`;
+  }
+  return text;
+}
 function getSyncListMeta(plugin) {
   const pending = buildPendingSyncItems(pendingListInput(plugin));
   const pendingPaths = new Set(pending.map((i) => i.path));
@@ -7471,7 +7507,7 @@ function getSyncListMeta(plugin) {
     remoteCheckedAt: plugin.list.remoteCheckedAt,
     remoteLoading: plugin.list.remoteLoading,
     remoteError: plugin.list.remoteError,
-    progressText: plugin.run.progress.phase ? ops.progressText(plugin) : ""
+    progressText: formatSyncListProgress(plugin)
   };
 }
 async function refreshRemotePending(plugin, force = false) {
