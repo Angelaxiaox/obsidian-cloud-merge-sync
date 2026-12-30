@@ -365,6 +365,7 @@ export async function sync(plugin: CloudMergeSync, manual: boolean, incremental 
 	plugin.failures.failedPaths.clear();
 	plugin.list.failedReasons = {};
 	plugin.list.remoteEntries = [];
+	plugin.list.pullEntries = [];
 	plugin.list.remoteError = "";
 	plugin.run.issues = { conflict: 0, backup: 0, deleteRefused: 0, oversize: 0, sample: [] };
 	plugin.run.progress = { phase: "", done: 0, total: 0, bytesDone: 0, bytesTotal: 0 };
@@ -428,6 +429,7 @@ export async function sync(plugin: CloudMergeSync, manual: boolean, incremental 
 		}
 		plugin.settings.lastSync = Date.now();
 		plugin.list.remoteEntries = [];
+		plugin.list.pullEntries = [];
 		plugin.list.remoteCheckedAt = 0;
 		plugin.list.remoteError = "";
 		await ops.persist(plugin);
@@ -499,6 +501,7 @@ export async function sync(plugin: CloudMergeSync, manual: boolean, incremental 
 		if (token === plugin.run.token) {
 			plugin.status.progressNotice = null;
 			plugin.status.progressTextEl = null;
+			plugin.list.pullEntries = [];
 			plugin.run.syncing = false;
 			// 实时降级恢复：本轮成功就回到长轮询＋正常心跳间隔（Phase 2）
 			if (ok && plugin.sched.watchDegraded) {

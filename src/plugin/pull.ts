@@ -68,6 +68,8 @@ export async function pullChanges(plugin: CloudMergeSync, forceFull = false) : P
 		bytesDone: 0,
 		bytesTotal: live.reduce((a, e) => a + (e.size ?? 0), 0),
 	};
+	// 1.1.3：同步列表在拉取阶段展示本轮真实待下载条目，处理一项移除一项
+	plugin.list.pullEntries = live.map((e) => ({ path: e.path, size: e.size }));
 	ops.paint(plugin, true);
 
 	if (plugin.settings.lastRev === 0) {
@@ -121,7 +123,11 @@ export async function pullBatch(plugin: CloudMergeSync, list: any[], concurrency
 				plugin.run.pullFailed.add(e.path);
 			}
 			// 只数文件条目；noop/跳过也算“处理完一个文件”，但不加传输字节（速度另记）
-			if (!e.dir && !e.deleted) plugin.run.progress.done++;
+			if (!e.dir && !e.deleted) {
+				plugin.run.progress.done++;
+				const idx = plugin.list.pullEntries.findIndex((x: any) => x?.path === e.path);
+				if (idx >= 0) plugin.list.pullEntries.splice(idx, 1);
+			}
 			ops.paint(plugin);
 			if (++sincePersist % 50 === 0) {
 				try {

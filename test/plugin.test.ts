@@ -1397,6 +1397,22 @@ describe("1.1.0 sync list snapshot + panel toggle", () => {
 		assert.ok(!/已同步/.test(meta.progressText));
 	});
 
+	it("hides unverified local dirty seeds while pulling and lists real pull entries", () => {
+		const p = plugin([{ path: "indexed.md" }, { path: "local-only.md" }]);
+		p.index.files = { "indexed.md": { hash: "h", mtime: 1, size: 1 } };
+		p.queue.dirty = new Set(["indexed.md", "local-only.md"]);
+		p.run.syncing = true;
+		p.run.progress = { phase: "pull", done: 1, total: 3, bytesDone: 0, bytesTotal: 0 };
+		p.list.pullEntries = [{ path: "remote-a.md", size: 10 }, { path: "remote-b.md", size: 20 }];
+		const pending = p.getPendingSyncItems();
+		const paths = pending.map((i) => i.path);
+		assert.ok(paths.includes("indexed.md"));
+		assert.ok(paths.includes("remote-a.md"));
+		assert.ok(paths.includes("remote-b.md"));
+		assert.ok(!paths.includes("local-only.md"));
+		assert.equal(p.getSyncListMeta().pendingCount, 3);
+	});
+
 	it("toggles the left-side panel and restores a collapsed sidebar", async () => {
 		const p = plugin([]);
 		const leaves: any[] = [];

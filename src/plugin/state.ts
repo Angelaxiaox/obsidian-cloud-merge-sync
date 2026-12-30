@@ -282,6 +282,8 @@ export type SyncListState = {
 	notifyTimer: number | null;
 	failedReasons: Record<string, string>;
 	remoteEntries: any[];
+	/** 1.1.3：本轮 pull 正在处理的云端条目；拉取阶段待同步列表只认它，不再把本地对账种子当成待上传 */
+	pullEntries: any[];
 	remoteCheckedAt: number;
 	remoteError: string;
 	remoteLoading: boolean;
@@ -295,6 +297,7 @@ export function createSyncListState(): SyncListState {
 		notifyTimer: null,
 		failedReasons: {},
 		remoteEntries: [],
+		pullEntries: [],
 		remoteCheckedAt: 0,
 		remoteError: "",
 		remoteLoading: false,

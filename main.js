@@ -3536,6 +3536,14 @@ var import_obsidian19 = require("obsidian");
 // src/changelog.ts
 var CHANGELOG = [
   {
+    version: "1.1.3",
+    date: "2026-12-30",
+    items: [
+      "\u4FEE\u6B63\u540C\u6B65\u5217\u8868\u5728\u62C9\u53D6\u9636\u6BB5\u628A\u672C\u5730\u5BF9\u8D26\u79CD\u5B50\u8BEF\u5F53\u6210\u300C\u5F85\u4E0A\u4F20\u300D\u7684\u95EE\u9898\uFF1A\u62C9\u53D6/\u626B\u63CF\u9636\u6BB5\u6539\u4E3A\u5C55\u793A\u672C\u8F6E\u771F\u5B9E\u5F85\u4E0B\u8F7D\u6761\u76EE\uFF0C\u5904\u7406\u4E00\u9879\u79FB\u9664\u4E00\u9879\uFF0C\u6570\u91CF\u548C\u5E95\u680F\u8FDB\u5EA6\u4E00\u81F4",
+      "\u540C\u6B65\u5217\u8868\u5F85\u540C\u6B65\u6570\u4E0D\u518D\u5728\u542F\u52A8\u5BF9\u8D26\u540E\u7A81\u7136\u4ECE\u5C11\u91CF\u8DF3\u6210 5000+ \u7684\u5047\u961F\u5217\uFF1B\u672A\u6838\u5BF9\u5185\u5BB9\u7684\u672C\u5730\u6587\u4EF6\u7B49\u62C9\u53D6\u8BA4\u9886\u5B8C\u6210\u3001\u771F\u6B63\u8FDB\u5165\u4E0A\u4F20\u9636\u6BB5\u540E\u624D\u8BA1\u5165\u5F85\u4E0A\u4F20"
+    ]
+  },
+  {
     version: "1.1.2",
     date: "2026-12-30",
     items: [
@@ -4725,6 +4733,7 @@ async function sync(plugin, manual, incremental = false, quiet = false, trigger 
   plugin.failures.failedPaths.clear();
   plugin.list.failedReasons = {};
   plugin.list.remoteEntries = [];
+  plugin.list.pullEntries = [];
   plugin.list.remoteError = "";
   plugin.run.issues = { conflict: 0, backup: 0, deleteRefused: 0, oversize: 0, sample: [] };
   plugin.run.progress = { phase: "", done: 0, total: 0, bytesDone: 0, bytesTotal: 0 };
@@ -4775,6 +4784,7 @@ async function sync(plugin, manual, incremental = false, quiet = false, trigger 
     }
     plugin.settings.lastSync = Date.now();
     plugin.list.remoteEntries = [];
+    plugin.list.pullEntries = [];
     plugin.list.remoteCheckedAt = 0;
     plugin.list.remoteError = "";
     await ops.persist(plugin);
@@ -4827,6 +4837,7 @@ async function sync(plugin, manual, incremental = false, quiet = false, trigger 
     if (token === plugin.run.token) {
       plugin.status.progressNotice = null;
       plugin.status.progressTextEl = null;
+      plugin.list.pullEntries = [];
       plugin.run.syncing = false;
       if (ok && plugin.sched.watchDegraded) {
         plugin.sched.watchDegraded = false;
@@ -4990,6 +5001,7 @@ async function pullChanges(plugin, forceFull = false) {
       return a + ((_a2 = e.size) != null ? _a2 : 0);
     }, 0)
   };
+  plugin.list.pullEntries = live.map((e) => ({ path: e.path, size: e.size }));
   ops.paint(plugin, true);
   if (plugin.settings.lastRev === 0) {
     const small = entries.filter((e) => {
@@ -5036,7 +5048,11 @@ async function pullBatch(plugin, list, concurrency) {
         plugin.run.skippedEntries.push(e);
         plugin.run.pullFailed.add(e.path);
       }
-      if (!e.dir && !e.deleted) plugin.run.progress.done++;
+      if (!e.dir && !e.deleted) {
+        plugin.run.progress.done++;
+        const idx2 = plugin.list.pullEntries.findIndex((x) => (x == null ? void 0 : x.path) === e.path);
+        if (idx2 >= 0) plugin.list.pullEntries.splice(idx2, 1);
+      }
       ops.paint(plugin);
       if (++sincePersist % 50 === 0) {
         try {
@@ -7455,14 +7471,17 @@ function notifySyncListChanged(plugin) {
   }, 350);
 }
 function pendingListInput(plugin) {
+  const phase = plugin.run.progress.phase;
+  const reconciling = !!plugin.run.syncing && (phase === "pull" || phase === "scan");
+  const dirty = reconciling ? new Set(Array.from(plugin.queue.dirty).filter((p) => !!plugin.index.files[p])) : plugin.queue.dirty;
   return {
-    dirty: plugin.queue.dirty,
+    dirty,
     dirtyDeleted: plugin.queue.dirtyDeleted,
     renames: plugin.queue.renames,
     folderDirty: plugin.queue.folderDirty,
     folders: plugin.index.folders,
-    deferred: plugin.run.deferred.values(),
-    remoteEntries: plugin.run.syncing ? [] : plugin.list.remoteEntries,
+    deferred: reconciling ? [] : plugin.run.deferred.values(),
+    remoteEntries: reconciling ? plugin.list.pullEntries : plugin.run.syncing ? [] : plugin.list.remoteEntries,
     failedPaths: plugin.failures.failedPaths,
     failedReasons: plugin.list.failedReasons,
     isUnpushable: (p) => ops.isUnpushablePath(plugin, p),
@@ -8309,6 +8328,7 @@ function createSyncListState() {
     notifyTimer: null,
     failedReasons: {},
     remoteEntries: [],
+    pullEntries: [],
     remoteCheckedAt: 0,
     remoteError: "",
     remoteLoading: false,
