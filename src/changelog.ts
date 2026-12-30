@@ -9,6 +9,15 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
 	{
+		version: "1.1.2",
+		date: "2026-12-30",
+		items: [
+			"恢复移动端抽屉底部原有状态栏（文件数 / 同步状态），不再隐藏",
+			"同步中不再显示大长条「同步中…」按钮，改为列表顶部同步图标闪烁提示",
+			"进度文案同时显示阶段进度和队列待同步总数，例如「下载阶段 133 / 534 · 队列待同步 5198 · 419KB/s」，不再和 5000+ 总数看起来对不上",
+		],
+	},
+	{
 		version: "1.1.1",
 		date: "2026-12-30",
 		items: [

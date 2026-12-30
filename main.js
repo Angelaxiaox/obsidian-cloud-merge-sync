@@ -2074,6 +2074,7 @@ var SyncListView = class extends import_obsidian16.ItemView {
     this.refreshBtn = null;
     this.summaryEl = null;
     this.progressEl = null;
+    this.actionsEl = null;
     this.syncBtn = null;
     this.conflictBtn = null;
     this.failedBtn = null;
@@ -2097,10 +2098,6 @@ var SyncListView = class extends import_obsidian16.ItemView {
     return "refresh-cw";
   }
   async onOpen() {
-    try {
-      document.body.classList.add("cms-sync-list-open");
-    } catch (e) {
-    }
     const el = this.contentEl;
     el.empty();
     el.addClass("cms-sync-panel");
@@ -2111,10 +2108,6 @@ var SyncListView = class extends import_obsidian16.ItemView {
   }
   async onClose() {
     var _a;
-    try {
-      document.body.classList.remove("cms-sync-list-open");
-    } catch (e) {
-    }
     try {
       (_a = this.unsub) == null ? void 0 : _a.call(this);
     } catch (e) {
@@ -2151,6 +2144,7 @@ var SyncListView = class extends import_obsidian16.ItemView {
     this.summaryEl = head.createDiv({ cls: "cms-sync-summary" });
     this.progressEl = head.createDiv({ cls: "cms-sync-progress" });
     const actions = head.createDiv({ cls: "cms-sync-actions" });
+    this.actionsEl = actions;
     this.syncBtn = actions.createEl("button", { cls: "cms-sync-now mod-cta", text: "\u7ACB\u5373\u540C\u6B65" });
     this.syncBtn.onclick = () => {
       if (this.host.getSyncListMeta().syncing) return;
@@ -2272,8 +2266,9 @@ var SyncListView = class extends import_obsidian16.ItemView {
       this.progressEl.style.display = prog ? "" : "none";
     }
     if (this.syncBtn) {
-      this.syncBtn.setText(meta.syncing ? "\u540C\u6B65\u4E2D\u2026" : "\u7ACB\u5373\u540C\u6B65");
+      this.syncBtn.setText("\u7ACB\u5373\u540C\u6B65");
       this.syncBtn.disabled = !!meta.syncing || !meta.configured;
+      this.syncBtn.style.display = meta.syncing ? "none" : "";
     }
     if (this.conflictBtn) {
       this.conflictBtn.setText(`\u51B2\u7A81 ${meta.conflictCount}`);
@@ -2285,6 +2280,11 @@ var SyncListView = class extends import_obsidian16.ItemView {
     }
     if (this.refreshBtn) {
       this.refreshBtn.disabled = !!meta.remoteLoading || !!meta.syncing || !meta.configured;
+      this.refreshBtn.className = "cms-sync-iconbtn clickable-icon" + (meta.syncing ? " is-syncing" : "");
+    }
+    if (this.actionsEl) {
+      const anyVisible = this.syncBtn && this.syncBtn.style.display !== "none" || this.conflictBtn && this.conflictBtn.style.display !== "none" || this.failedBtn && this.failedBtn.style.display !== "none";
+      this.actionsEl.style.display = anyVisible ? "" : "none";
     }
   }
   renderTabs(meta) {
@@ -3535,6 +3535,15 @@ var import_obsidian19 = require("obsidian");
 
 // src/changelog.ts
 var CHANGELOG = [
+  {
+    version: "1.1.2",
+    date: "2026-12-30",
+    items: [
+      "\u6062\u590D\u79FB\u52A8\u7AEF\u62BD\u5C49\u5E95\u90E8\u539F\u6709\u72B6\u6001\u680F\uFF08\u6587\u4EF6\u6570 / \u540C\u6B65\u72B6\u6001\uFF09\uFF0C\u4E0D\u518D\u9690\u85CF",
+      "\u540C\u6B65\u4E2D\u4E0D\u518D\u663E\u793A\u5927\u957F\u6761\u300C\u540C\u6B65\u4E2D\u2026\u300D\u6309\u94AE\uFF0C\u6539\u4E3A\u5217\u8868\u9876\u90E8\u540C\u6B65\u56FE\u6807\u95EA\u70C1\u63D0\u793A",
+      "\u8FDB\u5EA6\u6587\u6848\u540C\u65F6\u663E\u793A\u9636\u6BB5\u8FDB\u5EA6\u548C\u961F\u5217\u5F85\u540C\u6B65\u603B\u6570\uFF0C\u4F8B\u5982\u300C\u4E0B\u8F7D\u9636\u6BB5 133 / 534 \xB7 \u961F\u5217\u5F85\u540C\u6B65 5198 \xB7 419KB/s\u300D\uFF0C\u4E0D\u518D\u548C 5000+ \u603B\u6570\u770B\u8D77\u6765\u5BF9\u4E0D\u4E0A"
+    ]
+  },
   {
     version: "1.1.1",
     date: "2026-12-30",
@@ -7472,13 +7481,14 @@ function getSyncedSyncItems(plugin, query = "", offset = 0, limit = 100) {
   const pending = new Set(buildPendingSyncItems(pendingListInput(plugin)).map((i) => i.path));
   return buildSyncedSyncItems(plugin.index.files, pending, query, offset, limit);
 }
-function formatSyncListProgress(plugin) {
+function formatSyncListProgress(plugin, queuePendingCount) {
   const p = plugin.run.progress;
   if (!p.phase) return "";
   const label = p.phase === "push" ? "\u4E0A\u4F20" : p.phase === "scan" ? "\u626B\u63CF" : "\u4E0B\u8F7D";
   const done = Math.max(0, Number(p.done) || 0);
   const total = Math.max(0, Number(p.total) || 0);
-  let text = p.phase === "scan" ? `\u672C\u8F6E\u626B\u63CF ${done} / ${total}` : `\u672C\u8F6E${label} ${done} / ${total} \u9879`;
+  let text = `${label}\u9636\u6BB5 ${done} / ${total}`;
+  if (queuePendingCount > 0) text += ` \xB7 \u961F\u5217\u5F85\u540C\u6B65 ${queuePendingCount}`;
   if (p.phase !== "scan") {
     const sp = ops.displaySpeedBps(plugin);
     const spText = sp != null && Number.isFinite(sp) && sp > 0 ? formatSpeed(sp) : "";
@@ -7507,7 +7517,7 @@ function getSyncListMeta(plugin) {
     remoteCheckedAt: plugin.list.remoteCheckedAt,
     remoteLoading: plugin.list.remoteLoading,
     remoteError: plugin.list.remoteError,
-    progressText: formatSyncListProgress(plugin)
+    progressText: formatSyncListProgress(plugin, pending.length)
   };
 }
 async function refreshRemotePending(plugin, force = false) {

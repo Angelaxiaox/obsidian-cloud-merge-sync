@@ -564,6 +564,12 @@ body.is-mobile .cms-search-list { min-height: 0; max-height: none; }
 }
 .cms-sync-iconbtn:hover { color: var(--text-normal); background: var(--background-modifier-hover); }
 .cms-sync-iconbtn:disabled { opacity: 0.45; cursor: default; }
+/* 1.1.2：同步中由顶部同步图标闪烁提示 */
+.cms-sync-iconbtn.is-syncing {
+	opacity: 1 !important;
+	color: var(--interactive-accent) !important;
+	animation: cms-ribbon-pulse 1.2s ease-in-out infinite;
+}
 .cms-sync-iconbtn svg { width: 16px; height: 16px; }
 
 .cms-sync-summary {
@@ -795,11 +801,3 @@ body.is-mobile .cms-sync-actions button,
 body.is-mobile .cms-sync-tab { min-height: 36px; height: 36px; }
 body.is-mobile .cms-sync-searchrow input.cms-sync-search { height: 36px; min-height: 36px; }
 body.is-mobile .cms-sync-searchrow .cms-sync-clear { height: 36px; min-height: 36px; }
-
-/* 1.1.1：同步列表展开时藏掉移动端抽屉底部栏（文件数 / 同步状态那一条），避免两层底栏叠在一起 */
-body.cms-sync-list-open .workspace-drawer .workspace-drawer-header {
-	display: none !important;
-}
-body.cms-sync-list-open .workspace-drawer .workspace-drawer-header-info {
-	display: none !important;
-}

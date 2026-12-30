@@ -75,14 +75,19 @@ export function getSyncedSyncItems(
 	return buildSyncedSyncItems(plugin.index.files, pending, query, offset, limit);
 }
 
-/** 面板里的进度只描述“本轮当前阶段”，写清阶段名，不能和总队列的待同步/已同步混用同一组词 */
-function formatSyncListProgress(plugin: CloudMergeSync): string {
+/**
+ * 面板里的进度：当前阶段进度 + 总队列待同步数一起写清楚。
+ * 例如「下载阶段 133 / 534 · 队列待同步 5198 · 419KB/s」，
+ * 避免阶段总数 534 和总队列 5000+ 看起来对不上。
+ */
+function formatSyncListProgress(plugin: CloudMergeSync, queuePendingCount: number): string {
 	const p = plugin.run.progress;
 	if (!p.phase) return "";
 	const label = p.phase === "push" ? "上传" : p.phase === "scan" ? "扫描" : "下载";
 	const done = Math.max(0, Number(p.done) || 0);
 	const total = Math.max(0, Number(p.total) || 0);
-	let text = p.phase === "scan" ? `本轮扫描 ${done} / ${total}` : `本轮${label} ${done} / ${total} 项`;
+	let text = `${label}阶段 ${done} / ${total}`;
+	if (queuePendingCount > 0) text += ` · 队列待同步 ${queuePendingCount}`;
 	if (p.phase !== "scan") {
 		const sp = ops.displaySpeedBps(plugin);
 		const spText = sp != null && Number.isFinite(sp) && sp > 0 ? formatSpeed(sp) : "";
@@ -112,7 +117,7 @@ export function getSyncListMeta(plugin: CloudMergeSync): SyncListMeta {
 		remoteCheckedAt: plugin.list.remoteCheckedAt,
 		remoteLoading: plugin.list.remoteLoading,
 		remoteError: plugin.list.remoteError,
-		progressText: formatSyncListProgress(plugin),
+		progressText: formatSyncListProgress(plugin, pending.length),
 	};
 }
 

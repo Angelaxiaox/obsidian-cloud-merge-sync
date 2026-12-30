@@ -1388,12 +1388,13 @@ describe("1.1.0 sync list snapshot + panel toggle", () => {
 		assert.equal(p.getSyncedSyncItems("SYNC", 0, 10).total, 1);
 	});
 
-	it("labels panel progress as this round, not the global synced/pending queue", () => {
-		const p = plugin([]);
+	it("labels panel progress with phase counters plus the whole queue pending count", () => {
+		const p = plugin([{ path: "waiting.md" }]);
+		p.queue.dirty.add("waiting.md");
 		p.run.progress = { phase: "pull", done: 98, total: 534, bytesDone: 0, bytesTotal: 0 };
 		const meta = p.getSyncListMeta();
-		assert.match(meta.progressText, /^本轮下载 98 \/ 534 项/);
-		assert.ok(!/已同步|待同步/.test(meta.progressText));
+		assert.match(meta.progressText, /^下载阶段 98 \/ 534 · 队列待同步 1/);
+		assert.ok(!/已同步/.test(meta.progressText));
 	});
 
 	it("toggles the left-side panel and restores a collapsed sidebar", async () => {

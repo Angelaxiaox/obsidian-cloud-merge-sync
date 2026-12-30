@@ -80,6 +80,7 @@ export class SyncListView extends ItemView {
 	private refreshBtn: any = null;
 	private summaryEl: any = null;
 	private progressEl: any = null;
+	private actionsEl: any = null;
 	private syncBtn: any = null;
 	private conflictBtn: any = null;
 	private failedBtn: any = null;
@@ -110,11 +111,6 @@ export class SyncListView extends ItemView {
 	}
 
 	async onOpen(): Promise<void> {
-		try {
-			document.body.classList.add("cms-sync-list-open");
-		} catch {
-			/* ignore */
-		}
 		const el: any = this.contentEl;
 		el.empty();
 		el.addClass("cms-sync-panel");
@@ -125,11 +121,6 @@ export class SyncListView extends ItemView {
 	}
 
 	async onClose(): Promise<void> {
-		try {
-			document.body.classList.remove("cms-sync-list-open");
-		} catch {
-			/* ignore */
-		}
 		try {
 			this.unsub?.();
 		} catch {
@@ -171,6 +162,7 @@ export class SyncListView extends ItemView {
 		this.progressEl = head.createDiv({ cls: "cms-sync-progress" });
 
 		const actions = head.createDiv({ cls: "cms-sync-actions" });
+		this.actionsEl = actions;
 		this.syncBtn = actions.createEl("button", { cls: "cms-sync-now mod-cta", text: "立即同步" });
 		this.syncBtn.onclick = () => {
 			if (this.host.getSyncListMeta().syncing) return;
@@ -300,8 +292,10 @@ export class SyncListView extends ItemView {
 			this.progressEl.style.display = prog ? "" : "none";
 		}
 		if (this.syncBtn) {
-			this.syncBtn.setText(meta.syncing ? "同步中…" : "立即同步");
+			this.syncBtn.setText("立即同步");
 			this.syncBtn.disabled = !!meta.syncing || !meta.configured;
+			// 1.1.2：同步中不再摆一条大「同步中…」按钮，改由顶部同步图标闪烁提示
+			this.syncBtn.style.display = meta.syncing ? "none" : "";
 		}
 		if (this.conflictBtn) {
 			this.conflictBtn.setText(`冲突 ${meta.conflictCount}`);
@@ -313,6 +307,15 @@ export class SyncListView extends ItemView {
 		}
 		if (this.refreshBtn) {
 			this.refreshBtn.disabled = !!meta.remoteLoading || !!meta.syncing || !meta.configured;
+			this.refreshBtn.className =
+				"cms-sync-iconbtn clickable-icon" + (meta.syncing ? " is-syncing" : "");
+		}
+		if (this.actionsEl) {
+			const anyVisible =
+				(this.syncBtn && this.syncBtn.style.display !== "none") ||
+				(this.conflictBtn && this.conflictBtn.style.display !== "none") ||
+				(this.failedBtn && this.failedBtn.style.display !== "none");
+			this.actionsEl.style.display = anyVisible ? "" : "none";
 		}
 	}
 
