@@ -9,6 +9,13 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
 	{
+		version: "1.1.7",
+		date: "2026-12-30",
+		items: [
+			"同步列表（待同步）同类型条目默认按路径倒序排列，同步过程中顶部内容会随条目处理变化",
+		],
+	},
+	{
 		version: "1.1.6",
 		date: "2026-12-30",
 		items: [

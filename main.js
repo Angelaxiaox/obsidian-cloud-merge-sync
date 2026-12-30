@@ -3040,7 +3040,7 @@ function buildPendingSyncItems(input) {
   return Array.from(map.values()).sort((a, b) => {
     const r = PENDING_RANK[a.kind] - PENDING_RANK[b.kind];
     if (r !== 0) return r;
-    return a.path.localeCompare(b.path, "zh-Hans-CN");
+    return b.path.localeCompare(a.path, "zh-Hans-CN");
   });
 }
 function buildSyncedSyncItems(files, pendingPaths, query = "", offset = 0, limit = 100) {
@@ -3487,6 +3487,13 @@ var import_obsidian19 = require("obsidian");
 
 // src/changelog.ts
 var CHANGELOG = [
+  {
+    version: "1.1.7",
+    date: "2026-12-30",
+    items: [
+      "\u540C\u6B65\u5217\u8868\uFF08\u5F85\u540C\u6B65\uFF09\u540C\u7C7B\u578B\u6761\u76EE\u9ED8\u8BA4\u6309\u8DEF\u5F84\u5012\u5E8F\u6392\u5217\uFF0C\u540C\u6B65\u8FC7\u7A0B\u4E2D\u9876\u90E8\u5185\u5BB9\u4F1A\u968F\u6761\u76EE\u5904\u7406\u53D8\u5316"
+    ]
+  },
   {
     version: "1.1.6",
     date: "2026-12-30",
