@@ -9,6 +9,14 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
 	{
+		version: "1.1.14",
+		date: "2026-12-30",
+		items: [
+			"修正手机端「… → 关闭」关掉同步列表后入口丢失的问题：视图关闭时也会自动补回同步列表页签；文件列表抽屉右上角（或标题栏）新增悬浮的「同步列表」按钮",
+			"压缩同步列表顶部空白：面板打开时隐藏空的视图标题栏和抽屉标题行，并收紧顶部摘要、进度、页签与搜索栏的间距",
+		],
+	},
+	{
 		version: "1.1.13",
 		date: "2026-12-30",
 		items: [

@@ -886,16 +886,51 @@ body.is-mobile .cms-sync-more { min-height: 44px; margin: 10px 0 4px; }
 }
 
 /* 1.1.13：手机端文件列表抽屉顶部的同步列表入口 */
+body.is-mobile .workspace-drawer-header { position: relative; }
 body.is-mobile .workspace-drawer-header .cms-mobile-sync-btn {
-	margin-left: auto;
-	flex: 0 0 auto;
-	height: 30px;
-	min-height: 30px;
+	position: absolute;
+	right: 12px;
+	top: 50%;
+	transform: translateY(-50%);
+	height: 28px;
+	min-height: 28px;
 	padding: 0 10px;
 	border-radius: 8px;
 	font-size: 12px;
-	line-height: 28px;
+	line-height: 26px;
 	color: var(--text-normal);
 	background: var(--background-modifier-hover);
 	border: 1px solid var(--background-modifier-border);
+	white-space: nowrap;
+	z-index: 2;
 }
+body.is-mobile .workspace-drawer-header-info .cms-mobile-sync-btn {
+	margin-left: auto;
+	flex: 0 0 auto;
+	height: 28px;
+	min-height: 28px;
+	padding: 0 10px;
+	border-radius: 8px;
+	font-size: 12px;
+	line-height: 26px;
+	color: var(--text-normal);
+	background: var(--background-modifier-hover);
+	border: 1px solid var(--background-modifier-border);
+	white-space: nowrap;
+}
+
+/* 1.1.14：同步列表面板打开时压缩顶部空白：隐藏空的视图标题栏和抽屉的 vault 切换行（切回文件列表会自动恢复） */
+.workspace-leaf-content[data-type="cms-sync-list"] .view-header { display: none !important; }
+body.is-mobile .workspace-drawer.mod-left:has(.workspace-leaf-content[data-type="cms-sync-list"]) .workspace-drawer-header {
+	display: none !important;
+}
+body.is-mobile .cms-sync-head { gap: 2px; padding: 4px 10px 4px; }
+body.is-mobile .cms-sync-actions { min-height: 32px; }
+body.is-mobile .cms-sync-progress { min-height: 32px; }
+body.is-mobile .cms-sync-actions button,
+body.is-mobile .cms-sync-tab { min-height: 34px; height: 34px; }
+body.is-mobile .cms-sync-tabs { padding: 4px 10px 2px; }
+body.is-mobile .cms-sync-searchrow { padding: 0 10px 3px; }
+body.is-mobile .cms-sync-searchrow input.cms-sync-search { height: 34px; min-height: 34px; }
+body.is-mobile .cms-sync-searchrow .cms-sync-clear { height: 34px; min-height: 34px; }
+body.is-mobile .cms-sync-hint { min-height: 1.25em; padding: 0 10px 2px; }

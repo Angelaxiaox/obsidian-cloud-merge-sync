@@ -38,6 +38,8 @@ export interface SyncListHost {
 	showConflicts(): void;
 	showFailedFiles(): void;
 	openSyncListFile?(path: string): void;
+	/** 1.1.14：本视图被系统「关闭」按钮直接关掉时，通知插件补回同步列表入口 */
+	scheduleSyncListLeafRestore?(): void;
 }
 
 function pad2(n: number): string {
@@ -160,6 +162,11 @@ export class SyncListView extends ItemView {
 		}
 		try {
 			this.contentEl.empty();
+		} catch {
+			/* ignore */
+		}
+		try {
+			this.host.scheduleSyncListLeafRestore?.();
 		} catch {
 			/* ignore */
 		}

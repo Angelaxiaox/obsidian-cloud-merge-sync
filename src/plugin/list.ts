@@ -69,7 +69,7 @@ export function scheduleEnsureSyncListLeaf(plugin: CloudMergeSync): void {
 			/* ignore */
 		}
 		ensureSyncListLeaf(plugin);
-	}, 80);
+	}, 150);
 }
 
 export function onSyncListChanged(plugin: CloudMergeSync, cb: () => void): () => void {

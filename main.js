@@ -2127,7 +2127,7 @@ var SyncListView = class extends import_obsidian16.ItemView {
     this.maybeAutoRemote();
   }
   async onClose() {
-    var _a;
+    var _a, _b, _c;
     try {
       (_a = this.unsub) == null ? void 0 : _a.call(this);
     } catch (e) {
@@ -2143,6 +2143,10 @@ var SyncListView = class extends import_obsidian16.ItemView {
     }
     try {
       this.contentEl.empty();
+    } catch (e) {
+    }
+    try {
+      (_c = (_b = this.host).scheduleSyncListLeafRestore) == null ? void 0 : _c.call(_b);
     } catch (e) {
     }
   }
@@ -3554,6 +3558,14 @@ var import_obsidian19 = require("obsidian");
 
 // src/changelog.ts
 var CHANGELOG = [
+  {
+    version: "1.1.14",
+    date: "2026-12-30",
+    items: [
+      "\u4FEE\u6B63\u624B\u673A\u7AEF\u300C\u2026 \u2192 \u5173\u95ED\u300D\u5173\u6389\u540C\u6B65\u5217\u8868\u540E\u5165\u53E3\u4E22\u5931\u7684\u95EE\u9898\uFF1A\u89C6\u56FE\u5173\u95ED\u65F6\u4E5F\u4F1A\u81EA\u52A8\u8865\u56DE\u540C\u6B65\u5217\u8868\u9875\u7B7E\uFF1B\u6587\u4EF6\u5217\u8868\u62BD\u5C49\u53F3\u4E0A\u89D2\uFF08\u6216\u6807\u9898\u680F\uFF09\u65B0\u589E\u60AC\u6D6E\u7684\u300C\u540C\u6B65\u5217\u8868\u300D\u6309\u94AE",
+      "\u538B\u7F29\u540C\u6B65\u5217\u8868\u9876\u90E8\u7A7A\u767D\uFF1A\u9762\u677F\u6253\u5F00\u65F6\u9690\u85CF\u7A7A\u7684\u89C6\u56FE\u6807\u9898\u680F\u548C\u62BD\u5C49\u6807\u9898\u884C\uFF0C\u5E76\u6536\u7D27\u9876\u90E8\u6458\u8981\u3001\u8FDB\u5EA6\u3001\u9875\u7B7E\u4E0E\u641C\u7D22\u680F\u7684\u95F4\u8DDD"
+    ]
+  },
   {
     version: "1.1.13",
     date: "2026-12-30",
@@ -7427,7 +7439,7 @@ function attachMobileSyncEntry(plugin) {
   if (typeof document === "undefined") return;
   try {
     if (!((_c = (_b = (_a = document.body) == null ? void 0 : _a.classList) == null ? void 0 : _b.contains) == null ? void 0 : _c.call(_b, "is-mobile"))) return;
-    const header = document.querySelector(".workspace-drawer.mod-left .workspace-drawer-header") || document.querySelector(".workspace-drawer-header");
+    const header = document.querySelector(".workspace-drawer.mod-left .workspace-drawer-header") || document.querySelector(".workspace-drawer-header") || document.querySelector(".workspace-drawer.mod-left .workspace-drawer-header-info") || document.querySelector(".workspace-drawer-header-info");
     if (!header) return;
     let btn = header.querySelector("." + MOBILE_SYNC_BUTTON_CLASS);
     if (!btn) {
@@ -7505,7 +7517,7 @@ function ensureExplorerStatusObserver(plugin) {
       let buttonMissing = false;
       try {
         if ((_e = (_d = (_c = document.body) == null ? void 0 : _c.classList) == null ? void 0 : _d.contains) == null ? void 0 : _e.call(_d, "is-mobile")) {
-          const header = document.querySelector(".workspace-drawer.mod-left .workspace-drawer-header") || document.querySelector(".workspace-drawer-header");
+          const header = document.querySelector(".workspace-drawer.mod-left .workspace-drawer-header") || document.querySelector(".workspace-drawer-header") || document.querySelector(".workspace-drawer.mod-left .workspace-drawer-header-info") || document.querySelector(".workspace-drawer-header-info");
           buttonMissing = !!header && !header.querySelector("." + MOBILE_SYNC_BUTTON_CLASS);
         }
       } catch (e) {
@@ -7837,7 +7849,7 @@ function scheduleEnsureSyncListLeaf(plugin) {
     } catch (e) {
     }
     ensureSyncListLeaf(plugin);
-  }, 80);
+  }, 150);
 }
 function onSyncListChanged(plugin, cb) {
   plugin.list.listeners.add(cb);
@@ -8967,6 +8979,15 @@ var CloudMergeSync = class extends import_obsidian27.Plugin {
         this.attachExplorerStatus();
       })
     );
+    try {
+      this.registerEvent(
+        this.app.workspace.on("active-leaf-change", () => {
+          scheduleEnsureSyncListLeaf(this);
+          this.attachExplorerStatus();
+        })
+      );
+    } catch (e) {
+    }
     this.addSettingTab(new SyncSettingTab(this.app, this));
     if (typeof window !== "undefined") {
       this.registerDomEvent(window, "focus", () => this.resumeFromBackground());
@@ -9190,6 +9211,10 @@ var CloudMergeSync = class extends import_obsidian27.Plugin {
       globalThis.clearTimeout(this.list.notifyTimer);
       this.list.notifyTimer = null;
     }
+    if (this.list.leafRestoreTimer !== null) {
+      globalThis.clearTimeout(this.list.leafRestoreTimer);
+      this.list.leafRestoreTimer = null;
+    }
     try {
       (_g = (_f = this.app.workspace).detachLeavesOfType) == null ? void 0 : _g.call(_f, SYNC_LIST_VIEW_TYPE);
     } catch (e) {
@@ -9236,6 +9261,9 @@ var CloudMergeSync = class extends import_obsidian27.Plugin {
    * 挂到 .workspace-drawer-header-info（手机左侧抽屉文件数那一行）。
    * 桌面没有这个节点时静默跳过；抽屉重建后靠 MutationObserver / layout-change 补回。
    */
+  scheduleSyncListLeafRestore() {
+    scheduleEnsureSyncListLeaf(this);
+  }
   attachExplorerStatus() {
     return attachExplorerStatus(this);
   }

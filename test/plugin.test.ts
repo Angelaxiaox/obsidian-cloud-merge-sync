@@ -1819,7 +1819,7 @@ describe("1.1.13 手机端同步列表：自动加载更多与入口恢复", () 
 		};
 		(p as any).unloaded = false;
 		listMod.scheduleEnsureSyncListLeaf(p);
-		await new Promise((r) => setTimeout(r, 140));
+		await new Promise((r) => setTimeout(r, 230));
 		assert.equal(ensured, 1);
 	});
 });

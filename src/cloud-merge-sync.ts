@@ -161,6 +161,16 @@ export default class CloudMergeSync extends Plugin {
 				this.attachExplorerStatus();
 			})
 		);
+		try {
+			this.registerEvent(
+				(this.app.workspace as any).on("active-leaf-change", () => {
+					listMod.scheduleEnsureSyncListLeaf(this);
+					this.attachExplorerStatus();
+				})
+			);
+		} catch {
+			/* 老版本没有 active-leaf-change */
+		}
 
 		this.addSettingTab(new SyncSettingTab(this.app, this));
 
@@ -419,6 +429,10 @@ export default class CloudMergeSync extends Plugin {
 			globalThis.clearTimeout(this.list.notifyTimer);
 			this.list.notifyTimer = null;
 		}
+		if (this.list.leafRestoreTimer !== null) {
+			globalThis.clearTimeout(this.list.leafRestoreTimer);
+			this.list.leafRestoreTimer = null;
+		}
 		try {
 			(this.app.workspace as any).detachLeavesOfType?.(SYNC_LIST_VIEW_TYPE);
 		} catch {
@@ -477,6 +491,10 @@ export default class CloudMergeSync extends Plugin {
 	 * 挂到 .workspace-drawer-header-info（手机左侧抽屉文件数那一行）。
 	 * 桌面没有这个节点时静默跳过；抽屉重建后靠 MutationObserver / layout-change 补回。
 	 */
+	scheduleSyncListLeafRestore(): void {
+		listMod.scheduleEnsureSyncListLeaf(this);
+	}
+
 	attachExplorerStatus() : void {
 		return statusMod.attachExplorerStatus(this);
 	}

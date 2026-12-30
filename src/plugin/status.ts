@@ -200,9 +200,12 @@ export function attachMobileSyncEntry(plugin: CloudMergeSync): void {
 	if (typeof document === "undefined") return;
 	try {
 		if (!document.body?.classList?.contains?.("is-mobile")) return;
+		// 挂在抽屉标题栏（显示「1 ⌄」那一行）里，用绝对定位放右上角，不撑高标题栏
 		const header =
 			document.querySelector(".workspace-drawer.mod-left .workspace-drawer-header") ||
-			document.querySelector(".workspace-drawer-header");
+			document.querySelector(".workspace-drawer-header") ||
+			document.querySelector(".workspace-drawer.mod-left .workspace-drawer-header-info") ||
+			document.querySelector(".workspace-drawer-header-info");
 		if (!header) return;
 		let btn: any = header.querySelector("." + MOBILE_SYNC_BUTTON_CLASS);
 		if (!btn) {
@@ -288,7 +291,9 @@ export function ensureExplorerStatusObserver(plugin: CloudMergeSync) : void {
 				if (document.body?.classList?.contains?.("is-mobile")) {
 					const header =
 						document.querySelector(".workspace-drawer.mod-left .workspace-drawer-header") ||
-						document.querySelector(".workspace-drawer-header");
+						document.querySelector(".workspace-drawer-header") ||
+						document.querySelector(".workspace-drawer.mod-left .workspace-drawer-header-info") ||
+						document.querySelector(".workspace-drawer-header-info");
 					buttonMissing = !!header && !header.querySelector("." + MOBILE_SYNC_BUTTON_CLASS);
 				}
 			} catch {
