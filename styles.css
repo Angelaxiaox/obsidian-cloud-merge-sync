@@ -808,18 +808,12 @@ body.is-mobile .cms-search-list { min-height: 0; max-height: none; }
 
 /* 触屏：加大可点区域，列表行更松一点 */
 body.is-mobile .cms-sync-list .cms-sync-row { padding: 8px 4px !important; }
-body.is-mobile .cms-sync-actions { min-height: 36px; }
-body.is-mobile .cms-sync-progress { min-height: 36px; }
-body.is-mobile .cms-sync-actions button,
-body.is-mobile .cms-sync-tab { min-height: 36px; height: 36px; }
-body.is-mobile .cms-sync-searchrow input.cms-sync-search { height: 36px; min-height: 36px; }
-body.is-mobile .cms-sync-searchrow .cms-sync-clear { height: 36px; min-height: 36px; }
 /* 1.1.13：手机端底部悬浮工具条会盖住列表末尾，给列表留出滚动空间，保证「加载更多」和最后几行能滑到工具条上方 */
-body.is-mobile .cms-sync-list {
+body.cms-phone-layout .cms-sync-list {
 	padding-bottom: calc(96px + env(safe-area-inset-bottom, 0px)) !important;
 	overscroll-behavior-y: contain;
 }
-body.is-mobile .cms-sync-more { min-height: 44px; margin: 10px 0 4px; }
+body.cms-phone-layout .cms-sync-more { min-height: 44px; margin: 10px 0 4px; }
 
 /* 1.1.9：单文件实时同步进度（提示行 + 待同步条目行内小圆环） */
 .cms-sync-hint.is-active-file {
@@ -886,8 +880,8 @@ body.is-mobile .cms-sync-more { min-height: 44px; margin: 10px 0 4px; }
 }
 
 /* 1.1.13：手机端文件列表抽屉顶部的同步列表入口 */
-body.is-mobile .workspace-drawer-header { position: relative; }
-body.is-mobile .workspace-drawer-header .cms-mobile-sync-btn {
+body.cms-phone-layout .workspace-drawer-header { position: relative; }
+body.cms-phone-layout .workspace-drawer-header .cms-mobile-sync-btn {
 	position: absolute;
 	right: 12px;
 	top: 50%;
@@ -904,7 +898,7 @@ body.is-mobile .workspace-drawer-header .cms-mobile-sync-btn {
 	white-space: nowrap;
 	z-index: 2;
 }
-body.is-mobile .workspace-drawer-header-info .cms-mobile-sync-btn {
+body.cms-phone-layout .workspace-drawer-header-info .cms-mobile-sync-btn {
 	margin-left: auto;
 	flex: 0 0 auto;
 	height: 28px;
@@ -921,16 +915,16 @@ body.is-mobile .workspace-drawer-header-info .cms-mobile-sync-btn {
 
 /* 1.1.14：同步列表面板打开时压缩顶部空白：隐藏空的视图标题栏和抽屉的 vault 切换行（切回文件列表会自动恢复） */
 .workspace-leaf-content[data-type="cms-sync-list"] .view-header { display: none !important; }
-body.is-mobile .workspace-drawer.mod-left:has(.workspace-leaf-content[data-type="cms-sync-list"]) .workspace-drawer-header {
+body.cms-phone-layout .workspace-drawer.mod-left:has(.workspace-leaf-content[data-type="cms-sync-list"]) .workspace-drawer-header {
 	display: none !important;
 }
-body.is-mobile .cms-sync-head { gap: 2px; padding: 4px 10px 4px; }
-body.is-mobile .cms-sync-actions { min-height: 32px; }
-body.is-mobile .cms-sync-progress { min-height: 32px; }
-body.is-mobile .cms-sync-actions button,
-body.is-mobile .cms-sync-tab { min-height: 34px; height: 34px; }
-body.is-mobile .cms-sync-tabs { padding: 4px 10px 2px; }
-body.is-mobile .cms-sync-searchrow { padding: 0 10px 3px; }
-body.is-mobile .cms-sync-searchrow input.cms-sync-search { height: 34px; min-height: 34px; }
-body.is-mobile .cms-sync-searchrow .cms-sync-clear { height: 34px; min-height: 34px; }
-body.is-mobile .cms-sync-hint { min-height: 1.25em; padding: 0 10px 2px; }
+body.cms-phone-layout .cms-sync-head { gap: 2px; padding: 4px 10px 4px; }
+body.cms-phone-layout .cms-sync-actions { min-height: 32px; }
+body.cms-phone-layout .cms-sync-progress { min-height: 32px; }
+body.cms-phone-layout .cms-sync-actions button,
+body.cms-phone-layout .cms-sync-tab { min-height: 34px; height: 34px; }
+body.cms-phone-layout .cms-sync-tabs { padding: 4px 10px 2px; }
+body.cms-phone-layout .cms-sync-searchrow { padding: 0 10px 3px; }
+body.cms-phone-layout .cms-sync-searchrow input.cms-sync-search { height: 34px; min-height: 34px; }
+body.cms-phone-layout .cms-sync-searchrow .cms-sync-clear { height: 34px; min-height: 34px; }
+body.cms-phone-layout .cms-sync-hint { min-height: 1.25em; padding: 0 10px 2px; }

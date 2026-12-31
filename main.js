@@ -3559,6 +3559,13 @@ var import_obsidian19 = require("obsidian");
 // src/changelog.ts
 var CHANGELOG = [
   {
+    version: "1.1.15",
+    date: "2026-12-31",
+    items: [
+      "\u4FEE\u590D iPad \u7AEF\u6587\u4EF6\u5217\u8868\u53F3\u4E0B\u89D2\u591A\u51FA\u4E00\u4E2A\u60AC\u6D6E\u300C\u540C\u6B65\u5217\u8868\u300D\u6309\u94AE\u5E76\u538B\u5728\u9F7F\u8F6E\u4E0A\u7684\u95EE\u9898\uFF1A\u624B\u673A\u4E13\u7528\u7684\u60AC\u6D6E\u6309\u94AE\u3001\u9876\u90E8\u538B\u7F29\u548C\u5E95\u90E8\u7559\u767D\u73B0\u5728\u53EA\u5728\u624B\u673A\u7AEF\u751F\u6548\uFF0CiPad \u4FDD\u6301\u539F\u6709\u4FA7\u680F\u5E03\u5C40"
+    ]
+  },
+  {
     version: "1.1.14",
     date: "2026-12-30",
     items: [
@@ -7264,6 +7271,7 @@ __export(status_exports, {
   displaySpeedBps: () => displaySpeedBps,
   ensureExplorerStatusObserver: () => ensureExplorerStatusObserver,
   fmtBytes: () => fmtBytes,
+  isPhoneLayout: () => isPhoneLayout,
   noteTransferBytes: () => noteTransferBytes,
   paint: () => paint,
   paintExplorerStatus: () => paintExplorerStatus,
@@ -7434,11 +7442,40 @@ function writeExplorerStatus(plugin, el, short) {
   });
 }
 var MOBILE_SYNC_BUTTON_CLASS = "cms-mobile-sync-btn";
+function isPhoneLayout() {
+  var _a, _b, _c, _d, _e, _f;
+  if (typeof document === "undefined") return false;
+  const body = document.body;
+  if (!body) return false;
+  let minSide = 0;
+  try {
+    const w = Number(window.innerWidth || 0);
+    const h = Number(window.innerHeight || 0);
+    if (w > 0 && h > 0) minSide = Math.min(w, h);
+  } catch (e) {
+  }
+  if ((_b = (_a = body.classList) == null ? void 0 : _a.contains) == null ? void 0 : _b.call(_a, "is-tablet")) return false;
+  if (minSide > 600) return false;
+  if ((_d = (_c = body.classList) == null ? void 0 : _c.contains) == null ? void 0 : _d.call(_c, "is-phone")) return true;
+  if (!((_f = (_e = body.classList) == null ? void 0 : _e.contains) == null ? void 0 : _f.call(_e, "is-mobile"))) return false;
+  return minSide > 0 && minSide <= 500;
+}
 function attachMobileSyncEntry(plugin) {
-  var _a, _b, _c, _d;
+  var _a, _b, _c, _d, _e;
   if (typeof document === "undefined") return;
   try {
-    if (!((_c = (_b = (_a = document.body) == null ? void 0 : _a.classList) == null ? void 0 : _b.contains) == null ? void 0 : _c.call(_b, "is-mobile"))) return;
+    const phone = isPhoneLayout();
+    try {
+      (_c = (_b = (_a = document.body) == null ? void 0 : _a.classList) == null ? void 0 : _b.toggle) == null ? void 0 : _c.call(_b, "cms-phone-layout", phone);
+    } catch (e) {
+    }
+    if (!phone) {
+      (_d = document.querySelectorAll) == null ? void 0 : _d.call(document, "." + MOBILE_SYNC_BUTTON_CLASS).forEach((n) => {
+        var _a2;
+        return (_a2 = n.remove) == null ? void 0 : _a2.call(n);
+      });
+      return;
+    }
     const header = document.querySelector(".workspace-drawer.mod-left .workspace-drawer-header") || document.querySelector(".workspace-drawer-header") || document.querySelector(".workspace-drawer.mod-left .workspace-drawer-header-info") || document.querySelector(".workspace-drawer-header-info");
     if (!header) return;
     let btn = header.querySelector("." + MOBILE_SYNC_BUTTON_CLASS);
@@ -7446,7 +7483,7 @@ function attachMobileSyncEntry(plugin) {
       btn = document.createElement("button");
       btn.className = MOBILE_SYNC_BUTTON_CLASS;
       btn.textContent = "\u540C\u6B65\u5217\u8868";
-      (_d = btn.setAttribute) == null ? void 0 : _d.call(btn, "aria-label", "\u6253\u5F00\u540C\u6B65\u5217\u8868");
+      (_e = btn.setAttribute) == null ? void 0 : _e.call(btn, "aria-label", "\u6253\u5F00\u540C\u6B65\u5217\u8868");
       header.appendChild(btn);
     }
     btn.onclick = (ev) => {
@@ -7509,14 +7546,14 @@ function ensureExplorerStatusObserver(plugin) {
   if (plugin.status.explorerStatusObserver) return;
   try {
     const obs = new MutationObserver(() => {
-      var _a, _b, _c, _d, _e;
+      var _a, _b;
       const host = findExplorerCountHost(document);
       const el = plugin.status.explorerStatusEl;
       const missing = !host || !el || !((_a = host.contains) == null ? void 0 : _a.call(host, el));
       const staleHidden = !missing && ((_b = el == null ? void 0 : el.style) == null ? void 0 : _b.display) === "none" && !ops.syncListPanelVisible(plugin);
       let buttonMissing = false;
       try {
-        if ((_e = (_d = (_c = document.body) == null ? void 0 : _c.classList) == null ? void 0 : _d.contains) == null ? void 0 : _e.call(_d, "is-mobile")) {
+        if (isPhoneLayout()) {
           const header = document.querySelector(".workspace-drawer.mod-left .workspace-drawer-header") || document.querySelector(".workspace-drawer-header") || document.querySelector(".workspace-drawer.mod-left .workspace-drawer-header-info") || document.querySelector(".workspace-drawer-header-info");
           buttonMissing = !!header && !header.querySelector("." + MOBILE_SYNC_BUTTON_CLASS);
         }
@@ -7537,7 +7574,7 @@ function ensureExplorerStatusObserver(plugin) {
   }
 }
 function detachExplorerStatus(plugin) {
-  var _a, _b, _c, _d, _e;
+  var _a, _b, _c, _d, _e, _f, _g, _h;
   try {
     (_b = (_a = plugin.status.explorerStatusObserver) == null ? void 0 : _a.disconnect) == null ? void 0 : _b.call(_a);
   } catch (e) {
@@ -7553,6 +7590,7 @@ function detachExplorerStatus(plugin) {
       var _a2;
       return (_a2 = n.remove) == null ? void 0 : _a2.call(n);
     });
+    (_h = (_g = (_f = document.body) == null ? void 0 : _f.classList) == null ? void 0 : _g.remove) == null ? void 0 : _h.call(_g, "cms-phone-layout");
   } catch (e) {
   }
 }

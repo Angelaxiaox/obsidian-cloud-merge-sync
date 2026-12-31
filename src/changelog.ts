@@ -9,6 +9,13 @@ export interface ChangelogEntry {
 
 export const CHANGELOG: ChangelogEntry[] = [
 	{
+		version: "1.1.15",
+		date: "2026-12-31",
+		items: [
+			"修复 iPad 端文件列表右下角多出一个悬浮「同步列表」按钮并压在齿轮上的问题：手机专用的悬浮按钮、顶部压缩和底部留白现在只在手机端生效，iPad 保持原有侧栏布局",
+		],
+	},
+	{
 		version: "1.1.14",
 		date: "2026-12-30",
 		items: [

@@ -196,10 +196,41 @@ export function writeExplorerStatus(plugin: CloudMergeSync, el: any, short: stri
 /** 1.1.13：手机端文件列表抽屉顶部固定放一个「同步列表」按钮，避免从「…」切回文件列表后找不到入口 */
 export const MOBILE_SYNC_BUTTON_CLASS = "cms-mobile-sync-btn";
 
+export function isPhoneLayout(): boolean {
+	if (typeof document === "undefined") return false;
+	const body = document.body;
+	if (!body) return false;
+	let minSide = 0;
+	try {
+		const w = Number(window.innerWidth || 0);
+		const h = Number(window.innerHeight || 0);
+		if (w > 0 && h > 0) minSide = Math.min(w, h);
+	} catch {
+		/* ignore */
+	}
+	// iPad 即使被 Obsidian 标成 is-mobile / is-phone 也不显示手机悬浮按钮
+	if (body.classList?.contains?.("is-tablet")) return false;
+	if (minSide > 600) return false;
+	if (body.classList?.contains?.("is-phone")) return true;
+	if (!body.classList?.contains?.("is-mobile")) return false;
+	return minSide > 0 && minSide <= 500;
+}
+
 export function attachMobileSyncEntry(plugin: CloudMergeSync): void {
 	if (typeof document === "undefined") return;
 	try {
-		if (!document.body?.classList?.contains?.("is-mobile")) return;
+		// 1.1.15：这个悬浮按钮只给手机用；iPad 侧栏布局不同，塞进去会叠在右下角齿轮上。
+		// 用自己挂的 body class 控制手机专用样式，避免 iPad 也被 Obsidian 的 is-mobile / is-phone 命中。
+		const phone = isPhoneLayout();
+		try {
+			document.body?.classList?.toggle?.("cms-phone-layout", phone);
+		} catch {
+			/* ignore */
+		}
+		if (!phone) {
+			document.querySelectorAll?.("." + MOBILE_SYNC_BUTTON_CLASS).forEach((n: any) => n.remove?.());
+			return;
+		}
 		// 挂在抽屉标题栏（显示「1 ⌄」那一行）里，用绝对定位放右上角，不撑高标题栏
 		const header =
 			document.querySelector(".workspace-drawer.mod-left .workspace-drawer-header") ||
@@ -288,7 +319,7 @@ export function ensureExplorerStatusObserver(plugin: CloudMergeSync) : void {
 				!ops.syncListPanelVisible(plugin);
 			let buttonMissing = false;
 			try {
-				if (document.body?.classList?.contains?.("is-mobile")) {
+				if (isPhoneLayout()) {
 					const header =
 						document.querySelector(".workspace-drawer.mod-left .workspace-drawer-header") ||
 						document.querySelector(".workspace-drawer-header") ||
@@ -329,6 +360,7 @@ export function detachExplorerStatus(plugin: CloudMergeSync) : void {
 	plugin.status.explorerStatusEl = null;
 	try {
 		document.querySelectorAll?.("." + MOBILE_SYNC_BUTTON_CLASS).forEach((n: any) => n.remove?.());
+		document.body?.classList?.remove?.("cms-phone-layout");
 	} catch {
 		/* ignore */
 	}
